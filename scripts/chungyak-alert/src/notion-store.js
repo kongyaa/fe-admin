@@ -33,6 +33,7 @@ const P = {
   recommendTrack: '추천 전형',
   recommendDate: '추천 접수일',
   grade: '청약 등급',
+  gradeReason: '등급 사유',
   reason: '판별 근거',
   link: '공고 링크',
   source: '소스',
@@ -43,9 +44,9 @@ const P = {
 
 // 이전 실행까지 쓰던 속성 이름. 값이 유지되도록 삭제하지 않고 이름만 바꾼다.
 const LEGACY = { margin: '예상 차익', marginRate: '차익률', grade: '로또 여부' };
-const DEFAULT_COLUMNS = { margin: P.margin, marginRate: P.marginRate, confidence: P.confidence, averagePrice: P.averagePrice, recommendTrack: P.recommendTrack, recommendDate: P.recommendDate, minPrice: P.minPrice, modelPrices: P.modelPrices, judgedArea: P.judgedArea, receptionStatus: P.receptionStatus, grade: P.grade };
+const DEFAULT_COLUMNS = { margin: P.margin, marginRate: P.marginRate, confidence: P.confidence, averagePrice: P.averagePrice, recommendTrack: P.recommendTrack, recommendDate: P.recommendDate, minPrice: P.minPrice, modelPrices: P.modelPrices, judgedArea: P.judgedArea, receptionStatus: P.receptionStatus, grade: P.grade, gradeReason: P.gradeReason };
 // 스키마를 읽지 못해 이번 실행의 이름을 모를 때 쓴다. 이 속성들만 빼서 다른 값의 저장을 막지 않는다.
-const NO_COLUMNS = { margin: null, marginRate: null, confidence: null, averagePrice: null, recommendTrack: null, recommendDate: null, minPrice: null, modelPrices: null, judgedArea: null, receptionStatus: null, grade: null };
+const NO_COLUMNS = { margin: null, marginRate: null, confidence: null, averagePrice: null, recommendTrack: null, recommendDate: null, minPrice: null, modelPrices: null, judgedArea: null, receptionStatus: null, grade: null, gradeReason: null };
 
 const DB_SCHEMA = {
   [P.name]: { title: {} },
@@ -74,6 +75,8 @@ const DB_SCHEMA = {
   [P.recommendDate]: { date: {} },
   // 선택지 색은 새로 만들 때와 없는 선택지를 더할 때만 정한다(ensureGradeColumn).
   [P.grade]: { select: { options: Object.values(GRADE).map((name) => ({ name, color: GRADE_COLORS[name] })) } },
+  // 등급 사유는 한 줄(100자 안)이다. 없는 DB에는 ensureGradeReasonColumn이 더한다.
+  [P.gradeReason]: { rich_text: {} },
   [P.reason]: { rich_text: {} },
   [P.link]: { url: {} },
   [P.source]: { select: {} },
@@ -125,6 +128,8 @@ export function buildProperties(notice, evaluation, today, columns = DEFAULT_COL
   // 등급은 main이 정해 evaluation.grade에 둔다. 없으면 로또와 판정 보류만 내부 판정에서 옮기고, 아님은 어느 등급인지 몰라 보내지 않는다.
   // 다시 판정하지 않은 행(evaluation 없음)은 보내지 않아 저장된 옛 값을 그대로 둔다.
   if (columns.grade) properties[columns.grade] = selectProp(evaluation?.grade ?? gradeFromStatus(evaluation?.status));
+  // 등급 사유는 이번 실행에서 등급을 정했을 때만 쓴다. 없으면 보내지 않아 저장된 값을 둔다.
+  if (columns.gradeReason) properties[columns.gradeReason] = textProp(evaluation?.gradeReason);
   if (columns.margin && !kept) properties[columns.margin] = evaluation?.clearMarket ? { number: null } : numberProp(evaluation?.margin);
   if (columns.marginRate && !kept) properties[columns.marginRate] = evaluation?.clearMarket ? { number: null } : numberProp(evaluation?.marginRate);
   if (columns.confidence && !kept) properties[columns.confidence] = evaluation?.clearMarket ? { select: null } : selectProp(evaluation?.confidence);
@@ -164,6 +169,8 @@ export function parseExistingPage(page) {
     lotto: statusFromStored(storedGrade),
     // 저장된 등급. 옛 값은 알 수 있는 만큼만 옮긴다(src/grade.js).
     grade: gradeFromStored(storedGrade),
+    // 저장된 등급 사유. 표시용이라 판정에는 쓰지 않는다.
+    gradeReason: (props[P.gradeReason]?.rich_text ?? []).map((part) => part.plain_text).join('') || null,
     // 근거 약함·큰 마진 알림 대상이었는지. 열을 늘리지 않고 판별 근거의 표시로 읽는다(src/grade.js의 weakAlertFromStored).
     weakEvidenceAlert: weakAlertFromStored(storedGrade, (props[P.reason]?.rich_text ?? []).map((part) => part.plain_text).join('')),
     urgentDate: props[P.urgent]?.date?.start?.slice(0, 10) ?? null,
@@ -378,6 +385,25 @@ export function createNotionStore({ key, parentPageId, config, sources, fetch, s
     return added ? P.grade : null;
   }
 
+  // 등급 사유 열(rich_text). 표시용 열이라 문제가 있어도 오류 메일 없이 soft 경고만 남기고 이번 실행은 이 열만 빼고 쓴다.
+  // 같은 이름의 다른 타입 속성은 건드리지 않고 쓰지도 않는다(notion_grade_reason_mistyped). 없으면 더하고, 더하지 못하면 쓰지 않는다
+  // (notion_grade_reason_add_failed). 없는 열이나 다른 타입 열에 쓰면 모든 행이 400이 되기 때문이다.
+  async function ensureGradeReasonColumn(properties) {
+    const property = properties[P.gradeReason];
+    if (property) {
+      if (property.type === 'rich_text') return P.gradeReason;
+      schemaWarnings.push('notion_grade_reason_mistyped');
+      return null;
+    }
+    try {
+      await request('PATCH', `/databases/${databaseId}`, { properties: { [P.gradeReason]: DB_SCHEMA[P.gradeReason] } });
+      return P.gradeReason;
+    } catch {
+      schemaWarnings.push('notion_grade_reason_add_failed');
+      return null;
+    }
+  }
+
   async function ensureWalkProperty(properties) {
     if (properties[P.walkMinutes]) return;
     await patchSchema({ [P.walkMinutes]: DB_SCHEMA[P.walkMinutes] }, 'notion_property_add_failed');
@@ -392,6 +418,8 @@ export function createNotionStore({ key, parentPageId, config, sources, fetch, s
     } catch {
       columns = NO_COLUMNS;
       schemaIssues.push('notion_schema_read_failed');
+      // 등급 사유 열도 이번 실행에서는 쓰지 않는다(soft 경고).
+      schemaWarnings.push('notion_grade_reason_unavailable');
       return;
     }
     columns = {
@@ -407,6 +435,7 @@ export function createNotionStore({ key, parentPageId, config, sources, fetch, s
       judgedArea: await ensureTypedColumn(properties, P.judgedArea, 'number'),
       receptionStatus: await ensureTypedColumn(properties, P.receptionStatus, 'select'),
       grade: await ensureGradeColumn(properties),
+      gradeReason: await ensureGradeReasonColumn(properties),
     };
     await ensureWalkProperty(properties);
     await ensureInterestProperty(properties);

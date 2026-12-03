@@ -6,9 +6,11 @@ import { createLhDetailClient } from './sources/lh-detail.js';
 import { createShapeLog, enrichLhNotices, formatShapeLine } from './lh-detail-map.js';
 import { createAptInfoClient } from './sources/apt-info.js';
 import { createMolitClient, createPresaleClient } from './sources/molit.js';
-import { GRADE, GRADE_COUNT_NAMES, HOLD, HOLD_COUNT_NAMES, appendGradeLine, gradeFromStatus, gradeNotice } from './grade.js';
+import { GRADE, GRADE_COUNT_NAMES, HOLD, HOLD_COUNT_NAMES, SIGNAL_COUNT_NAMES, appendGradeLine, gradeFromStatus, gradeNotice } from './grade.js';
+import { DISTRICT_COUNT_NAMES, createDistrictSignals } from './district-signals.js';
+import { GROUP, groupOf } from './notice-class.js';
 import { STATUS, alertPriceCheck, evaluateLotto, keepPreviousLotto, storedWeakAlert } from './lotto.js';
-import { restrictedType } from './market-estimate.js';
+import { excludedType } from './market-estimate.js';
 import { createFactLookup } from './price-facts.js';
 import { selectStatusUpdates } from './reception.js';
 import { createWindowReader } from './window-reader.js';
@@ -123,22 +125,19 @@ export function splitLhScope(notices, rows, config) {
   return { notices: kept, archiveRows, counts, saleRegions, claimedKeys };
 }
 
-// 오늘 접수가 시작되는 로또 공고. 프로필을 읽었으면(requireTrack) 신청할 수 있는 추천 전형도 있어야 한다.
-// recommendation이 null이면 신청할 수 없다고 확인된 것(지역이 안 맞음, 아는 단계가 모두 끝남, 통장·예치금 부족)이라 로또여도 긴급 알림을 보내지 않는다. 로또 상태는 바꾸지 않는다.
-// recommendation이 undefined이면(조회 실패로 이전 추천을 유지했거나, 단계 자료가 없어 모르거나, 이번에 판정하지 않음) 막지 않는다.
-// 프로필이 없으면 예전처럼 상태와 지역과 접수 시작일만 본다.
+// 오늘 접수가 시작되는 로또 공고. 상태와 지역과 접수 시작일만 본다.
+// 신청 자격(프로필의 추천 전형)으로는 막지 않는다(2026-12 결정). 추천이 없다고 확인된 공고(recommendation null)도 로또면 보낸다.
 // 확인 필요여도 근거 약함·큰 마진 알림 대상(weakEvidenceAlert)이면 같은 규칙으로 고른다. 알림 문구만 다르다(isWeakAlert).
 // 오늘 이미 보냈으면(urgentDate) 다시 보내지 않는다. 다만 이번 실행의 판정이 로또이고 저장된 행에 근거 약함 알림 표시가 있었으면
 // (weakUpgrade, 오전에 [로또 후보·근거 약함]을 보냈을 수 있다) [로또 청약]을 한 번 더 보낸다. 이 예외는 실행당 공고마다 한 번이다.
 // 같은 날 세 번째 알림이 없는 것은 판정 루프의 upsert가 행을 로또로 써 표시를 지우기 때문이다(다음 실행의 weakUpgrade가 false).
 // 그 upsert가 실패하면 표시가 남아 같은 날 다음 실행이 [로또 청약]을 한 번 더 보낼 수 있다. 놓치는 것보다 낫다고 보고 받아들인다.
 // 근거 약함에서 근거 약함으로, 로또에서 무엇으로든은 예전처럼 막는다.
-export function selectUrgent(records, today, alertRegions, { requireTrack = false } = {}) {
+export function selectUrgent(records, today, alertRegions) {
   const selected = [];
   const upgraded = new Set();
   for (const record of records) {
     if (record.status !== STATUS.LOTTO && !isWeakAlert(record)) continue;
-    if (requireTrack && record.recommendation === null) continue;
     if (!alertRegions.includes(record.notice.region)) continue;
     const sentToday = record.urgentDate === today;
     const upgrade = sentToday && record.weakUpgrade === true && record.status === STATUS.LOTTO && !upgraded.has(record.notice.key);
@@ -248,6 +247,8 @@ export function selectWeekly(records, monday, sunday, alertRegions) {
         // 패스는 여기서 빼지 않는다. 메일(buildWeeklyMail)이 싣지 않고 건수만 적는다.
         grade: record.grade ?? gradeFromStatus(record.status),
         gradeDetail: record.gradeDetail ?? null,
+        // 등급 사유(주간 메일의 근거 열). 이번 실행에서 판정하지 않은 공고는 없다.
+        gradeReason: record.gradeReason ?? null,
         // 근거 약함·큰 마진 알림 대상이면 메일의 판정 보류 줄에 표시를 붙인다. 아니면 싣지 않는다.
         ...(isWeakAlert(record) ? { weakEvidenceAlert: true } : {}),
         weekStages,
@@ -257,9 +258,9 @@ export function selectWeekly(records, monday, sunday, alertRegions) {
   return items.sort((a, b) => a.weekStages[0].start.localeCompare(b.weekStages[0].start));
 }
 
-// 이번 실행에서 판정하지 않은 공고의 등급. 제한 유형은 판정 보류다. 옛 `아님`처럼 등급을 알 수 없는 저장 값은 null이다.
+// 이번 실행에서 판정하지 않은 공고의 등급. 제외 유형(토지임대·지분적립)은 보류다. 옛 `아님`처럼 등급을 알 수 없는 저장 값은 null이다.
 function carriedGrade(notice, previous, config) {
-  if (restrictedType(notice, config.market)) return GRADE.HOLD;
+  if (excludedType(notice, config.market)) return GRADE.HOLD;
   return previous?.grade ?? null;
 }
 
@@ -267,13 +268,13 @@ function carriedGrade(notice, previous, config) {
 // 근거 약함·큰 마진 알림 대상은 등급 열에 판정 보류로만 남아 판별 불가로 읽히므로, 판별 근거의 표시로 읽은 값(weakEvidenceAlert)이면 확인 필요로 되살린다.
 // 표시는 지금 설정으로 다시 본다(storedWeakAlert). 알림을 껐거나 기준을 저장된 마진보다 올렸으면 표시가 없는 행처럼 저장된 상태를 쓴다.
 function carriedStatus(notice, previous, config) {
-  if (restrictedType(notice, config.market)) return STATUS.OUT_OF_SCOPE;
+  if (excludedType(notice, config.market)) return STATUS.OUT_OF_SCOPE;
   if (storedWeakAlert(previous, config.lotto)) return STATUS.CHECK;
   return previous?.lotto ?? null;
 }
 
 // 이번 실행에서 판정하지 않은 공고가 근거 약함·큰 마진 알림 대상인지. 로또처럼 저장된 값으로 고르되 지금 설정의 기준을 따른다.
-const carriedWeakAlert = (notice, previous, config) => !restrictedType(notice, config.market) && storedWeakAlert(previous, config.lotto);
+const carriedWeakAlert = (notice, previous, config) => !excludedType(notice, config.market) && storedWeakAlert(previous, config.lotto);
 
 // 저장된 행의 청약홈 수집 종류. 유형 라벨로 가른다(src/sources/applyhome.js의 HOUSE_LABELS). 모르면 null이다.
 const STORED_KINDS = { APT: 'apt', 민간사전청약: 'apt', 신혼희망타운: 'apt', 무순위: 'remainder', '불법행위 재공급': 'remainder', 임의공급: 'arbitrary' };
@@ -629,16 +630,18 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
   // 한 번에 옮길 행이 상한(cleanupMaxRows, 저장된 행 대비 cleanupMaxShare)을 넘으면 설정 오류일 수 있어 아무것도 옮기지 않는다.
   // 공고와 저장된 행이 어긋나지 않게 이 실행에서는 세 정리 모두 공고도 빼지 않는다. 관심 행은 옮길 행에 들어 있지 않다.
   // dry-run은 막지 않고 후보 건수와 막힐지 여부만 남긴다.
-  const cleanupCandidates = plan.table.archiveRows.urbty.length + plan.table.archiveRows.region.length + plan.duplicates.archiveRows.length;
+  const cleanupCandidates = plan.table.archiveRows.urbty.length + plan.table.archiveRows.excluded.length + plan.table.archiveRows.region.length + plan.duplicates.archiveRows.length;
   const cleanupWouldBlock = cleanupExceeded(cleanupCandidates, storedTotal, config);
   if (cleanupWouldBlock && !flags.dryRun) {
     addError('table_cleanup_blocked');
-    plan = planScope({ ...scopeConfig, tableRegions: undefined, excludeUrbty: false, dedupeAcrossSources: false });
+    plan = planScope({ ...scopeConfig, tableRegions: undefined, excludeUrbty: false, excludeTypeKeywords: undefined, dedupeAcrossSources: false });
   }
   const { table: tableScope, duplicates: duplicateScope } = plan;
   const urbtyRows = tableScope.archiveRows.urbty;
+  // 토지임대부·지분적립형(config.excludeTypeKeywords). 다른 범위 밖 행처럼 알림 뒤에 휴지통으로 옮기고 관심 행은 남긴다.
+  const excludedRows = tableScope.archiveRows.excluded;
   const regionRows = tableScope.archiveRows.region;
-  for (const row of [...urbtyRows, ...regionRows]) {
+  for (const row of [...urbtyRows, ...excludedRows, ...regionRows]) {
     existing.delete(row.key);
     dryRunRows?.delete(row.key);
   }
@@ -681,7 +684,7 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
   collectEmptyCounts.collect_empty_suspect = applyhomeResult.suspectEmptyKinds.length;
   // 그 종류의 저장 행 중 저장된 값으로 기록에 더한 행 수(carriedRecords). 긴급 알림만 보고 다시 판정하거나 저장하지 않는다.
   collectEmptyCounts.collect_empty_carried = 0;
-  const counts = { evaluated: 0, created: 0, updated: 0, skipped: 0, urgent: 0, weak_evidence_alert: 0, interest: 0, urgentMailFallback: 0, weekly: 0, archived: 0, lotto_demoted: 0, check_needed: 0, ...Object.fromEntries(Object.values(GRADE_COUNT_NAMES).map((name) => [name, 0])), ...Object.fromEntries(HOLD_COUNT_NAMES.map((name) => [name, 0])), ...collectEmptyCounts, rental_skipped: rentalSkipped, rental_archived: 0, rental_archived_interest: 0, unapplicable_skipped: 0, unapplicable_region: 0, unapplicable_ended: 0, unapplicable_archived: 0, unapplicable_kept_interest: 0, ...lhScope.counts, ...lhDetailCounts, lh_evaluated: 0, lh_recommended: 0, reference_margin: 0, status_updated: 0, status_deferred: 0, ...emptyScopeCounts(), ...tableScope.counts, ...duplicateScope.counts };
+  const counts = { evaluated: 0, created: 0, updated: 0, skipped: 0, urgent: 0, weak_evidence_alert: 0, interest: 0, urgentMailFallback: 0, weekly: 0, archived: 0, lotto_demoted: 0, check_needed: 0, ...Object.fromEntries(Object.values(GRADE_COUNT_NAMES).map((name) => [name, 0])), ...Object.fromEntries(HOLD_COUNT_NAMES.map((name) => [name, 0])), ...Object.fromEntries([...SIGNAL_COUNT_NAMES, ...DISTRICT_COUNT_NAMES].map((name) => [name, 0])), ...collectEmptyCounts, rental_skipped: rentalSkipped, rental_archived: 0, rental_archived_interest: 0, unapplicable_skipped: 0, unapplicable_region: 0, unapplicable_ended: 0, unapplicable_archived: 0, unapplicable_kept_interest: 0, ...lhScope.counts, ...lhDetailCounts, lh_evaluated: 0, lh_recommended: 0, reference_margin: 0, status_updated: 0, status_deferred: 0, ...emptyScopeCounts(), ...tableScope.counts, ...duplicateScope.counts };
   const records = [];
   // 신청할 수 없는 공고의 저장된 행. 알림 뒤에 휴지통으로 옮긴다. dry-run은 건수만 센다.
   const unapplicableRows = [];
@@ -734,6 +737,9 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
     onExceeded: () => addSoftErrorOnce('price_lookup_budget_exceeded'),
     onTimeExceeded: () => addSoftErrorOnce('price_lookup_time_exceeded'),
   });
+  // 신도시·공공택지 그룹 APT 공고의 같은 지구 신호(앞 블록 경쟁률, 약한 수요, src/district-signals.js). 읽기 전용 조회라 dry-run도 부른다.
+  // 실행당 호출 상한과 시간 예산이 있고 실패는 신호 없음과 soft 건수다. 건수는 counts에 바로 센다(competition_*, district_*).
+  const districtSignals = createDistrictSignals({ fetch: fetchFn, key: dataKey, sleep, today, config, now: () => now().getTime(), counts, onSoft: addSoftErrorOnce });
   // 이번 실행에서 upsert한(dry-run이면 할) 공고의 키. 접수 상태는 buildProperties가 같이 쓰므로 따로 고치지 않는다.
   const upsertedKeys = new Set();
   const interestRows = new Map(dryRunRows ?? existing);
@@ -794,9 +800,14 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
       const before = previous ?? dryRunRows?.get(notice.key);
       // 유지하면 이번 실행의 시세 값은 쓰지 않고(keptPrevious) 알림 문구에는 저장된 안전 마진·마진율을 적는다(stored).
       evaluation = keepPreviousLotto(evaluation, before?.lotto, { previousWeakAlert: storedWeakAlert(before, config.lotto), stored: before });
-      // 청약 등급은 내부 판정에서 파생한 값이다. 알림과 이전 로또 유지는 위의 판정(status)만 본다. 역 도보(분)은 저장된 행의 값이다.
-      const graded = gradeNotice({ evaluation, notice, walkMinutes: (previous ?? dryRunRows?.get(notice.key))?.walkMinutes ?? null, config });
-      evaluation = { ...evaluation, grade: graded.grade, gradeDetail: graded.detail, holdCode: graded.holdCode ?? null, holdSub: graded.holdSub ?? null, reason: appendGradeLine(evaluation.reason, graded.line) };
+      // 신도시·공공택지 그룹의 같은 지구 신호. 로또, 대상 외, 이전 판정 유지에는 등급이 바뀌지 않아 부르지 않는다.
+      if (groupOf(notice, config) === GROUP.NEWTOWN && evaluation.status !== STATUS.LOTTO && evaluation.status !== STATUS.OUT_OF_SCOPE && evaluation.keptPrevious !== true) {
+        const signals = await districtSignals.signalsFor(notice);
+        if (signals) evaluation = { ...evaluation, signals };
+      }
+      // 청약 등급은 내부 판정에서 파생한 값이다. 알림과 이전 로또 유지는 위의 판정(status)만 본다.
+      const graded = gradeNotice({ evaluation, notice, config });
+      evaluation = { ...evaluation, grade: graded.grade, gradeDetail: graded.detail, gradeReason: graded.gradeReason, gradeSignals: graded.signals, holdCode: graded.holdCode ?? null, holdSub: graded.holdSub ?? null, reason: appendGradeLine(evaluation.reason, graded.line) };
       counts.evaluated += 1;
       const { evidence } = evaluation;
       if (evidence?.path === 'same') {
@@ -841,6 +852,7 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
       status: evaluation?.status ?? carriedStatus(notice, previous, config),
       grade: evaluation?.grade ?? carriedGrade(notice, previous, config),
       gradeDetail: evaluation?.gradeDetail ?? null,
+      gradeReason: evaluation?.gradeReason ?? null,
       // 근거 약함·큰 마진 알림 대상(상태는 확인 필요). selectUrgent와 주간 메일 표시가 본다.
       weakEvidenceAlert: evaluation ? evaluation.weakEvidenceAlert === true : carriedWeakAlert(notice, previous, config),
       reason: evaluation?.reason ?? null,
@@ -860,6 +872,8 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
     upsertedKeys.add(notice.key);
     // 등급별 건수. 저장하거나 알림 후보로 남긴 이번 실행의 판정만 센다. 공고 이름은 남기지 않는다.
     if (evaluation?.grade) counts[GRADE_COUNT_NAMES[evaluation.grade]] += 1;
+    // 신호별 건수(signal_<코드>). 약한 수요가 막은 오를 신호도 센다. presale_block은 구현 전이라 늘 0이다.
+    for (const code of evaluation?.gradeSignals ?? []) counts[`signal_${code}`] += 1;
     // 판정 보류 사유별 건수(grade_hold_<사유>)와 신뢰도 하의 주된 세부(grade_hold_low_<세부>).
     if (evaluation?.holdCode) {
       counts[`grade_hold_${evaluation.holdCode}`] += 1;
@@ -907,7 +921,7 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
       markNotionFailed: () => { notionFailed = true; },
     };
     // 긴급 알림은 놓치는 쪽이 더 나쁘므로 기록할 곳이 없어도 보낸다. 다음 실행과 중복될 수 있다.
-    const urgent = selectUrgent(records, today, config.alertRegions, { requireTrack: Boolean(profile) });
+    const urgent = selectUrgent(records, today, config.alertRegions);
     for (const record of urgent) {
       const reason = record.shortReason ?? record.reason;
       // 근거 약함·큰 마진 알림은 머리말과 안내 줄이 다르다. 대체 메일과 발송일 기록은 로또 알림과 같다.
@@ -967,11 +981,12 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
     }
   }
 
-  // 오피스텔·도시형, 수도권 밖, 중복에서 진 공고의 저장된 행을 휴지통으로 옮긴다. 관심 체크 행은 위에서 남겼고, 한 행은 한 목록에만 있다.
+  // 오피스텔·도시형, 토지임대부·지분적립형, 수도권 밖, 중복에서 진 공고의 저장된 행을 휴지통으로 옮긴다. 관심 체크 행은 위에서 남겼고, 한 행은 한 목록에만 있다.
   // 임대 행처럼 알림 뒤라 실패해도 발송을 막지 않는다. 오류에는 종류만 남긴다.
   if (store) {
     const scopeArchives = [
       [urbtyRows, 'urbty_archived', 'urbty_archive_failed'],
+      [excludedRows, 'excluded_type_archived', 'excluded_type_archive_failed'],
       [regionRows, 'region_scope_archived', 'region_scope_archive_failed'],
       [duplicateRows, 'duplicate_archived', 'duplicate_archive_failed'],
     ];
@@ -1043,7 +1058,7 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
     const judged = records.filter((record) => !record.carried);
     const lotto = judged.filter((record) => record.status === STATUS.LOTTO).length;
     const checkNeeded = judged.filter((record) => record.status === STATUS.CHECK).length;
-    const urgent = selectUrgent(records, today, config.alertRegions, { requireTrack: Boolean(profile) });
+    const urgent = selectUrgent(records, today, config.alertRegions);
     // Notion을 읽지 못한 dry-run은 후보를 알 수 없어 건수를 남기지 않는다.
     const interest = dryRunRows
       ? ` interest_candidates=${selectInterest([...interestRows.values()], today, new Set(urgent.map((record) => record.notice.key))).length}`
@@ -1060,7 +1075,7 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
     if (dryRunRows) log(`dry-run lh_out_of_scope_archive_candidates=${lhScope.archiveRows.length}`);
     // 휴지통으로 옮길 오피스텔·도시형, 수도권 밖, 중복 행 수. 마찬가지로 Notion을 읽지 못했으면 남기지 않는다.
     if (dryRunRows) {
-      log(`dry-run urbty_archive_candidates=${urbtyRows.length} region_scope_archive_candidates=${regionRows.length} duplicate_archive_candidates=${duplicateRows.length} duplicate_pairs_examined=${duplicateScope.counts.duplicate_pairs_examined}`);
+      log(`dry-run urbty_archive_candidates=${urbtyRows.length} excluded_type_archive_candidates=${excludedRows.length} region_scope_archive_candidates=${regionRows.length} duplicate_archive_candidates=${duplicateRows.length} duplicate_pairs_examined=${duplicateScope.counts.duplicate_pairs_examined}`);
       // 일반 실행이면 막힐지 여부(table_cleanup_blocked). 건수만 남긴다.
       const limits = cleanupLimits(config);
       log(`dry-run cleanup_candidates=${cleanupCandidates} stored_rows=${storedTotal} max_rows=${limits.maxRows} max_share=${limits.maxShare} would_block=${cleanupWouldBlock}`);
