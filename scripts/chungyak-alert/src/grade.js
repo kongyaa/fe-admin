@@ -305,11 +305,13 @@ export function gradeNotice({ evaluation, notice, config }) {
   const found = apt ? signalsOf(evaluation, settings) : { upside: [], weakDemand: null };
   const weakTag = evaluation.weakEvidenceAlert === true ? `${WEAK_ALERT_TAG}; ` : '';
   const signalCodes = [...found.upside.map((item) => item.code), ...(found.weakDemand ? [SIGNAL.WEAK_DEMAND] : [])];
-  const tail = () => [
-    group ? `그룹 ${group}` : null,
-    found.upside.length > 0 ? `신호: ${found.upside.map((item) => item.text).join(', ')}` : null,
+  // 신호와 약한 수요가 잘리지 않게 그룹 앞에 둔다. 시세 근거 경로(basis)는 맨 끝이라 넘치면 먼저 잘린다.
+  // 약한 수요가 오를 신호를 덮으므로 약한 수요를 먼저 적는다.
+  const signalParts = () => [
     found.weakDemand?.text ?? null,
+    found.upside.length > 0 ? `신호: ${found.upside.map((item) => item.text).join(', ')}` : null,
   ];
+  const tail = () => [...signalParts(), group ? `그룹 ${group}` : null];
   const result = (grade, parts, extra = {}) => {
     const gradeReason = capGradeReason(`${weakTag}${parts.filter(Boolean).join('; ')}`);
     return {
@@ -330,7 +332,7 @@ export function gradeNotice({ evaluation, notice, config }) {
 
   if (evaluation.status === STATUS.LOTTO) {
     if (kept) return result(GRADE.LOTTO, [keptReason(evaluation), ...tail()]);
-    return result(GRADE.LOTTO, [margin ?? `시세 확인 없는 조건형(${causeOf(evaluation.reason) ?? '조건 충족'})`, basis, ...tail()]);
+    return result(GRADE.LOTTO, [margin ?? `시세 확인 없는 조건형(${causeOf(evaluation.reason) ?? '조건 충족'})`, ...tail(), basis]);
   }
   if (type === GRADE_TYPE.EXCLUDED) return hold(HOLD.RESTRICTED, ['제외 유형(토지임대·지분적립)']);
   if (evaluation.status === STATUS.OUT_OF_SCOPE) return hold(HOLD.OUT_OF_SCOPE, [`대상 외(${causeOf(evaluation.reason) ?? '까닭 없음'})`, ...tail()]);
@@ -339,7 +341,7 @@ export function gradeNotice({ evaluation, notice, config }) {
   const sufficient = isNumber(evaluation.margin) && sufficientOf(evaluation);
   const lowHold = () => {
     const causes = lowConfidenceCauses(evaluation.evidence);
-    return hold(HOLD.LOW_CONFIDENCE, [weakText(evaluation), margin, basis, ...tail()], causes[0] ?? null);
+    return hold(HOLD.LOW_CONFIDENCE, [weakText(evaluation), margin, ...tail(), basis], causes[0] ?? null);
   };
   const noEstimate = () => hold(
     evaluation.status === STATUS.UNDETERMINED ? HOLD.UNDETERMINED : HOLD.NO_ESTIMATE,
@@ -360,13 +362,13 @@ export function gradeNotice({ evaluation, notice, config }) {
   const rate = evaluation.marginRate;
   const upside = found.weakDemand ? [] : found.upside;
   if (upside.length > 0 && isNumber(rate) && rate >= settings.upsideMinRate) {
-    return result(GRADE.UPSIDE, [sufficient ? null : weakText(evaluation), margin, basis, ...tail()]);
+    return result(GRADE.UPSIDE, [sufficient ? null : WEAK_EVIDENCE_TEXT, margin, ...tail(), basis]);
   }
   if (!isNumber(evaluation.margin)) return noEstimate();
   if (!sufficient) return lowHold();
   if (!isNumber(rate)) return noEstimate();
-  if (upside.length > 0) return hold(HOLD.EXPENSIVE_SIGNAL, [`신호는 있으나 마진율 ${rateText(settings.upsideMinRate)} 미만`, margin, basis, ...tail()]);
-  return result(rate >= settings.realHomeMinRate ? GRADE.REAL_HOME : GRADE.PASS, [margin, basis, ...tail()]);
+  if (upside.length > 0) return hold(HOLD.EXPENSIVE_SIGNAL, [`신호는 있으나 마진율 ${rateText(settings.upsideMinRate)} 미만`, margin, ...tail(), basis]);
+  return result(rate >= settings.realHomeMinRate ? GRADE.REAL_HOME : GRADE.PASS, [margin, ...tail(), basis]);
 }
 
 // Notion 글 한도(2000자) 안에서 판별 근거 끝에 등급 줄을 붙인다. 넘치면 앞의 근거를 줄여 등급 줄이 잘리지 않게 한다.
