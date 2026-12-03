@@ -736,6 +736,8 @@ function sharedGainHead(best) {
   const shared = best.sharedGain;
   if (!shared) return null;
   if (shared.factor === 1) return shared.type === '신혼희망' ? '신혼희망타운(차익 공유 차감 없음, 수익공유형 대출 조건 확인)' : null;
+  // 음수 마진은 바꾸지 않으므로 머리말도 없다.
+  if (shared.marginBefore === best.margin) return null;
   const rate = (value) => (Number.isFinite(value) ? `${Math.round(value * 100)}%` : '없음');
   return `차익 공유(${shared.type}, 내 몫 ×${shared.factor}) 반영: 안전 마진 ${eok(shared.marginBefore)} → ${eok(best.margin)}, 마진율 ${rate(shared.marginRateBefore)} → ${rate(best.marginRate)}`;
 }
