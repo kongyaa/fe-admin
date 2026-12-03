@@ -31,6 +31,7 @@ const P = {
   walkMinutes: '역 도보(분)',
   recommendTrack: '추천 전형',
   recommendDate: '추천 접수일',
+  // 기본 이름이다. 등급 기능이 `청약 등급`으로 바꾼 DB도 있어 실행 시작 때 둘 중 있는 쪽을 고른다(ensureLottoColumn).
   lotto: '로또 여부',
   reason: '판별 근거',
   link: '공고 링크',
@@ -42,9 +43,14 @@ const P = {
 
 // 이전 실행까지 쓰던 속성 이름. 값이 유지되도록 삭제하지 않고 이름만 바꾼다.
 const LEGACY = { margin: '예상 차익', marginRate: '차익률' };
-const DEFAULT_COLUMNS = { margin: P.margin, marginRate: P.marginRate, confidence: P.confidence, averagePrice: P.averagePrice, recommendTrack: P.recommendTrack, recommendDate: P.recommendDate, minPrice: P.minPrice, modelPrices: P.modelPrices, judgedArea: P.judgedArea, receptionStatus: P.receptionStatus };
+// 로또 여부 열의 다른 이름. DB_SCHEMA와 새 DB는 P.lotto를 유지하고, 이 이름은 DB에 이미 있을 때만 쓴다.
+const LOTTO_ALIAS = '청약 등급';
+// `청약 등급` 열의 새 등급 이름을 내부 판정(STATUS)으로 옮긴다. 쓸 때는 항상 내부 판정 값만 쓴다. 모르는 값은 그대로 둔다.
+const STORED_STATUS = { 로또청약: '로또', 고려: '아님', '안전마진 없음': '아님', 패스: '아님', '판정 보류': '판별 불가' };
+const statusFromStored = (name) => (name ? STORED_STATUS[name] ?? name : null);
+const DEFAULT_COLUMNS = { lotto: P.lotto, margin: P.margin, marginRate: P.marginRate, confidence: P.confidence, averagePrice: P.averagePrice, recommendTrack: P.recommendTrack, recommendDate: P.recommendDate, minPrice: P.minPrice, modelPrices: P.modelPrices, judgedArea: P.judgedArea, receptionStatus: P.receptionStatus };
 // 스키마를 읽지 못해 이번 실행의 이름을 모를 때 쓴다. 이 속성들만 빼서 다른 값의 저장을 막지 않는다.
-const NO_COLUMNS = { margin: null, marginRate: null, confidence: null, averagePrice: null, recommendTrack: null, recommendDate: null, minPrice: null, modelPrices: null, judgedArea: null, receptionStatus: null };
+const NO_COLUMNS = { lotto: null, margin: null, marginRate: null, confidence: null, averagePrice: null, recommendTrack: null, recommendDate: null, minPrice: null, modelPrices: null, judgedArea: null, receptionStatus: null };
 
 const DB_SCHEMA = {
   [P.name]: { title: {} },
@@ -114,12 +120,14 @@ export function buildProperties(notice, evaluation, today, columns = DEFAULT_COL
     [P.winner]: dateProp(notice.winnerDate),
     [P.topPrice]: keepsJudgment(evaluation, existing) ? undefined : numberProp(evaluation?.topPrice),
     [P.estimate]: evaluation?.clearMarket ? { number: null } : numberProp(evaluation?.estimate),
-    [P.lotto]: selectProp(evaluation?.status),
     [P.reason]: textProp(evaluation?.reason),
     [P.link]: url && url.length <= 2000 ? { url } : undefined,
     [P.source]: selectProp(notice.source),
     [P.collected]: dateProp(today),
   };
+  // columns에 lotto가 없는 호출(옛 호출부)은 기본 이름으로 쓴다. null이면 이 열만 보내지 않는다. 값은 항상 내부 판정(STATUS) 그대로다.
+  const lottoColumn = columns.lotto === undefined ? P.lotto : columns.lotto;
+  if (lottoColumn) properties[lottoColumn] = selectProp(evaluation?.status);
   if (columns.margin) properties[columns.margin] = evaluation?.clearMarket ? { number: null } : numberProp(evaluation?.margin);
   if (columns.marginRate) properties[columns.marginRate] = evaluation?.clearMarket ? { number: null } : numberProp(evaluation?.marginRate);
   if (columns.confidence) properties[columns.confidence] = evaluation?.clearMarket ? { select: null } : selectProp(evaluation?.confidence);
@@ -147,14 +155,17 @@ export function buildProperties(notice, evaluation, today, columns = DEFAULT_COL
 
 const finiteNumber = (value) => (Number.isFinite(value) ? value : null);
 
-export function parseExistingPage(page) {
+// columns는 이번 실행에서 고른 이름이다. 이름을 아직 모르면(columns 없음, lotto가 null) 두 이름을 모두 읽는다.
+export function parseExistingPage(page, columns = null) {
   const props = page.properties ?? {};
+  const lottoNames = columns?.lotto ? [columns.lotto] : [P.lotto, LOTTO_ALIAS];
+  const storedLotto = lottoNames.map((name) => props[name]?.select?.name).find(Boolean) ?? null;
   // 같은 이름의 다른 타입 속성은 빈 값으로 본다.
   const walk = props[P.walkMinutes]?.number;
   return {
     id: page.id,
     key: (props[P.key]?.rich_text ?? []).map((part) => part.plain_text).join(''),
-    lotto: props[P.lotto]?.select?.name ?? null,
+    lotto: statusFromStored(storedLotto),
     urgentDate: props[P.urgent]?.date?.start?.slice(0, 10) ?? null,
     end: props[P.end]?.date?.start?.slice(0, 10) ?? null,
     start: props[P.start]?.date?.start?.slice(0, 10) ?? null,
@@ -195,6 +206,10 @@ export function createNotionStore({ key, parentPageId, config, sources, fetch, s
   // 이번 실행에서 쓸 속성 이름. 이름 변경이 실패하면 옛 이름으로 저장해 모든 행이 400으로 실패하지 않게 한다.
   let columns = DEFAULT_COLUMNS;
   const schemaIssues = [];
+  // 오류 메일 없이 로그에 건수만 남기는 경고(예: 로또 여부와 청약 등급 열이 둘 다 있음).
+  const schemaWarnings = [];
+  // 열 이름을 고른 뒤에만 columns.lotto 하나로 읽는다. 고르기 전(드라이런 조회)에는 두 이름을 모두 읽는다.
+  let columnsResolved = false;
 
   async function request(method, path, body, { idempotent = true, retries = 5 } = {}) {
     if (outage) throw outage;
@@ -308,6 +323,18 @@ export function createNotionStore({ key, parentPageId, config, sources, fetch, s
     return added ? P.averagePrice : null;
   }
 
+  // 로또 여부 열. 기본 이름 `로또 여부`가 있으면 쓰고(둘 다 있어도 이쪽), 없고 `청약 등급`만 있으면 그 이름으로 저장·조회한다.
+  // 둘 다 없으면 지금처럼 `로또 여부`로 쓴다(열을 새로 만들지는 않는다. 새 DB는 DB_SCHEMA가 만든다).
+  // 스키마를 읽지 못하면 이 함수까지 오지 않고 NO_COLUMNS로 이 열을 뺀다.
+  function pickLottoColumn(properties) {
+    const isSelect = (name) => properties[name]?.type === 'select';
+    if (isSelect(P.lotto)) {
+      if (isSelect(LOTTO_ALIAS)) schemaWarnings.push('notion_lotto_column_both');
+      return P.lotto;
+    }
+    return isSelect(LOTTO_ALIAS) ? LOTTO_ALIAS : P.lotto;
+  }
+
   async function ensureWalkProperty(properties) {
     if (properties[P.walkMinutes]) return;
     await patchSchema({ [P.walkMinutes]: DB_SCHEMA[P.walkMinutes] }, 'notion_property_add_failed');
@@ -321,10 +348,12 @@ export function createNotionStore({ key, parentPageId, config, sources, fetch, s
       properties = database.properties ?? {};
     } catch {
       columns = NO_COLUMNS;
+      columnsResolved = true;
       schemaIssues.push('notion_schema_read_failed');
       return;
     }
     columns = {
+      lotto: pickLottoColumn(properties),
       margin: await ensureNumberColumn(properties, P.margin, LEGACY.margin),
       marginRate: await ensureNumberColumn(properties, P.marginRate, LEGACY.marginRate),
       confidence: await ensureConfidenceColumn(properties),
@@ -337,6 +366,7 @@ export function createNotionStore({ key, parentPageId, config, sources, fetch, s
       judgedArea: await ensureTypedColumn(properties, P.judgedArea, 'number'),
       receptionStatus: await ensureTypedColumn(properties, P.receptionStatus, 'select'),
     };
+    columnsResolved = true;
     await ensureWalkProperty(properties);
     await ensureInterestProperty(properties);
   }
@@ -362,6 +392,7 @@ export function createNotionStore({ key, parentPageId, config, sources, fetch, s
           { idempotent: false },
         );
         databaseId = created.id;
+        columnsResolved = true;
       }
       const hasSourcesPage = children.some((block) => block.type === 'child_page' && block.child_page?.title === sourcesPageTitle);
       if (!hasSourcesPage) {
@@ -386,7 +417,7 @@ export function createNotionStore({ key, parentPageId, config, sources, fetch, s
         });
         for (const row of page.results) {
           if (row.archived || row.in_trash || archivedIds.has(row.id)) continue;
-          const parsed = parseExistingPage(row);
+          const parsed = parseExistingPage(row, columnsResolved ? columns : null);
           if (parsed.key) existing.set(parsed.key, parsed);
         }
         cursor = page.has_more ? page.next_cursor : undefined;
@@ -430,6 +461,7 @@ export function createNotionStore({ key, parentPageId, config, sources, fetch, s
 
     // 오류 메일에 건수만 남길 고정 식별자 목록이다.
     schemaIssues: () => [...schemaIssues],
+    schemaWarnings: () => [...schemaWarnings],
 
     async getWeeklyState() {
       // 캐시만 읽지만, 장애 중에는 발송 기록을 남길 수 없으므로 주간 메일을 막는다.
