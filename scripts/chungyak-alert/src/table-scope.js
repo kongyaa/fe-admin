@@ -40,6 +40,10 @@ export function cleanupLimits(config) {
   return { maxRows, maxShare };
 }
 
+// 제외 유형(토지임대부·지분적립형) 정리의 실행당 상한. 다른 정리의 상한(cleanupMaxRows)과 따로 센다. 없거나 잘못되면 60행이다.
+const DEFAULT_EXCLUDED_CLEANUP_MAX_ROWS = 60;
+export const excludedCleanupMaxRows = (config) => (Number.isInteger(config.excludedCleanupMaxRows) && config.excludedCleanupMaxRows >= 0 ? config.excludedCleanupMaxRows : DEFAULT_EXCLUDED_CLEANUP_MAX_ROWS);
+
 // 옮길 행 수가 상한을 넘는지. 저장된 행 수(storedTotal) 대비 비율도 본다. 관심 행은 옮길 행에 들어 있지 않다.
 export function cleanupExceeded(total, storedTotal, config) {
   const { maxRows, maxShare } = cleanupLimits(config);

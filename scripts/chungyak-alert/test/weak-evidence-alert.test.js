@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { GRADE, gradeNotice, weakAlertFromStored } from '../src/grade.js';
 import { STATUS, WEAK_ALERT_MARK, badWeakAlertConfig, evaluateLotto, keepPreviousLotto, storedWeakAlert, weakAlertBar } from '../src/lotto.js';
-import { isWeakAlert, selectInterest, selectUrgent, selectWeekly } from '../src/main.js';
+import { droppedAsUnapplicable, isWeakAlert, keptForAlert, selectInterest, selectUrgent, selectWeekly } from '../src/main.js';
 import { buildWeeklyMail } from '../src/notify-gmail.js';
 import { WEAK_ALERT_NOTE, WEAK_ALERT_PREFIX, buildKakaoText, buildWeakAlertText } from '../src/notify-kakao.js';
 import { parseExistingPage } from '../src/notion-store.js';
@@ -17,7 +17,8 @@ const ungated = { ...config, market: { ...config.market, evidenceGate: { ...conf
 
 // 공고는 역삼동인데 비교 단지는 도곡동·개포동뿐이라 시군구로 넓힌다. 게이트가 켜져 있으면 신뢰도 하, 끄면 중이다.
 const sale = (count, extra) => Array.from({ length: count }, () => ({ amount: 2000 * 84, area: 84, buildYear: 2024, dealDate: '2026-10-15', ...extra }));
-const outside = [...sale(5, { aptName: '합성도곡', umd: '도곡동', jibun: '7' }), ...sale(5, { aptName: '합성개포', umd: '개포동', jibun: '8' })];
+// 역삼동 거래는 다른 평형 한 건뿐이다(공고 동이 거래 자료에 있어 동을 그대로 둔다, repairDong).
+const outside = [...sale(5, { aptName: '합성도곡', umd: '도곡동', jibun: '7' }), ...sale(5, { aptName: '합성개포', umd: '개포동', jibun: '8' }), { amount: 30000, area: 30, buildYear: 2024, dealDate: '2026-10-15', aptName: '합성역삼소형', umd: '역삼동', jibun: '9' }];
 const apt = (extra = {}) => ({
   key: '1-1', kind: 'apt', houseSecd: '01', region: '서울', name: '합성공고단지', address: '서울특별시 강남구 역삼동 1', flags: { priceCap: false, publicDistrict: false }, stages: [{ name: '1순위', start: today, end: today }], ...extra,
 });
@@ -252,4 +253,23 @@ test('the weekly mail tags a weak-evidence 보류 item and says which 보류 ite
   assert.ok(mail.text.includes('- 합성보류단지 (서울) 1순위 2026-11-05 / 시세 근거 약함('), mail.text);
   assert.ok(mail.text.includes('긴급 알림은 "큰 마진·근거 약함" 표시 공고에만 접수 시작일에 보냅니다.'), mail.text);
   assert.ok(mail.html.includes('표시 공고에만 접수 시작일에 보냅니다'), mail.html);
+});
+
+test('eligibility does not drop a 로또 or a weak-evidence alert while the notice receipt is open', () => {
+  const today = '2026-11-05';
+  const open = { overallEnd: '2026-11-06' };
+  const closed = { overallEnd: '2026-11-04' };
+  const lotto = { status: STATUS.LOTTO, unapplicable: 'ended' };
+  const weakAlert = { status: STATUS.CHECK, weakEvidenceAlert: true, unapplicable: 'region' };
+  const plain = { status: STATUS.CHECK, unapplicable: 'ended' };
+  assert.equal(keptForAlert(lotto, open, today), true);
+  assert.equal(keptForAlert(weakAlert, open, today), true);
+  assert.equal(keptForAlert(plain, open, today), false);
+  assert.equal(keptForAlert(lotto, closed, today), false);
+  assert.equal(droppedAsUnapplicable(lotto, null, open, today), false);
+  assert.equal(droppedAsUnapplicable(weakAlert, null, open, today), false);
+  assert.equal(droppedAsUnapplicable(lotto, null, closed, today), true);
+  assert.equal(droppedAsUnapplicable(plain, null, open, today), true);
+  assert.equal(droppedAsUnapplicable(plain, { interest: true }, open, today), false);
+  assert.equal(droppedAsUnapplicable({ status: STATUS.LOTTO }, null, open, today), false);
 });

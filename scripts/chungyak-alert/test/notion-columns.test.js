@@ -323,7 +323,7 @@ const rentalWorld = (extra = {}) => notionFake({
     // 저장된 유형은 정할 수 없지만 이번 실행에서 임대로 빠진 LH 공고
     stored('LH-r1', null, '공고'),
     // 이름에 임대 단어가 있는 분양 행은 남는다.
-    stored('sale', 'APT', '공공임대 부지 민영 단지'),
+    stored('sale', 'APT', '국민임대 부지 민영 단지'),
     stored('7-7', '무순위', '재공급 단지', { start: THU, end: THU }),
   ],
   ...extra,

@@ -497,3 +497,38 @@ test('토지임대부 and 지분적립형 notices from both sources are left out
   assert.deepEqual(dry.state.archived, []);
   assert.ok(dh.logs.some((line) => line.includes(' excluded_type_archive_candidates=1 ')), dh.logs.join('|'));
 });
+
+test('the 제외 유형 sweep has its own cap: it never blocks the other cleanups and archives the rest on later runs', async () => {
+  const landRows = (count) => Array.from({ length: count }, (_, i) => stored(`land-${i}`, { region: '서울', name: `예전 토지임대부 단지 ${i}`, typeLabel: 'APT' }));
+  // 제외 유형 5행은 cleanupMaxRows(2)에 세지 않는다. 지역 정리(3행)는 따로 상한(3)을 보고 그대로 옮긴다.
+  const store = fakeStore([...regionStored(), ...landRows(5)]);
+  const h = harness({ store, world: regionWorld(), config: { ...loose, cleanupMaxRows: 3, excludedCleanupMaxRows: 2 } });
+  assert.equal(await go(h), 0);
+  assert.equal(errorMail(h), undefined);
+  assert.equal(errorsLine(h), 'errors=none');
+  // 이번 실행은 제외 유형 2행만 옮기고 3행은 미룬다(soft 건수, 오류 메일 없음).
+  assert.equal(count(h, 'excluded_type_archived'), 2);
+  assert.equal(count(h, 'excluded_type_deferred'), 3);
+  assert.equal(count(h, 'region_scope_archived'), 3);
+  assert.equal(store.state.archived.filter((id) => id.startsWith('id-land-')).length, 2);
+  assert.ok(h.logs.some((line) => line.includes('excluded_type_cleanup_deferred:1')), h.logs.join('|'));
+  assert.equal(h.kakao.length, 1);
+
+  // 다음 실행이 남은 행을 옮긴다.
+  const rest = fakeStore(landRows(5).filter((row) => !store.state.archived.includes(row.id)));
+  const next = harness({ store: rest, world: regionWorld(), config: { ...loose, cleanupMaxRows: 3, excludedCleanupMaxRows: 2 } });
+  assert.equal(await go(next), 0);
+  assert.equal(count(next, 'excluded_type_archived'), 2);
+  assert.equal(count(next, 'excluded_type_deferred'), 1);
+
+  // 다른 정리가 상한을 넘어 막혀도 제외 유형 정리는 제 상한 안에서 옮긴다.
+  const blocked = fakeStore([...regionStored(), ...landRows(2)]);
+  const b = harness({ store: blocked, world: regionWorld(), config: { ...loose, cleanupMaxRows: 1 } });
+  assert.equal(await go(b), 0);
+  assert.ok(errorsLine(b).includes('table_cleanup_blocked:1'), errorsLine(b));
+  assert.equal(count(b, 'region_scope_archived'), 0);
+  assert.equal(count(b, 'excluded_type_archived'), 2);
+  assert.equal(count(b, 'excluded_type_deferred'), 0);
+  // 기본 상한은 config.json의 60행이다.
+  assert.equal(fileConfig.excludedCleanupMaxRows, 60);
+});

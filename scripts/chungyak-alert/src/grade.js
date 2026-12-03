@@ -3,7 +3,7 @@
 // APT 계열(src/notice-class.js의 GRADE_TYPE.APT)은 다섯 등급, 그 밖의 유형은 로또, 패스, 보류의 세 등급이다.
 import { STATUS, WEAK_ALERT_MARK } from './lotto.js';
 import { CONFIDENCE } from './market-estimate.js';
-import { GRADE_TYPE, gradeTypeOf, groupOf } from './notice-class.js';
+import { GRADE_TYPE, GROUP, gradeTypeOf, groupOf } from './notice-class.js';
 
 export const GRADE = {
   LOTTO: '로또',
@@ -125,10 +125,10 @@ const isNumber = Number.isFinite;
 // 판정에 쓴 신뢰도. 분양권·역 정보 조회 실패로만 내려간 값은 내려가기 전 값이다(로또 판정과 같은 기준, src/lotto.js).
 const confidenceOf = (evaluation) => evaluation.effectiveConfidence ?? evaluation.confidence;
 
-// 근거 충분. 판정이 남긴 값(evidenceSufficient)을 쓰고, 없으면(예전 값) 같은 단지 경로이거나 신뢰도 중 이상인지로 본다.
-function sufficientOf(evaluation) {
+// 근거 충분. 판정이 남긴 값(evidenceSufficient)을 쓰고, 없으면(예전 값) 기본 창의 같은 단지 경로(재공급은 넓힌 창도)이거나 신뢰도 중 이상인지로 본다.
+function sufficientOf(evaluation, type) {
   if (typeof evaluation.evidenceSufficient === 'boolean') return evaluation.evidenceSufficient;
-  if (evaluation.evidence?.path === 'same') return true;
+  if (evaluation.evidence?.path === 'same' && (!(evaluation.evidence.windowStep > 0) || type === GRADE_TYPE.RESUPPLY)) return true;
   const confidence = confidenceOf(evaluation);
   return confidence === CONFIDENCE.MID || confidence === CONFIDENCE.HIGH;
 }
@@ -142,6 +142,8 @@ export const HOLD = {
   LOW_CONFIDENCE: 'low_confidence',
   ARBITRARY_COMPARABLES: 'arbitrary_comparables',
   EXPENSIVE_SIGNAL: 'expensive_signal',
+  FIRST_REDEVELOPMENT: 'first_redevelopment',
+  OLD_COMPARABLES: 'old_comparables',
 };
 
 // 근거 약함의 세부. 같은 단지 표본 부족, 비교 단지 동네 불일치, 시군구 범위, 연식, 지번(법정동) 읽기 실패, 그 밖(표본·오차 기준 미달).
@@ -289,14 +291,20 @@ function keptReason(evaluation) {
 // 순서(APT 계열):
 // 1) 로또: STATUS.LOTTO(근거 충분이고 안전 마진 1억 이상, src/lotto.js)
 // 2) 시세차익형: 오를 신호가 하나 이상이고 약한 수요 신호가 없으며 마진율 -10% 이상. 근거가 약해도 된다(등급 사유에 시세 근거 약함을 적는다).
+//    시세 추정이 없으면 첫 재개발 참고 마진 신호의 참고 마진율로 -10%를 본다.
 // 3) 실거주형: 근거 충분, 오를 신호 없음, 마진율 -5% 이상
 // 4) 패스: 근거 충분, 오를 신호 없음, 마진율 -5% 미만
 // 5) 보류: 그 밖(추정 없음, 신호 없는 근거 약함, 신호는 있으나 마진율 -10% 미만)
 // 근거가 약하면 패스가 되지 않으므로, 마진이 음수인 첫 재개발도 근거가 약하면 패스가 아니다(신호가 있으면 시세차익형, 없으면 보류).
+// 검증된 도심 재개발 그룹에서는 구축 비교 단지로 시세를 낮게 잡았을 수 있어, 근거가 충분해도 패스가 될 공고(마진율 -5% 미만)를 보류로 둔다.
+// 실거주형(마진율 -5% 이상)은 그대로 실거주형이다.
+// - 첫 재개발(evaluation.reference.first, 같은 동에 신축 없음)이고 안전 마진이 음수: first_redevelopment. 같은 구 신축이 모자라 참고 마진이 없어도 같다.
+// - 비교 단지 경로이고 안전 마진이 음수이며, 비교 단지 평균 연식이 grade.newBuildMaxAgeYears(10년)를 넘거나 같은 단지 거래가 한 건이라도 있음
+//   (표본이 모자라 같은 단지 경로가 되지 못함): old_comparables.
 // 약한 수요 신호가 있으면 오를 신호는 없는 것으로 보고 3)~5)로 간다.
 //
 // 그 밖의 유형: 로또(위와 같음), 패스(근거 충분이고 로또가 아님, 또는 반복 공급: 무순위 3차 이상, 임의공급 2차 이상), 보류(추정 없음, 근거 약함).
-// 임의공급은 비교 단지 추정만으로 안전 마진 1억을 넘으면 로또가 아니라 보류다.
+// 임의공급은 비교 단지 추정만 있으면 안전 마진과 관계없이 보류다(로또도 패스도 아님). 반복 공급(2차 이상) 패스는 그대로다.
 export function gradeNotice({ evaluation, notice, config }) {
   const settings = gradeSettings(config.grade);
   const type = gradeTypeOf(notice, config);
@@ -338,7 +346,7 @@ export function gradeNotice({ evaluation, notice, config }) {
   if (evaluation.status === STATUS.OUT_OF_SCOPE) return hold(HOLD.OUT_OF_SCOPE, [`대상 외(${causeOf(evaluation.reason) ?? '까닭 없음'})`, ...tail()]);
   if (kept) return hold(HOLD.UNDETERMINED, [keptReason(evaluation), ...tail()]);
 
-  const sufficient = isNumber(evaluation.margin) && sufficientOf(evaluation);
+  const sufficient = isNumber(evaluation.margin) && sufficientOf(evaluation, type);
   const lowHold = () => {
     const causes = lowConfidenceCauses(evaluation.evidence);
     return hold(HOLD.LOW_CONFIDENCE, [weakText(evaluation), margin, ...tail(), basis], causes[0] ?? null);
@@ -352,23 +360,43 @@ export function gradeNotice({ evaluation, notice, config }) {
     if (isNumber(evaluation.repeatedRound)) return result(GRADE.PASS, [`반복 공급(${evaluation.repeatedRound}차)`, margin, basis]);
     if (!isNumber(evaluation.margin)) return noEstimate();
     if (!sufficient) return lowHold();
-    const minMargin = config.lotto?.minMarginManwon;
-    if (type === GRADE_TYPE.ARBITRARY && evaluation.evidence?.path !== 'same' && isNumber(minMargin) && evaluation.margin >= minMargin) {
-      return hold(HOLD.ARBITRARY_COMPARABLES, ['임의공급, 같은 단지 거래 없음(비교 단지로만 1억 이상)', margin, basis]);
+    // 임의공급은 같은 단지 거래 없이 비교 단지 추정만 있으면 마진과 관계없이 보류다(반복 공급 패스는 위에서 먼저 본다).
+    if (type === GRADE_TYPE.ARBITRARY && evaluation.evidence?.path !== 'same') {
+      return hold(HOLD.ARBITRARY_COMPARABLES, ['임의공급, 같은 단지 거래 없음(비교 단지 추정만)', margin, basis]);
     }
     return result(GRADE.PASS, [margin, basis]);
   }
 
   const rate = evaluation.marginRate;
   const upside = found.weakDemand ? [] : found.upside;
-  if (upside.length > 0 && isNumber(rate) && rate >= settings.upsideMinRate) {
-    return result(GRADE.UPSIDE, [sufficient ? null : WEAK_EVIDENCE_TEXT, margin, ...tail(), basis]);
+  // 시세 추정이 없으면(마진율 없음) 첫 재개발 참고 마진 신호(1억 이상)의 참고 마진율로 -10% 기준을 본다. 신호 (a)만으로도 시세차익형이 될 수 있게 한다.
+  const referenceRate = upside.some((item) => item.code === SIGNAL.REF_MARGIN) && isNumber(evaluation.reference?.marginRate) ? evaluation.reference.marginRate : null;
+  const upsideRate = isNumber(rate) ? rate : referenceRate;
+  if (upside.length > 0 && isNumber(upsideRate) && upsideRate >= settings.upsideMinRate) {
+    const evidenceNote = !isNumber(evaluation.margin) ? '시세 추정 없음(참고 마진으로 판단)' : sufficient ? null : WEAK_EVIDENCE_TEXT;
+    return result(GRADE.UPSIDE, [evidenceNote, margin, ...tail(), basis]);
   }
   if (!isNumber(evaluation.margin)) return noEstimate();
   if (!sufficient) return lowHold();
   if (!isNumber(rate)) return noEstimate();
   if (upside.length > 0) return hold(HOLD.EXPENSIVE_SIGNAL, [`신호는 있으나 마진율 ${rateText(settings.upsideMinRate)} 미만`, margin, ...tail(), basis]);
-  return result(rate >= settings.realHomeMinRate ? GRADE.REAL_HOME : GRADE.PASS, [margin, ...tail(), basis]);
+  const realHome = rate >= settings.realHomeMinRate;
+  if (!realHome && group === GROUP.REDEVELOPMENT && evaluation.margin < 0) {
+    if (evaluation.reference?.first === true) return hold(HOLD.FIRST_REDEVELOPMENT, ['첫 재개발(주변 신축 없음), 마진 음수', margin, ...tail(), basis]);
+    const old = oldComparablesOf(evaluation, config);
+    if (old) return hold(HOLD.OLD_COMPARABLES, [old, margin, ...tail(), basis]);
+  }
+  return result(realHome ? GRADE.REAL_HOME : GRADE.PASS, [margin, ...tail(), basis]);
+}
+
+// 비교 단지 경로의 추정이 구축 비교 단지나 같은 단지 거래(표본 부족)를 두고 낸 값인지. 그렇다면 등급 사유의 첫 구절, 아니면 null이다.
+function oldComparablesOf(evaluation, config) {
+  const evidence = evaluation.evidence;
+  if (evidence?.path !== 'comparables') return null;
+  const maxAge = isNumber(config.grade?.newBuildMaxAgeYears) ? config.grade.newBuildMaxAgeYears : 10;
+  if (isNumber(evidence.sameRows) && evidence.sameRows > 0) return `같은 단지 거래 ${evidence.sameRows}건 있으나 표본 부족(비교 단지 추정), 마진 음수`;
+  if (isNumber(evidence.meanAge) && evidence.meanAge > maxAge) return `비교 단지 평균 ${evidence.meanAge}년(구축), 마진 음수`;
+  return null;
 }
 
 // Notion 글 한도(2000자) 안에서 판별 근거 끝에 등급 줄을 붙인다. 넘치면 앞의 근거를 줄여 등급 줄이 잘리지 않게 한다.

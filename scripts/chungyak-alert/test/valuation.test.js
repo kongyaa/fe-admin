@@ -149,12 +149,40 @@ test('a short same complex widens to 12 then 24 months, lowering the confidence 
   assert.equal(at24.result.confidence, CONFIDENCE.LOW);
   assert.deepEqual(at24.valuation, ['same_window_read_12', 'same_window_read_24']);
   assert.equal(at24.reader.calls, 36);
-  // 2026-12부터 근거 충분은 같은 단지 표본 수(APT 3건 이상)로 본다. 24개월 창으로 넓혀 표시 신뢰도가 하여도 같은 단지 5건이면 근거 충분이다.
+  // 넓힌 창에서만 찾은 같은 단지 추정은 실효 신뢰도가 중 이상이거나, 보수 시세를 15% 더 깎아도 안전 마진이 1억 이상일 때(스트레스 검사)만
+  // 근거 충분이다(불법행위 재공급 제외). 분양가 10억이면 마진이 커 스트레스 검사를 넘고 로또다.
   assert.equal(at24.result.evidenceSufficient, true);
   assert.equal(at24.result.status, STATUS.LOTTO);
-  const graded = gradeNotice({ evaluation: at24.result, notice: apt(), config });
-  assert.equal(graded.grade, GRADE.LOTTO);
+  assert.equal(at12.result.evidenceSufficient, true);
+  // 분양가 18억이면 마진(약 2.3억)은 양수지만 15%를 더 깎으면 1억에 못 미쳐 24개월 창의 하는 근거 약함이다. 로또가 아니고 등급은 보류(같은 단지 표본 부족)다.
+  const dear = [{ houseType: '084A', area: 84, price: 180000 }];
+  const at24dear = await evaluateIn(apt(), old, { models: dear });
+  assert.equal(at24dear.result.evidence.windowStep, 2);
+  assert.ok(at24dear.result.margin > 0, String(at24dear.result.margin));
+  assert.equal(at24dear.result.evidenceSufficient, false);
+  assert.notEqual(at24dear.result.status, STATUS.LOTTO);
+  const graded = gradeNotice({ evaluation: at24dear.result, notice: apt(), config });
+  assert.equal(graded.grade, GRADE.HOLD);
+  assert.equal(graded.holdSub, HOLD_LOW.SAME_SAMPLES);
   assert.ok(graded.gradeReason.includes('같은 단지 매매 5건, 24개월'), graded.gradeReason);
+  // 12개월 창의 하도 같다(APT).
+  assert.equal((await evaluateIn(apt(), twelve, { models: dear })).result.evidenceSufficient, false);
+  // 불법행위 재공급은 24개월 창까지 넓힌 같은 단지 추정(2건 이상)도 근거 충분이고 로또가 된다.
+  const resupplyNotice = apt({ key: '2-1', kind: 'remainder', houseSecd: '06', name: '합성공고단지 재공급' });
+  const resupplied = await evaluateIn(resupplyNotice, [...sale(2, { aptName: '합성공고단지', jibun: '1', month: '202501', unit: 2500 }), ...sale(5, { aptName: '비교단지', jibun: '7' })]);
+  assert.equal(resupplied.result.evidence.path, 'same');
+  assert.equal(resupplied.result.evidence.windowStep, 2);
+  assert.equal(resupplied.result.evidenceSufficient, true);
+  assert.equal(resupplied.result.status, STATUS.LOTTO);
+  assert.equal(gradeNotice({ evaluation: resupplied.result, notice: resupplyNotice, config }).grade, GRADE.LOTTO);
+  // 무순위(04)는 넓힌 창의 하가 스트레스 검사를 넘을 때만 근거 충분이다. 분양가 18억이면 넘지 못해 로또가 아니다.
+  const remainderNotice = { ...resupplyNotice, houseSecd: '04', name: '합성공고단지 무순위' };
+  const stale3 = [...sale(3, { aptName: '합성공고단지', jibun: '1', month: '202501', unit: 2500 }), ...sale(5, { aptName: '비교단지', jibun: '7' })];
+  const plain = await evaluateIn(remainderNotice, stale3, { models: dear });
+  if (plain.result.evidence?.path === 'same') assert.equal(plain.result.evidenceSufficient, false);
+  assert.notEqual(plain.result.status, STATUS.LOTTO);
+  // 분양가 10억이면 15%를 더 깎아도 마진이 1억을 넘어 근거 충분이고 로또다.
+  assert.equal((await evaluateIn(remainderNotice, stale3)).result.status, STATUS.LOTTO);
   // 표본이 3건 미만이면 근거 부족이고 등급은 보류(같은 단지 표본 부족)다.
   const thin = [...sale(2, { aptName: '합성공고단지', jibun: '1', month: '202501', unit: 2500 }), ...sale(1, { aptName: '비교단지', jibun: '7' })];
   const few = await evaluateIn(apt(), thin);

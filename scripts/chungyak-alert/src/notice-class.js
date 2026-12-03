@@ -63,7 +63,8 @@ const BLOCK_MARK = /[A-Za-z]{1,2}\s*-?\s*\d{1,3}\s*(?:BL|bl|Bl|블록|블럭)/;
 // 1) config.grade.districts의 keywords 중 하나가 이름(공백 무시)에 있으면 그 지구의 name이다. 목록 순서대로 본다.
 // 2) 없으면 블록 표시 바로 앞 낱말(공백·괄호로 나눈 마지막 덩이에서 한글·숫자만)이 한글 2자 이상이면 그 낱말이다.
 //    '고양창릉 A-4블록' → '고양창릉', '인천가정2A1BL' → '인천가정2'. 'LH', '공공분양' 같은 말이 붙어 있으면 지구로 보지 않는다.
-// 같은 지구인지는 두 공고의 지구 이름이 같은지로만 본다. 모르면 신호를 내지 않는 쪽이다.
+// 지구 이름이 같아도 같은 지구로 보려면 시도와 시군구가 같아야 한다(sameDistrictArea). 모르면 신호를 내지 않는 쪽이다.
+// keywords에는 다른 이름에 섞여 들어가는 짧은 별칭(교산 → 광교산, 검단 → 검단산)을 두지 않고 지역을 붙인 온 이름을 쓴다.
 const GENERIC_WORDS = ['공공분양', '분양주택', '신혼희망타운', '신혼희망', '뉴홈', '나눔형', '일반형', '선택형', '입주자모집', '모집공고', '정정공고', '공고'];
 export function districtKeyOf(name, config) {
   const text = squash(name);
@@ -79,4 +80,39 @@ export function districtKeyOf(name, config) {
   if ((word.match(/[가-힣]/g) ?? []).length < 2) return null;
   if (GENERIC_WORDS.some((generic) => word.includes(generic))) return null;
   return word;
+}
+
+// 주소의 시군구(시도 다음의 첫 시·군·구 낱말). '경기도 하남시 교산동' → '하남시', '서울특별시 강남구 …' → '강남구'.
+// 대장지구, 교산지구 같은 택지지구 이름은 구가 아니다. 인천 2026-07 개편 전후 이름은 한 덩이로 본다(서구 → 서해구·검단구,
+// 중구·동구 → 제물포구·영종구). 읽지 못하면 null이다.
+const INCHEON_MERGED = { 서구: '서구권', 서해구: '서구권', 검단구: '서구권', 중구: '중동구권', 동구: '중동구권', 제물포구: '중동구권', 영종구: '중동구권' };
+export function sigunguOf(address, region = null) {
+  const tokens = String(address ?? '').normalize('NFKC').replace(/[(),]/g, ' ').trim().split(/\s+/).filter(Boolean);
+  const rest = /(특별시|광역시|특별자치시|특별자치도|도)$/.test(tokens[0] ?? '') || ['서울', '인천', '경기'].includes(tokens[0]) ? tokens.slice(1) : tokens;
+  const word = rest.find((token) => /^[가-힣]+(시|군|구)$/.test(token) && !token.endsWith('지구'));
+  if (!word) return null;
+  return region === '인천' ? INCHEON_MERGED[word] ?? word : word;
+}
+
+// 두 공고가 같은 시도, 같은 시군구인지. 어느 쪽이든 시군구를 모르면 false다(같은 지구라고 하지 않는다).
+export function sameDistrictArea(a, b) {
+  if (!a?.region || a.region !== b?.region) return false;
+  const one = sigunguOf(a.address, a.region);
+  return Boolean(one) && one === sigunguOf(b.address, b.region);
+}
+
+// 공고명의 블록 표시를 맞춰 볼 수 있게 고친 값. 'A-12BL', 'A12블록' → 'A12'. 없으면 null이다.
+export function blockOf(name) {
+  const mark = BLOCK_MARK.exec(String(name ?? '').normalize('NFKC'));
+  return mark ? mark[0].replace(/\s|-|BL|bl|Bl|블록|블럭/g, '').toUpperCase() : null;
+}
+
+// 같은 공고가 LH와 청약홈에 함께 올라온 쌍인지. 이름(공백 무시)이 같거나 블록 표시가 같고, 공고일이 toleranceDays일 안이다.
+export function isTwinNotice(a, b, toleranceDays = 3) {
+  if (!a?.announceDate || !b?.announceDate) return false;
+  const days = Math.abs(Date.parse(a.announceDate) - Date.parse(b.announceDate)) / 86400000;
+  if (!(days <= toleranceDays)) return false;
+  if (squash(a.name) && squash(a.name) === squash(b.name)) return true;
+  const block = blockOf(a.name);
+  return Boolean(block) && block === blockOf(b.name);
 }

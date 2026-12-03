@@ -114,6 +114,8 @@ export function normalizeDetail(endpoint, row) {
     address: row.HSSPLY_ADRES ?? '',
     // 이 공고의 공급 세대수(단지 전체 규모가 아님). 청약 등급의 규모·환금성에 쓴다.
     supplyUnits: supplyUnitsOf(row),
+    // 입주 예정월(MVN_PREARNGE_YM, 예: '202812'). 입주 전 공고의 같은 지번 옛 건물 매매를 같은 단지 시세에서 빼는 데 쓴다(src/market-estimate.js). 없으면 null이다.
+    moveIn: row.MVN_PREARNGE_YM ? String(row.MVN_PREARNGE_YM).trim() || null : null,
     announceDate: normalizeDate(row.RCRIT_PBLANC_DE),
     winnerDate: normalizeDate(row.PRZWNER_PRESNATN_DE),
     url: row.PBLANC_URL ?? null,
@@ -162,9 +164,11 @@ export function normalizeModel(row) {
 }
 
 // fetchOptions는 fetchWithRetry의 옵션(retries, timeoutMs 등)을 덮는다. 판정과 무관한 조회에서 짧은 시간 제한과 재시도 없음을 쓴다.
-export async function fetchOdcloudAll({ fetch, key, op, params = {}, sleep, fetchOptions = {} }) {
+// beforePage는 페이지마다 부르기 전에 부른다(예산을 넘으면 던져 멈춘다). fetchOptions를 돌려주면 그 페이지에 덮어 쓴다.
+export async function fetchOdcloudAll({ fetch, key, op, params = {}, sleep, fetchOptions = {}, beforePage = null }) {
   const rows = [];
   for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const pageOptions = beforePage ? beforePage(page) ?? {} : {};
     const query = new URLSearchParams({
       page: String(page),
       perPage: String(PER_PAGE),
@@ -175,7 +179,7 @@ export async function fetchOdcloudAll({ fetch, key, op, params = {}, sleep, fetc
       fetch,
       `${BASE_URL}/${op}?${query}`,
       { headers: { Authorization: authorizationHeader(key), Accept: 'application/json' } },
-      { kind: 'applyhome', sleep, ...fetchOptions },
+      { kind: 'applyhome', sleep, ...fetchOptions, ...pageOptions },
     );
     let body;
     try {

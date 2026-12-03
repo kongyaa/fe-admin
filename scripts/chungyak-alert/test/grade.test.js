@@ -174,8 +174,10 @@ test('signal (d) same-지구 competition: 10:1 or more counts; weak demand overr
 
 test('non-APT: 로또, 패스 (sufficient and not 로또, or repeated supply), 보류 (no estimate or weak evidence)', () => {
   for (const noticeValue of [remainder(), resupply(), arbitrary(), apt({ kind: 'lh', name: '합성지구 뉴홈 나눔형' }), apt({ houseSecd: '10' })]) {
-    assert.equal(gradeOf(evaluation({ margin: 5000, marginRate: 0.05 }), noticeValue), GRADE.PASS, noticeValue.name);
-    assert.equal(gradeOf(evaluation({ margin: -5000, marginRate: -0.05 }), noticeValue), GRADE.PASS, noticeValue.name);
+    // 임의공급은 같은 단지 근거일 때만 패스다(비교 단지 추정만이면 보류, 아래 시험).
+    const basis = noticeValue.kind === 'arbitrary' ? { evidence: { path: 'same', samples: 4, saleSamples: 4 } } : {};
+    assert.equal(gradeOf(evaluation({ margin: 5000, marginRate: 0.05, ...basis }), noticeValue), GRADE.PASS, noticeValue.name);
+    assert.equal(gradeOf(evaluation({ margin: -5000, marginRate: -0.05, ...basis }), noticeValue), GRADE.PASS, noticeValue.name);
     assert.equal(gradeOf(weak({ margin: 5000, marginRate: 0.05 }), noticeValue), GRADE.HOLD, noticeValue.name);
     assert.equal(gradeOf(evaluation({ status: STATUS.UNDETERMINED, margin: null, marginRate: null }), noticeValue), GRADE.HOLD, noticeValue.name);
     // 오를 신호가 있어도 APT 계열이 아니면 시세차익형이 없다.
@@ -191,8 +193,16 @@ test('임의공급: a 1억 margin from comparables only is 보류, not 로또 an
   const result = graded(evaluation({ margin: 15000, marginRate: 0.15, evidence: { path: 'comparables', samples: 20 } }), arbitrary());
   assert.equal(result.grade, GRADE.HOLD);
   assert.equal(result.holdCode, HOLD.ARBITRARY_COMPARABLES);
+  // 비교 단지 추정만이면 마진이 작거나 음수여도 보류다.
+  for (const margin of [5000, 0, -20000]) {
+    const small = graded(evaluation({ margin, marginRate: margin / 100000, evidence: { path: 'comparables', samples: 20 } }), arbitrary());
+    assert.equal(small.grade, GRADE.HOLD, String(margin));
+    assert.equal(small.holdCode, HOLD.ARBITRARY_COMPARABLES);
+  }
   // 같은 단지 근거로 1억 미만이면 패스다.
   assert.equal(gradeOf(evaluation({ margin: 5000, marginRate: 0.05, evidence: { path: 'same', samples: 4, saleSamples: 4 } }), arbitrary()), GRADE.PASS);
+  // 반복 공급(2차 이상) 패스는 비교 단지 추정이어도 그대로다.
+  assert.equal(gradeOf(evaluation({ margin: -5000, marginRate: -0.05, repeatedRound: 2 }), arbitrary({ name: '합성단지 임의공급 2차' })), GRADE.PASS);
 });
 
 test('the grade reason is one line inside the cap with margin, rate, basis and both margins for 나눔형', () => {
@@ -294,4 +304,24 @@ test('the notice carries the supply household count (TOT_SUPLY_HSHLDCO) for ever
   assert.equal(flags.speculative, true);
   assert.equal(flags.largeSite, false);
   assert.equal(flags.adjusted, true);
+});
+
+test('a first redevelopment with a negative margin is never 패스: what would be 패스 is 보류, 실거주형 stays 실거주형', () => {
+  for (const reference of [{ first: true, margin: null, marginRate: null }, { first: true, margin: 5000, marginRate: 0.05 }]) {
+    for (const rate of [-0.06, -0.3]) {
+      const result = graded(evaluation({ reference, margin: rate * 50000, marginRate: rate }), redevelopment());
+      assert.equal(result.grade, GRADE.HOLD, `${JSON.stringify(reference)} ${rate}`);
+      assert.equal(result.holdCode, HOLD.FIRST_REDEVELOPMENT);
+      assert.ok(result.gradeReason.startsWith('첫 재개발(주변 신축 없음), 마진 음수'), result.gradeReason);
+    }
+    // 마진율 -5% 이상(실거주형)은 그대로 실거주형이다.
+    for (const rate of [-0.03, -0.05]) assert.equal(gradeOf(evaluation({ reference, margin: rate * 50000, marginRate: rate }), redevelopment()), GRADE.REAL_HOME, String(rate));
+  }
+  // 마진이 0 이상이면 보통 규칙(실거주형)이다. 첫 재개발이 아니면(reference 없음) 마진 음수는 그대로 패스다.
+  assert.equal(gradeOf(evaluation({ reference: { first: true, margin: null }, margin: 0, marginRate: 0 }), redevelopment()), GRADE.REAL_HOME);
+  assert.equal(gradeOf(evaluation({ margin: -15000, marginRate: -0.3 }), redevelopment()), GRADE.PASS);
+  // 다른 그룹은 첫 재개발 표시를 보지 않는다.
+  assert.equal(gradeOf(evaluation({ reference: { first: true, margin: null }, margin: -15000, marginRate: -0.3 }), apt()), GRADE.PASS);
+  // 참고 마진 1억 이상이면 시세차익형이 먼저다.
+  assert.equal(gradeOf(evaluation({ reference: { first: true, margin: 12000, marginRate: 0.12 }, margin: -2000, marginRate: -0.04 }), redevelopment()), GRADE.UPSIDE);
 });

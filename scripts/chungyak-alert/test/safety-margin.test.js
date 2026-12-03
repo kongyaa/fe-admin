@@ -1496,7 +1496,8 @@ test('lotto_demoted counts rows that were 로또 and now compute 아님 or 대�
     return summaryLine(h);
   };
   assert.ok((await count({ store: fakeStore(wasLotto()), trades: lowPrice })).includes('lotto_demoted=1'));
-  assert.ok((await count({ store: fakeStore(wasLotto()), rows: [aptRow({ HOUSE_NM: '토지임대부 단지' })] })).includes('lotto_demoted=1'));
+  // 제외 유형은 관심 행만 표에 남아 판정한다. 관심 행이라 접수 시작일의 관심 알림 한 건이 간다(로또 알림이 아니다).
+  assert.ok((await count({ store: fakeStore(wasLotto({ interest: true })), rows: [aptRow({ HOUSE_NM: '토지임대부 단지' })], kakaoSent: 1 })).includes('lotto_demoted=1'));
   assert.ok((await count({ store: fakeStore(wasLotto()), trades: highPrice, kakaoSent: 1 })).includes('lotto_demoted=0'));
   // 신뢰도 하는 마진이 커도(확인 필요) 작아도(아님) 이전 로또를 유지하지 않는다. 마진이 크면 로또 알림이 아니라 근거 약함 알림 한 건이 간다.
   assert.ok((await count({ store: fakeStore(wasLotto()), trades: weakHigh, kakaoSent: 1 })).includes('lotto_demoted=1'));
@@ -1771,7 +1772,7 @@ test('presale tag problems are also soft', async () => {
 test('a restricted notice clears stored values through the real store and sends no alert', async () => {
   const fake = schemaFake({ ...NEW, ...CONFIDENCE_PROP, ...OTHERS });
   const row = aptRow({ HOUSE_NM: '고덕강일 3단지 토지임대부', PARCPRC_ULS_AT: 'Y' });
-  const stored = { id: 'stored', properties: { '고유 키': { rich_text: [{ plain_text: '7-7' }] }, '로또 여부': { select: { name: '로또' } }, '접수 종료일': { date: { start: THU } } } };
+  const stored = { id: 'stored', properties: { '고유 키': { rich_text: [{ plain_text: '7-7' }] }, '로또 여부': { select: { name: '로또' } }, '접수 종료일': { date: { start: THU } }, 관심: { type: 'checkbox', checkbox: true } } }; // 제외 유형은 관심 행만 표에 남아 판정한다.
   const base = worldFetch({ rows: [row] });
   const fetch = async (url, init = {}) => {
     if (!String(url).includes('api.notion.com')) return base.fetch(url);
@@ -1790,7 +1791,8 @@ test('a restricted notice clears stored values through the real store and sends 
   assert.deepEqual(patch.body.properties['안전 마진'], { number: null });
   assert.deepEqual(patch.body.properties['마진율'], { number: null });
   assert.deepEqual(patch.body.properties['시세 신뢰도'], { select: null });
-  assert.equal(h.kakao.length, 0);
+  // 관심 행이라 관심 알림은 갈 수 있지만 로또 알림은 없다.
+  assert.ok(!h.kakao.some((message) => message.text.startsWith('[로또')), JSON.stringify(h.kakao));
   assert.equal(base.calls.apt.length, 0);
   assert.equal(base.calls.molit.length, 0);
 });
@@ -2028,15 +2030,20 @@ const ENDED_DATES = {
   GNRL_RNK1_ETC_AREA_RCPTDE: '2026-11-04', GNRL_RNK1_ETC_AREA_ENDDE: '2026-11-04',
   GNRL_RNK2_ETC_AREA_RCPTDE: THU, GNRL_RNK2_ETC_AREA_ENDDE: THU,
 };
-const endedRow = (no = '8', name = '끝난공고단지') => aptRow({ HOUSE_MANAGE_NO: no, PBLANC_NO: no, HOUSE_NM: name, ...ENDED_DATES });
+const endedRow = (no = '8', name = '끝난공고단지', extra = {}) => aptRow({ HOUSE_MANAGE_NO: no, PBLANC_NO: no, HOUSE_NM: name, ...ENDED_DATES, ...extra });
 // parseExistingPage가 돌려주는 모양의 저장된 행
 const savedRow = (key, extra = {}) => [key, { id: `page-${key}`, key, name: '저장된 단지', lotto: '로또', urgentDate: null, interest: false, start: '2026-11-03', end: THU, ...extra }];
 // 같은 날 특별공급이 시작하는 신청할 수 있는 로또 공고(7-7)와 끝난 공고 둘(8-8 저장됨, 9-9 저장됨·관심 체크)
-function unapplicableWorld({ archive = async () => {} } = {}) {
+// 8-8은 서초구라 시세가 낮아 로또가 아니다(아님). 로또이거나 근거 약함 알림 대상이면 신청할 수 없어도 알림을 위해 남기기 때문이다.
+const SEOCHO = '서울특별시 서초구 서초동 1';
+const highTrades = ['', '2', '3', '4'].map((n, index) => tradeTags({ name: `래미안비밀${n}`, jibun: String(100 + index * 2), amount: '210,000' }));
+const lowEndedRow = () => endedRow('8', '끝난공고단지', { HSSPLY_ADRES: SEOCHO });
+const tradesByCode = (code) => (code === '11650' ? lowTrades : highTrades);
+function unapplicableWorld({ archive = async () => {}, rows = [aptRow(), lowEndedRow(), endedRow('9', '관심끝난단지')] } = {}) {
   const store = fakeStore(new Map([savedRow('8-8'), savedRow('9-9', { interest: true })]));
   const events = [];
   // 프로필이 있으면 추천 전형이 있어야 긴급 알림이 가므로 특별공급 세대수가 있는 주택형을 준다(SPECIAL_MODELS).
-  const h = harness({ store, fetch: worldFetch({ rows: [aptRow(), endedRow('8'), endedRow('9', '관심끝난단지')], models: SPECIAL_MODELS }).fetch, env: { CHUNGYAK_PROFILE: PROFILE_JSON } });
+  const h = harness({ store, fetch: worldFetch({ rows, models: SPECIAL_MODELS, trades: tradesByCode }).fetch, env: { CHUNGYAK_PROFILE: PROFILE_JSON } });
   h.deps.sendKakao = async (message) => { events.push('kakao'); h.kakao.push(message); };
   store.archivePage = async (id) => {
     events.push(`archive ${id}`);
@@ -2055,22 +2062,50 @@ test('without a valid profile no notice is dropped and the ended one still alert
   }
 });
 
-test('a notice whose tracks have all ended is not stored and is left out of the lotto alert and the weekly mail', async () => {
-  const off = harness({ fetch: worldFetch({ rows: [endedRow()] }).fetch, argv: ['--force-weekly'] });
+test('a non-lotto notice whose tracks have all ended is not stored and is left out of the alerts and the weekly mail', async () => {
+  const off = harness({ fetch: worldFetch({ rows: [endedRow()], trades: lowTrades }).fetch, argv: ['--force-weekly'] });
   assert.equal(await run({ argv: off.argv, env: off.env, deps: off.deps }), 0);
-  assert.ok(JSON.stringify(off.mails).includes('끝난공고단지'));
+  // 프로필이 없으면 저장한다(패스라 주간 메일에는 건수만 나간다).
+  assert.deepEqual(off.store.state.upserts.map((item) => item.key), ['8-8']);
 
-  const h = harness({ fetch: worldFetch({ rows: [endedRow()] }).fetch, env: { CHUNGYAK_PROFILE: PROFILE_JSON }, argv: ['--force-weekly'] });
+  const h = harness({ fetch: worldFetch({ rows: [endedRow()], trades: lowTrades }).fetch, env: { CHUNGYAK_PROFILE: PROFILE_JSON }, argv: ['--force-weekly'] });
   assert.equal(await run({ argv: h.argv, env: h.env, deps: h.deps }), 0);
   assert.deepEqual(h.store.state.upserts, []);
   assert.deepEqual(h.kakao, []);
   // 주간 메일은 갔지만 그 공고는 없다.
   assert.equal(h.mails.length, 1);
   assert.ok(!JSON.stringify(h.mails).includes('끝난공고단지'));
-  assert.ok(summaryOf(h).includes(' unapplicable_skipped=1 unapplicable_region=0 unapplicable_ended=1 unapplicable_archived=0 unapplicable_kept_interest=0'), summaryOf(h));
+  assert.ok(summaryOf(h).includes(' unapplicable_skipped=1 unapplicable_region=0 unapplicable_ended=1 unapplicable_archived=0 unapplicable_kept_interest=0 unapplicable_kept_alert=0'), summaryOf(h));
   // 로그에는 건수만 있고 공고 이름은 없다.
   assert.ok(!h.logs.join('\n').includes('끝난공고단지'));
   assertNoProfile(h, PROFILE_JSON);
+});
+
+test('a 로또 notice the profile cannot apply to still alerts and keeps its row while receipt is open, but stays out of the weekly mail', async () => {
+  // 저장된 로또 행 8-8. 신청자 전형은 모두 끝났지만 2순위 기타(THU)가 남아 접수가 다 끝나지 않았다.
+  const store = fakeStore(new Map([savedRow('8-8')]));
+  const archived = [];
+  store.archivePage = async (id) => { archived.push(id); };
+  const h = harness({ store, fetch: worldFetch({ rows: [endedRow()] }).fetch, env: { CHUNGYAK_PROFILE: PROFILE_JSON }, argv: ['--force-weekly'] });
+  assert.equal(await run({ argv: h.argv, env: h.env, deps: h.deps }), 0);
+  assert.equal(h.kakao.length, 1);
+  assert.ok(h.kakao[0].text.includes('끝난공고단지'), h.kakao[0].text);
+  // 행을 남긴다: 갱신하고 휴지통으로 옮기지 않는다. 발송일도 적는다.
+  assert.deepEqual(h.store.state.upserts.map((item) => item.key), ['8-8']);
+  assert.equal(h.store.state.upserts[0].evaluation.status, '로또');
+  assert.deepEqual(archived, []);
+  assert.deepEqual(h.store.state.stamps.map((stamp) => stamp.id), ['page-8-8']);
+  // 주간 메일에는 넣지 않는다.
+  assert.ok(!JSON.stringify(h.mails).includes('끝난공고단지'));
+  assert.ok(summaryOf(h).includes(' unapplicable_skipped=0 unapplicable_region=0 unapplicable_ended=0 unapplicable_archived=0 unapplicable_kept_interest=0 unapplicable_kept_alert=1'), summaryOf(h));
+  assertNoProfile(h, PROFILE_JSON);
+
+  // 접수가 다 끝난 로또 공고는 남기지 않는다(예전처럼 뺀다).
+  const closedRow = endedRow('8', '끝난공고단지', { GNRL_RNK2_ETC_AREA_RCPTDE: '2026-11-04', GNRL_RNK2_ETC_AREA_ENDDE: '2026-11-04' });
+  const closed = harness({ fetch: worldFetch({ rows: [closedRow] }).fetch, env: { CHUNGYAK_PROFILE: PROFILE_JSON } });
+  assert.equal(await run({ env: closed.env, deps: closed.deps }), 0);
+  assert.deepEqual(closed.store.state.upserts, []);
+  assert.deepEqual(closed.kakao, []);
 });
 
 const busanRow = () => aptRow({ HOUSE_MANAGE_NO: '5', PBLANC_NO: '5', HOUSE_NM: '부산공고단지', SUBSCRPT_AREA_CODE_NM: '부산', HSSPLY_ADRES: '부산광역시 해운대구 우동 1' });
@@ -2177,9 +2212,9 @@ test('when Notion cannot be read the notice is still counted as skipped and noth
   h.store.loadExisting = async () => { throw new Error('notion down'); };
   assert.equal(await run({ env: h.env, deps: h.deps }), 1);
   assert.deepEqual(events.filter((item) => item.startsWith('archive')), []);
-  // 저장된 행을 몰라 관심 행도 뺀다. 신청할 수 있는 7-7의 로또 알림은 간다.
-  assert.ok(summaryOf(h).includes(' unapplicable_skipped=2 unapplicable_region=0 unapplicable_ended=2 unapplicable_archived=0 unapplicable_kept_interest=0'), summaryOf(h));
-  assert.equal(h.kakao.length, 1);
+  // 저장된 행을 몰라 관심인지 모른다. 로또가 아닌 8-8은 빼고, 로또인 9-9는 접수가 남아 알림을 위해 남긴다. 7-7과 9-9의 로또 알림이 간다.
+  assert.ok(summaryOf(h).includes(' unapplicable_skipped=1 unapplicable_region=0 unapplicable_ended=1 unapplicable_archived=0 unapplicable_kept_interest=0 unapplicable_kept_alert=1'), summaryOf(h));
+  assert.equal(h.kakao.length, 2);
 });
 
 test('a notice whose evaluation throws is kept and stored', async () => {
@@ -2203,8 +2238,8 @@ test('a stored row whose end date has passed is left to the weekly cleanup, not 
   assert.ok(!h.store.state.upserts.some((item) => item.key === '8-8'));
   const summary = summaryOf(h);
   assert.ok(summary.includes(' archived=1 '), summary);
-  // 9-9는 저장된 행이 없어 새로 만들지 않고 뺀다. 8-8은 판별 전에 건너뛰어 세지 않는다.
-  assert.ok(summary.includes(' unapplicable_skipped=1 unapplicable_region=0 unapplicable_ended=1 unapplicable_archived=0 unapplicable_kept_interest=0'), summary);
+  // 9-9는 저장된 행이 없고 관심도 아니지만 로또이고 접수가 남아 알림을 위해 남긴다. 8-8은 판별 전에 건너뛰어 세지 않는다.
+  assert.ok(summary.includes(' unapplicable_skipped=0 unapplicable_region=0 unapplicable_ended=0 unapplicable_archived=0 unapplicable_kept_interest=0 unapplicable_kept_alert=1'), summary);
 });
 
 test('a 세종 notice is kept for a profile in another region and recommends 1순위 기타지역', async () => {
@@ -2367,13 +2402,12 @@ test('a trigger notice with a 하 estimate from a wide scope is 확인 필요 an
   const farTrades = [tradeTags({ name: '합성먼단지', umd: '다산동', jibun: '9', amount: '132,300' })];
   const h = harness({ fetch: worldFetch({ rows: [row], trades: farTrades }).fetch });
   assert.equal(await run({ env: h.env, deps: h.deps }), 0);
-  // 마진(2.8억, 27.5%)이 근거 약함 알림 기준(1억, 20%)을 넘어 로또 알림이 아니라 근거 약함 알림이 간다.
-  assert.equal(h.kakao.length, 1);
-  assert.ok(h.kakao[0].text.startsWith('[로또 후보·근거 약함] '), h.kakao[0].text);
+  // 마진(2.8억, 27.5%)이 근거 약함 알림 기준(1억, 20%)을 넘지만 읍·면 공고를 시군구 전체로 잰 추정(townWide)이라 알림을 보내지 않는다.
+  assert.equal(h.kakao.length, 0);
   const [{ evaluation }] = h.store.state.upserts;
   assert.equal(evaluation.status, '확인 필요');
   assert.equal(evaluation.confidence, '하');
-  assert.ok(evaluation.reason.startsWith('분양가상한제 적용 해당이나 시세 근거가 약함(신뢰도 하, 비교 범위 확대(같은 읍·면 단지 없어 시군구)); 근거 약함·큰 마진 알림 대상; '), evaluation.reason);
+  assert.ok(evaluation.reason.startsWith('분양가상한제 적용 해당이나 시세 근거가 약함(신뢰도 하, 비교 범위 확대(같은 읍·면 단지 없어 시군구)); 안전 마진'), evaluation.reason);
   assert.ok(summaryLine(h).includes(' check_needed=1 '), summaryLine(h));
 });
 
@@ -3013,4 +3047,30 @@ test('a same-day weak → 로또 upgrade alerts once from a round-tripped row; o
     assert.equal(h.kakao.length, 1, `attempt ${attempt}`);
     assert.equal(storedOf(failed).weakEvidenceAlert, true);
   }
+});
+
+test('a 신도시 notice dropped as unapplicable spends no district history or competition calls', async () => {
+  const newtownEnded = aptRow({ HOUSE_MANAGE_NO: '6', PBLANC_NO: '6', HOUSE_NM: '고양창릉 A-1블록', PUBLIC_HOUSE_EARTH_AT: 'Y', ...ENDED_DATES });
+  const districtCalls = async (env) => {
+    const base = worldFetch({ rows: [newtownEnded], trades: lowTrades });
+    const asked = [];
+    const h = harness({
+      fetch: async (url) => {
+        const text = String(url);
+        // 같은 지구 이력(12개월 전부터)과 경쟁률 호출만 센다. 수집(lookbackDays)은 날짜가 가깝다.
+        const since = new URL(text).searchParams.get('cond[RCRIT_PBLANC_DE::GTE]') ?? '';
+        if (text.includes('Cmpet') || (since && since.replace(/-/g, '') < '20260101')) asked.push(text);
+        return base.fetch(url);
+      },
+      env,
+    });
+    assert.equal(await run({ env: h.env, deps: h.deps }), 0);
+    return { asked, h };
+  };
+  const dropped = await districtCalls({ CHUNGYAK_PROFILE: PROFILE_JSON });
+  assert.ok(summaryOf(dropped.h).includes(' unapplicable_skipped=1 '), summaryOf(dropped.h));
+  assert.deepEqual(dropped.asked, []);
+  // 프로필이 없으면 빼지 않으므로 같은 지구 이력을 읽는다.
+  const kept = await districtCalls({});
+  assert.ok(kept.asked.length > 0);
 });

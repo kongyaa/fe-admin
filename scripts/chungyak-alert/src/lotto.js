@@ -1,5 +1,6 @@
 import {
   STATION,
+  adoptLocality,
   badSharedGainConfig,
   buildSubject,
   cleanTrades,
@@ -16,9 +17,12 @@ import {
   qualifiesAsLotto,
   readPresaleByCodes,
   readTradesFor,
+  repairDong,
+  sameComplexRows,
   sameComplexShortModels,
   sameComplexWindows,
   sharedGainOf,
+  stressSettings,
   upsideCheck,
   upsideSettings,
   validLottoConfig,
@@ -389,10 +393,10 @@ function missedMargins(best, lotto) {
 // note는 주간 메일의 확인 필요 항목에 쓰는 짧은 사유다. 마진과 신뢰도는 메일에서 따로 적는다.
 // low는 근거가 약해서인지다. 근거 약함·큰 마진 알림(weakAlertOf)은 이 경우만 본다.
 function checkCause(best, lotto, rule = {}) {
-  if (rule.sameOnly && best.basis?.kind !== 'same' && evidenceSufficient(best) && meetsMarginRule(best, lotto)) {
+  if (rule.sameOnly && best.basis?.kind !== 'same' && evidenceSufficient(best, rule) && meetsMarginRule(best, lotto)) {
     return { sameOnly: true, reason: '임의공급은 같은 단지 거래로만 로또 판정(비교 단지 추정만 있음)', note: '임의공급, 같은 단지 거래 없음(비교 단지 추정만)' };
   }
-  if (!evidenceSufficient(best)) {
+  if (!evidenceSufficient(best, rule)) {
     const scope = scopeNote(best.basis);
     return { low: true, reason: `시세 근거가 약함(신뢰도 하${scope ? `, ${scope}` : ''})`, note: `시세 근거가 약함${scope ? `(${scope})` : ''}` };
   }
@@ -425,8 +429,11 @@ export function badWeakAlertConfig(lotto) {
 }
 
 // 확인 필요의 까닭이 근거 약함이고(마진 기준 미달이 아니고) 안전 마진과 마진율이 근거 약함 알림 기준을 모두 넘는지.
-function weakAlertOf(best, lotto, cause) {
+// 읍·면 공고를 시군구 전체 단지로 잰 추정(townWide)과 비교 단지 추정만 있는 임의공급(rule.sameOnly)은 알리지 않는다.
+function weakAlertOf(best, lotto, cause, rule = {}) {
   if (!cause.low) return false;
+  if (best.basis?.townWide === true) return false;
+  if (rule.sameOnly && best.basis?.kind !== 'same') return false;
   const bar = weakAlertBar(lotto);
   return Boolean(bar) && meetsMarginAndRate(best, bar);
 }
@@ -509,7 +516,7 @@ function decideTrigger(trigger, { notice, best, undetermined, lookupFailed = fal
   }
   if (grade === 'lotto') return lookupNote ? { ...candidate, reason: `${candidate.reason}${lookupNote}` } : candidate;
   const cause = checkCause(best, lotto, rule);
-  if (!repeated && weakAlertOf(best, lotto, cause)) {
+  if (!repeated && weakAlertOf(best, lotto, cause, rule)) {
     return weakAlertResult({
       reason: `${label} 해당이나 ${cause.reason}; ${WEAK_ALERT_MARK}; ${priceText(best)}${lookupNote}`,
       shortReason: `${label}; ${shortPriceText(best)}; ${cause.reason}`,
@@ -524,14 +531,14 @@ function decideTrigger(trigger, { notice, best, undetermined, lookupFailed = fal
 const weakAlertResult = ({ reason, shortReason, checkNote }) => ({ status: STATUS.CHECK, reason, shortReason, checkNote, weakEvidenceAlert: true });
 
 // 조건 없는 APT의 판정. 조건형 공고와 같은 등급 기준(gradeOf)을 쓴다. 추정이 없는 경우는 부르는 쪽이 판별 불가로 정한다.
-function decideByMargin(best, lotto) {
+function decideByMargin(best, lotto, rule = {}) {
   const reason = `${priceText(best)}${lookupNoteOf(best)}`;
   const shortReason = shortPriceText(best);
-  const grade = gradeOf(best, lotto);
+  const grade = gradeOf(best, lotto, rule);
   if (grade === 'lotto') return { status: STATUS.LOTTO, reason, shortReason };
   if (grade === 'not') return { status: STATUS.NOT, reason, shortReason };
-  const cause = checkCause(best, lotto);
-  if (weakAlertOf(best, lotto, cause)) {
+  const cause = checkCause(best, lotto, rule);
+  if (weakAlertOf(best, lotto, cause, rule)) {
     return weakAlertResult({ reason: `${cause.reason}; ${WEAK_ALERT_MARK}; ${reason}`, shortReason: `${shortReason}; ${cause.reason}`, checkNote: cause.note });
   }
   return { status: STATUS.CHECK, reason: `${cause.reason}; ${reason}`, shortReason: `${cause.reason}; ${shortReason}`, checkNote: cause.note };
@@ -610,19 +617,29 @@ async function estimateNotice(notice, models, { config, today, getTrades, getPre
     const presale = await readPresaleByCodes(getPresale, read.codes, months);
     const raw = [...trades, ...presale.rows];
     const rows = cleanTrades(raw, { market, lotto, today });
-    const subject = buildSubject({
+    // 공고 주소의 동이 거래 행에 없으면 행정동을 법정동으로 바꾸고(광명1동 → 광명동), 그래도 없으면 동을 모르는 것으로 둔다(src/market-estimate.js의 repairDong).
+    const place = repairDong(umd, raw);
+    if (place !== umd) onValuation(place ? 'umd_repaired' : 'umd_dropped');
+    const context = { market, lotto, today };
+    // 위치를 모르면 같은 단지 거래(새 거래 행의 이름 일치)의 동·지번을 공고 위치로 쓴다(adoptLocality). 기본 창에서 먼저, 넓힌 창에서 한 번 더 본다.
+    const given = adoptLocality(buildSubject({
       name: notice.name,
       builder: notice.builder,
-      umd,
+      umd: place,
       village,
       jibun: subjectJibun(notice.address, umd, village),
       walkMinutes,
+      moveIn: notice.moveIn ?? null,
+      today,
       market,
-    });
+    }), rows, models, context);
     const wide = await readSameComplexWindows({
-      windowReader, codes: read.codes, models, rows, raw, subject, presaleOk: presale.ok, lotto, market, today,
+      windowReader, codes: read.codes, models, rows, raw, subject: given, presaleOk: presale.ok, lotto, market, today,
       onWindow: (windowMonths) => onValuation(`same_window_read_${windowMonths}`),
     });
+    const widest = wide.windows.at(-1)?.rows ?? rows;
+    const subject = adoptLocality(given, widest, models, context);
+    if (subject.adopted) onValuation('locality_adopted');
     const lookup = await resolveStations({ aptInfo, codes: read.codes, subject, models, rows, windows: wide.windows, lotto, market, today, onSoft });
     const best = estimateBestMargin({
       models,
@@ -642,13 +659,17 @@ async function estimateNotice(notice, models, { config, today, getTrades, getPre
     // 넓혀야 할 같은 단지 창을 못 읽었으면(windowIncomplete) 기본 창 결과를 그대로 쓰되 이번 실행에서 다 보지 못한 것으로 표시한다.
     const incomplete = wide.incomplete ? { windowIncomplete: true } : {};
     // 첫 재개발 참고 마진. 같은 단지 거래로 시세를 낸 공고는 보지 않는다(자기 시세가 있다).
+    // 첫 재개발이면 같은 구 신축이 모자라 참고 마진이 없어도 { first: true, margin: null }을 남긴다. 등급이 마진 음수의 첫 재개발을 패스 대신 보류로 둔다.
     const ref = reference && best?.basis.kind !== 'same'
       ? firstRedevelopmentReference({ models, rows, subject, lotto, market, today, maxAgeYears: newBuildMaxAge(config) })
       : null;
     const refField = ref ? { reference: ref } : {};
     if (!best) return { best, undetermined: '실거래 표본 부족', ...incomplete, ...refField };
     const upside = await checkUpside({ best, windowReader, codes: read.codes, raw: wide.raw, covered: wide.covered, presaleOk: presale.ok, lotto, market, today });
-    return { best, undetermined: null, upside, jibun: jibunState(notice.address, umd, village), ...incomplete, ...refField };
+    const jibun = subject.adopted ? 'adopted' : !place && !village ? 'noPlace' : jibunState(notice.address, umd, village);
+    // 비교 단지 경로인데 같은 단지 거래가 있었는지(표본 부족으로 같은 단지 경로가 되지 못함). 등급의 오래된 비교 단지 보류가 쓴다(src/grade.js).
+    const sameRows = best.basis.kind === 'same' ? null : sameComplexRows(widest, subject, best.area, context).length;
+    return { best, undetermined: null, upside, jibun, sameRows, ...incomplete, ...refField };
   } catch (error) {
     onError(safeError(error));
     return { best: null, undetermined: '실거래 조회 실패', failed: true };
@@ -659,7 +680,7 @@ async function estimateNotice(notice, models, { config, today, getTrades, getPre
 const newBuildMaxAge = (config) => (Number.isFinite(config.grade?.newBuildMaxAgeYears) ? config.grade.newBuildMaxAgeYears : 10);
 
 // 등급(src/grade.js)이 보류 사유의 세부와 등급 사유를 가르는 데 쓰는 근거 요약. Notion 열로는 쓰지 않는다.
-const evidenceOf = (best, jibun) => ({
+const evidenceOf = (best, jibun, sameRows = null) => ({
   path: best.basis.kind,
   windowMonths: best.basis.windowMonths ?? null,
   windowStep: best.basis.windowStep ?? 0,
@@ -675,13 +696,16 @@ const evidenceOf = (best, jibun) => ({
   maxAge: best.basis.maxAge ?? null,
   ageStep: best.basis.ageStep ?? 0,
   townWide: Boolean(best.basis.townWide),
+  // 비교 단지의 평균 연식(년)과, 비교 단지 경로일 때 같은 단지 거래 행 수(표본 부족). 등급의 오래된 비교 단지 보류가 쓴다(src/grade.js).
+  meanAge: best.basis.meanAge ?? null,
+  sameRows: Number.isFinite(sameRows) ? sameRows : null,
   jibun: jibun ?? null,
   // 넓힌 창의 같은 단지 추정과 비교 단지 추정을 겨뤘으면 이긴 경로와 두 신뢰도(src/market-estimate.js의 chooseCandidate). 아니면 null이다.
   contest: best.basis.contest ?? null,
 });
 
 // 추정을 Notion 열 값으로 옮긴다. estimated는 estimateNotice의 결과(지번 읽기 상태, 시세 상향 가능성)다.
-const priceFields = (best, estimated = {}) => ({
+const priceFields = (best, estimated = {}, rule = {}) => ({
   topPrice: best.price,
   // 안전 마진과 최고 분양가를 정한 주택형의 전용면적(㎡)
   judgedArea: Number.isFinite(best.area) ? Math.round(best.area * 100) / 100 : null,
@@ -696,9 +720,9 @@ const priceFields = (best, estimated = {}) => ({
   complexOutliers: best.outliers ?? 0,
   // 시세 추정에 쓴 거래 건수(같은 단지 거래 또는 비교 단지 표본). 청약 등급의 환금성에 쓴다(src/grade.js).
   tradeSamples: best.basis.samples ?? null,
-  evidence: evidenceOf(best, estimated.jibun),
+  evidence: evidenceOf(best, estimated.jibun, estimated.sameRows),
   // 근거 충분(같은 단지 경로이거나 비교 단지 실효 신뢰도 중 이상). 등급(src/grade.js)이 쓴다.
-  evidenceSufficient: evidenceSufficient(best),
+  evidenceSufficient: evidenceSufficient(best, rule),
   // 시세 상향 가능성(flagged일 때만). APT 계열에서는 오를 신호다(src/grade.js).
   ...(estimated.upside?.flagged ? { upside: { ratio: estimated.upside.ratio, samples: estimated.upside.samples, months: estimated.upside.months } } : {}),
 });
@@ -794,7 +818,12 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
 
   const trigger = flagTrigger(notice, lotto);
   // 임의공급은 같은 단지 거래로만 로또가 된다(비교 단지 추정이 1억을 넘어도 확인 필요, 등급 보류).
-  const rule = gradeTypeOf(notice, config) === GRADE_TYPE.ARBITRARY ? { sameOnly: true } : {};
+  // 불법행위 재공급은 넓힌 창(24개월까지)의 같은 단지 추정도 근거 충분이다. 다른 유형은 넓힌 창 추정이 신뢰도 중 이상일 때만 충분하다.
+  const gradeType = gradeTypeOf(notice, config);
+  // 스트레스 검사(market.stressTest): 근거가 깨끗한 비교 단지 추정과 넓힌 창의 같은 단지 추정은 보수 시세를 15% 더 깎아도 안전 마진이 1억 이상이면 근거 충분이다.
+  const stress = stressSettings(market, lotto);
+  const typeRule = gradeType === GRADE_TYPE.ARBITRARY ? { sameOnly: true } : gradeType === GRADE_TYPE.RESUPPLY ? { widenedSame: true } : {};
+  const rule = stress ? { ...typeRule, stress } : typeRule;
   const usesPrice = notice.kind === 'apt' || Boolean(trigger);
   if (badTriggerConfig(lotto)) onSoftOnce('bad_trigger_config');
   if (badMarginConfig(lotto)) onSoftOnce('bad_margin_config');
@@ -847,7 +876,7 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
     ...(best?.sharedGain ? { sharedGain: best.sharedGain } : {}),
     ...(estimated.reference ? { reference: estimated.reference } : {}),
   };
-  const price = { ...(best ? priceFields(best, estimated) : { topPrice }), ...priceFacts(models), ...incomplete, ...extras };
+  const price = { ...(best ? priceFields(best, estimated, rule) : { topPrice }), ...priceFacts(models), ...incomplete, ...extras };
   const head = best ? sharedGainHead(best) : null;
   const sourced = (reason) => (best ? withSourceLines(head ? `${head}; ${reason}` : reason, best, estimated, market) : reason);
 
@@ -859,7 +888,7 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
     return result(status, sourced(reason), { ...price, ...extra });
   }
   if (!best) return result(STATUS.UNDETERMINED, undetermined, { ...price, ...(lookupFailed ? { lookupFailed: true } : {}) });
-  const { status, reason, ...extra } = decideByMargin(best, lotto);
+  const { status, reason, ...extra } = decideByMargin(best, lotto, rule);
   return result(status, sourced(reason), { ...price, ...extra });
 }
 
