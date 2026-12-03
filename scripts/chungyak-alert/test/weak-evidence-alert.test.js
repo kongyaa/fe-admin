@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { GRADE, gradeNotice, weakAlertFromStored } from '../src/grade.js';
 import { STATUS, WEAK_ALERT_MARK, badWeakAlertConfig, evaluateLotto, keepPreviousLotto, storedWeakAlert, weakAlertBar } from '../src/lotto.js';
-import { isWeakAlert, selectInterest, selectUrgent, selectWeekly } from '../src/main.js';
+import { droppedAsUnapplicable, isWeakAlert, keptForAlert, selectInterest, selectUrgent, selectWeekly } from '../src/main.js';
 import { buildWeeklyMail } from '../src/notify-gmail.js';
 import { WEAK_ALERT_NOTE, WEAK_ALERT_PREFIX, buildKakaoText, buildWeakAlertText } from '../src/notify-kakao.js';
 import { parseExistingPage } from '../src/notion-store.js';
@@ -252,4 +252,23 @@ test('the weekly mail tags a weak-evidence 보류 item and says which 보류 ite
   assert.ok(mail.text.includes('- 합성보류단지 (서울) 1순위 2026-11-05 / 시세 근거 약함('), mail.text);
   assert.ok(mail.text.includes('긴급 알림은 "큰 마진·근거 약함" 표시 공고에만 접수 시작일에 보냅니다.'), mail.text);
   assert.ok(mail.html.includes('표시 공고에만 접수 시작일에 보냅니다'), mail.html);
+});
+
+test('eligibility does not drop a 로또 or a weak-evidence alert while the notice receipt is open', () => {
+  const today = '2026-11-05';
+  const open = { overallEnd: '2026-11-06' };
+  const closed = { overallEnd: '2026-11-04' };
+  const lotto = { status: STATUS.LOTTO, unapplicable: 'ended' };
+  const weakAlert = { status: STATUS.CHECK, weakEvidenceAlert: true, unapplicable: 'region' };
+  const plain = { status: STATUS.CHECK, unapplicable: 'ended' };
+  assert.equal(keptForAlert(lotto, open, today), true);
+  assert.equal(keptForAlert(weakAlert, open, today), true);
+  assert.equal(keptForAlert(plain, open, today), false);
+  assert.equal(keptForAlert(lotto, closed, today), false);
+  assert.equal(droppedAsUnapplicable(lotto, null, open, today), false);
+  assert.equal(droppedAsUnapplicable(weakAlert, null, open, today), false);
+  assert.equal(droppedAsUnapplicable(lotto, null, closed, today), true);
+  assert.equal(droppedAsUnapplicable(plain, null, open, today), true);
+  assert.equal(droppedAsUnapplicable(plain, { interest: true }, open, today), false);
+  assert.equal(droppedAsUnapplicable({ status: STATUS.LOTTO }, null, open, today), false);
 });

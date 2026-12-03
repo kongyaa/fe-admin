@@ -177,8 +177,14 @@ export function evaluationOrder(notices, today, isAlertCandidate, hasFacts) {
     .map((item) => item.notice);
 }
 
-// 신청할 수 없는 공고(evaluation.unapplicable)로 저장하지 않고 뺄 공고인지. 관심을 체크한 행은 남긴다.
-export const droppedAsUnapplicable = (evaluation, stored) => Boolean(evaluation?.unapplicable) && !stored?.interest;
+// 신청할 수 없어도 긴급 알림을 위해 남기는 판정. 로또이거나 근거 약함·큰 마진 알림 대상이고, 공고 접수가 다 끝나지 않았다.
+// 자격(프로필)은 로또·근거 약함 알림을 막지 않는다.
+export const keptForAlert = (evaluation, notice, today) => Boolean(evaluation)
+  && (evaluation.status === STATUS.LOTTO || (evaluation.status === STATUS.CHECK && evaluation.weakEvidenceAlert === true))
+  && !isClosedNotice(notice, today);
+
+// 신청할 수 없는 공고(evaluation.unapplicable)로 저장하지 않고 뺄 공고인지. 관심을 체크한 행과 알림을 위해 남기는 판정(keptForAlert)은 남긴다.
+export const droppedAsUnapplicable = (evaluation, stored, notice, today) => Boolean(evaluation?.unapplicable) && !stored?.interest && !keptForAlert(evaluation, notice, today);
 
 // 로또가 아니라 근거 약함·큰 마진 알림으로 보내는 기록. 상태는 확인 필요이고 등급은 판정 보류다.
 export const isWeakAlert = (record) => record.status === STATUS.CHECK && record.weakEvidenceAlert === true;
@@ -687,7 +693,7 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
   collectEmptyCounts.collect_empty_suspect = applyhomeResult.suspectEmptyKinds.length;
   // 그 종류의 저장 행 중 저장된 값으로 기록에 더한 행 수(carriedRecords). 긴급 알림만 보고 다시 판정하거나 저장하지 않는다.
   collectEmptyCounts.collect_empty_carried = 0;
-  const counts = { evaluated: 0, created: 0, updated: 0, skipped: 0, urgent: 0, weak_evidence_alert: 0, interest: 0, urgentMailFallback: 0, weekly: 0, archived: 0, lotto_demoted: 0, check_needed: 0, ...Object.fromEntries(Object.values(GRADE_COUNT_NAMES).map((name) => [name, 0])), ...Object.fromEntries(HOLD_COUNT_NAMES.map((name) => [name, 0])), ...Object.fromEntries([...SIGNAL_COUNT_NAMES, ...DISTRICT_COUNT_NAMES].map((name) => [name, 0])), ...collectEmptyCounts, rental_skipped: rentalSkipped, rental_archived: 0, rental_archived_interest: 0, unapplicable_skipped: 0, unapplicable_region: 0, unapplicable_ended: 0, unapplicable_archived: 0, unapplicable_kept_interest: 0, ...lhScope.counts, ...lhDetailCounts, lh_evaluated: 0, lh_recommended: 0, shared_gain_applied: 0, status_updated: 0, status_deferred: 0, ...emptyScopeCounts(), ...tableScope.counts, ...duplicateScope.counts };
+  const counts = { evaluated: 0, created: 0, updated: 0, skipped: 0, urgent: 0, weak_evidence_alert: 0, interest: 0, urgentMailFallback: 0, weekly: 0, archived: 0, lotto_demoted: 0, check_needed: 0, ...Object.fromEntries(Object.values(GRADE_COUNT_NAMES).map((name) => [name, 0])), ...Object.fromEntries(HOLD_COUNT_NAMES.map((name) => [name, 0])), ...Object.fromEntries([...SIGNAL_COUNT_NAMES, ...DISTRICT_COUNT_NAMES].map((name) => [name, 0])), ...collectEmptyCounts, rental_skipped: rentalSkipped, rental_archived: 0, rental_archived_interest: 0, unapplicable_skipped: 0, unapplicable_region: 0, unapplicable_ended: 0, unapplicable_archived: 0, unapplicable_kept_interest: 0, unapplicable_kept_alert: 0, ...lhScope.counts, ...lhDetailCounts, lh_evaluated: 0, lh_recommended: 0, shared_gain_applied: 0, status_updated: 0, status_deferred: 0, ...emptyScopeCounts(), ...tableScope.counts, ...duplicateScope.counts };
   const records = [];
   // 신청할 수 없는 공고의 저장된 행. 알림 뒤에 휴지통으로 옮긴다. dry-run은 건수만 센다.
   const unapplicableRows = [];
@@ -806,7 +812,7 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
       // 신도시·공공택지 그룹의 같은 지구 신호. 로또, 대상 외, 이전 판정 유지에는 등급이 바뀌지 않아 부르지 않는다.
       // 신청할 수 없어 아래에서 뺄 공고(droppedAsUnapplicable)도 저장하지 않으므로 이력·경쟁률 호출을 쓰지 않는다.
       if (groupOf(notice, config) === GROUP.NEWTOWN && evaluation.status !== STATUS.LOTTO && evaluation.status !== STATUS.OUT_OF_SCOPE && evaluation.keptPrevious !== true
-        && !droppedAsUnapplicable(evaluation, previous ?? dryRunRows?.get(notice.key))) {
+        && !droppedAsUnapplicable(evaluation, previous ?? dryRunRows?.get(notice.key), notice, today)) {
         const signals = await districtSignals.signalsFor(notice);
         if (signals) evaluation = { ...evaluation, signals };
       }
@@ -840,17 +846,24 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
     }
     // 신청할 수 없는 공고(src/recommend.js의 unapplicableReason)는 저장하지 않고 로또·주간 알림에서도 뺀다. 건수와 사유 종류만 남긴다.
     // 관심을 체크한 행은 보통 공고처럼 갱신하고 로또·주간 알림도 그대로 둔다. 접수가 끝나면 주간 정리가 옮긴다.
+    // 로또이거나 근거 약함·큰 마진 알림 대상이면(keptForAlert) 접수가 다 끝나기 전까지 행을 남기고(갱신, 휴지통으로 옮기지 않음) 긴급 알림에 넣는다.
+    // 주간 메일에는 넣지 않는다(alertOnly). 건수는 unapplicable_kept_alert다.
     const unapplicable = evaluation?.unapplicable ?? null;
+    let alertOnly = false;
     if (unapplicable) {
       const stored = previous ?? dryRunRows?.get(notice.key);
-      if (droppedAsUnapplicable(evaluation, stored)) {
+      if (droppedAsUnapplicable(evaluation, stored, notice, today)) {
         counts.unapplicable_skipped += 1;
         counts[`unapplicable_${unapplicable}`] += 1;
         if (stored) unapplicableRows.push(stored);
         unapplicableNotices.push({ notice, status: evaluation.status, unapplicable });
         continue;
       }
-      counts.unapplicable_kept_interest += 1;
+      if (stored?.interest) counts.unapplicable_kept_interest += 1;
+      else {
+        counts.unapplicable_kept_alert += 1;
+        alertOnly = true;
+      }
     }
     const record = {
       notice,
@@ -871,8 +884,10 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
       // 추천 전형. 프로필이 없으면 undefined다. selectUrgent가 신청할 수 있는 전형이 있는지 본다.
       // 추천이 없는 까닭이 확인된 것이 아니라 단계 자료가 없어서면(trackUnknown) 모르는 값(undefined)으로 두어 알림을 막지 않는다.
       recommendation: evaluation?.trackUnknown ? undefined : evaluation?.recommendation,
-      // 관심 체크로 남긴 신청할 수 없는 공고. --print 표시에만 쓴다.
+      // 관심 체크나 알림으로 남긴 신청할 수 없는 공고. --print 표시에만 쓴다.
       unapplicable,
+      // 신청할 수 없지만 긴급 알림을 위해서만 남긴 기록. 주간 메일에서 뺀다.
+      alertOnly,
     };
     upsertedKeys.add(notice.key);
     // 등급별 건수. 저장하거나 알림 후보로 남긴 이번 실행의 판정만 센다. 공고 이름은 남기지 않는다.
@@ -1190,7 +1205,8 @@ async function sendWeekly({ records, store, sendMail, config, today, flags, appl
     return false;
   }
   const { monday, sunday } = weekRange(today);
-  const items = selectWeekly(records, monday, sunday, config.alertRegions);
+  // 신청할 수 없지만 긴급 알림을 위해서만 남긴 기록(alertOnly)은 주간 메일에 싣지 않는다.
+  const items = selectWeekly(records.filter((record) => !record.alertOnly), monday, sunday, config.alertRegions);
   const warning = partial
     ? (applyhomeResult.errors.length > 0 ? '일부 청약홈 조회가 실패해 누락이 있을 수 있습니다.' : '일부 청약홈 조회가 비어 있어 누락이 있을 수 있습니다.')
     : null;
