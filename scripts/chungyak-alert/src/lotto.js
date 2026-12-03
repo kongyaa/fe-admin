@@ -178,12 +178,19 @@ export function sourceLine(best, market) {
   const { basis } = best;
   if (basis.kind === 'same') {
     const parts = [countText('매매', basis.saleSamples), countText('분양권', basis.presaleSamples), countText('입주권', basis.ipjuSamples)].filter(Boolean);
-    return `시세 출처: 같은 단지 ${parts.join('·') || `거래 ${basis.samples}건`}(${basis.windowMonths}개월 창)`;
+    return `시세 출처: 같은 단지 ${parts.join('·') || `거래 ${basis.samples}건`}(${basis.windowMonths}개월 창)${contestText(basis.contest)}`;
   }
   const local = basis.local === null || basis.local === undefined ? '공고 동 모름' : `공고 동 소속 ${basis.local}/${basis.total}`;
   const age = basis.meanAge === null || basis.meanAge === undefined ? '' : `, 평균 ${basis.meanAge}년`;
   const gate = basis.gate?.length > 0 ? `; 근거 약함(${gateText(basis.gate, market)})` : '';
-  return `시세 출처: 대체(비교 단지) ${basis.scope} ${basis.comparables.length}곳 ${basis.samples}건(${ageScope(basis.maxAge)}${age}), ${local}${gate}`;
+  return `시세 출처: 대체(비교 단지) ${basis.scope} ${basis.comparables.length}곳 ${basis.samples}건(${ageScope(basis.maxAge)}${age}), ${local}${gate}${contestText(basis.contest)}`;
+}
+
+// 넓힌 창의 같은 단지 추정과 비교 단지 추정을 겨뤘으면(src/market-estimate.js의 chooseCandidate) 시세 출처 줄 끝에 붙이는 말.
+function contestText(contest) {
+  if (!contest) return '';
+  if (contest.winner === 'comparables') return `; 같은 단지 ${contest.windowMonths}개월 창 추정(신뢰도 ${contest.same})보다 신뢰도가 높아 대체 사용`;
+  return `; 대체(비교 단지) 신뢰도 ${contest.comparables}가 높지 않아 같은 단지 사용`;
 }
 
 // 시세 상향 가능성 한 줄. 비교 단지 경로에서 같은 시군구 분양권·입주권 ㎡당 중위가가 추정보다 크게 높을 때만 붙인다.
@@ -601,6 +608,8 @@ const evidenceOf = (best, jibun) => ({
   ageStep: best.basis.ageStep ?? 0,
   townWide: Boolean(best.basis.townWide),
   jibun: jibun ?? null,
+  // 넓힌 창의 같은 단지 추정과 비교 단지 추정을 겨뤘으면 이긴 경로와 두 신뢰도(src/market-estimate.js의 chooseCandidate). 아니면 null이다.
+  contest: best.basis.contest ?? null,
 });
 
 // 추정을 Notion 열 값으로 옮긴다. estimated는 estimateNotice의 결과(지번 읽기 상태, 시세 상향 가능성)다.

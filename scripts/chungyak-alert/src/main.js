@@ -617,7 +617,8 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
     })()
     : null;
   // 시세 추정 경로 건수. 공고 이름은 남기지 않는다.
-  const valuationCounts = { same_path: 0, same_ipju: 0, same_window_12: 0, same_window_24: 0, same_window_read_12: 0, same_window_read_24: 0, comparables_path: 0, evidence_gate: 0, upside_flagged: 0 };
+  // same_window_overridden은 넓힌 창의 같은 단지 추정보다 신뢰도가 높아 비교 단지 추정을 쓴 공고 수다(comparables_path에도 센다).
+  const valuationCounts = { same_path: 0, same_ipju: 0, same_window_12: 0, same_window_24: 0, same_window_read_12: 0, same_window_read_24: 0, same_window_overridden: 0, comparables_path: 0, evidence_gate: 0, upside_flagged: 0 };
   const countValuation = (name) => { valuationCounts[name] = (valuationCounts[name] ?? 0) + 1; };
   // 판정하지 않는 공고(대상 외 경로)의 분양가 조회. 판정용 getModels와 조회기를 따로 둔다. 추천 계산에 쓰이는 주택형이 달라지지 않게 하고,
   // 이 조회의 시간 초과나 네트워크 장애가 판정용 조회의 장애 상태(첫 장애 뒤 호출 중단)를 건드리지 않게 하려는 것이다.
@@ -702,6 +703,7 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
       } else if (evidence?.path === 'comparables') {
         countValuation('comparables_path');
         if (evidence.gate?.length > 0) countValuation('evidence_gate');
+        if (evidence.contest?.winner === 'comparables') countValuation('same_window_overridden');
       }
       if (evaluation.upside) countValuation('upside_flagged');
       // 확인 필요로 정한 공고 수. 근거 약함·큰 마진 알림 대상 말고는 긴급 알림이 가지 않으니 건수로만 남긴다.

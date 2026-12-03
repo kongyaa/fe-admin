@@ -157,6 +157,37 @@ test('a short same complex widens to 12 then 24 months, lowering the confidence 
   assert.ok(graded.detail.includes('같은 단지 표본 부족: 24개월 창'), graded.detail);
 });
 
+test('a stale same-complex hit from a widened window does not override a firmer comparables estimate', async () => {
+  // 같은 단지 거래는 20개월 전 3건(㎡당 1100, 24개월 창이라 하)뿐이고, 같은 동 최근 비교 단지 3곳 15건은 ㎡당 2000이다.
+  const stale = sale(3, { aptName: '합성공고단지', jibun: '1', month: '202503', unit: 1100 });
+  const recent = [...sale(5, { aptName: '비교단지가', jibun: '7' }), ...sale(5, { aptName: '비교단지나', jibun: '8' }), ...sale(5, { aptName: '비교단지다', jibun: '9' })];
+  const { result } = await evaluateIn(apt(), [...stale, ...recent]);
+  // 예전에는 넓힌 창의 같은 단지 추정이 그대로 이겨 아님(마진 음수)이었다. 이제 신뢰도가 높은 비교 단지 추정을 쓴다.
+  assert.equal(result.evidence.path, 'comparables');
+  assert.notEqual(result.confidence, CONFIDENCE.LOW);
+  assert.ok(result.margin > 60000, String(result.margin));
+  assert.equal(result.status, STATUS.LOTTO);
+  assert.deepEqual(result.evidence.contest, { winner: 'comparables', same: CONFIDENCE.LOW, comparables: result.confidence, windowMonths: 24, windowStep: 2 });
+  assert.ok(result.reason.includes(`시세 출처: 대체(비교 단지) 법정동 3곳 15건`), result.reason);
+  assert.ok(result.reason.includes('; 같은 단지 24개월 창 추정(신뢰도 하)보다 신뢰도가 높아 대체 사용'), result.reason);
+  assert.ok(!result.reason.includes('24개월 창으로 넓혀'), result.reason);
+
+  // 신뢰도가 같으면(비교 단지가 다른 동뿐이라 게이트로 하) 같은 단지 추정을 쓴다.
+  const outside = [...sale(5, { aptName: '도곡단지', umd: '도곡동', jibun: '7' }), ...sale(5, { aptName: '개포단지', umd: '개포동', jibun: '8' })];
+  const tie = await evaluateIn(apt(), [...stale, ...outside]);
+  assert.equal(tie.result.evidence.path, 'same');
+  assert.equal(tie.result.evidence.windowMonths, 24);
+  assert.equal(tie.result.evidence.contest.winner, 'same');
+  assert.equal(tie.result.status, STATUS.NOT);
+  assert.ok(tie.result.reason.includes('(24개월 창); 대체(비교 단지) 신뢰도 하가 높지 않아 같은 단지 사용'), tie.result.reason);
+
+  // 기본 창의 같은 단지 추정은 예전처럼 겨루지 않고 이긴다.
+  const fresh = await evaluateIn(apt(), [...sale(3, { aptName: '합성공고단지', jibun: '1', unit: 1100 }), ...recent]);
+  assert.equal(fresh.result.evidence.path, 'same');
+  assert.equal(fresh.result.evidence.windowStep, 0);
+  assert.equal(fresh.result.evidence.contest, null);
+});
+
 test('the window reader stops at the call cap and after the first failure, and reports it once', async () => {
   const calls = [];
   const getTrades = async (code, months) => { calls.push(['t', code, ...months]); return []; };

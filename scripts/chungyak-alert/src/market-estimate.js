@@ -704,7 +704,9 @@ export function lookupCandidates({ models, rows, subject, windows = [], lotto, m
   const seen = new Map();
   for (const model of models) {
     if (!(model.area > 0) || !(model.price > 0)) continue;
-    if (sameComplexCandidate(model, rows, subject, windows, { market, lotto, presaleOk: true }, context)) continue;
+    // 기본 창의 같은 단지 추정만 비교 단지를 쓰지 않는다. 넓힌 창의 같은 단지 추정은 비교 단지 추정과 겨루므로(chooseCandidate) 조회한다.
+    const same = sameComplexCandidate(model, rows, subject, windows, { market, lotto, presaleOk: true }, context);
+    if (same && !(same.basis.windowStep > 0)) continue;
     const scoped = selectComparables(groupComplexes(rows, model.area, context), subject, context);
     for (const complex of scoped?.picked ?? []) {
       const known = seen.get(complex.key);
@@ -753,7 +755,7 @@ export const qualifiesAsLotto = (candidate, lotto) => effectiveConfidence(candid
 // 근거가 더 단단한 중 이상 주택형을 가리지 않게 한다.
 // windows는 같은 단지 표본이 모자랄 때 넓혀 볼 조회 창이다. [{ months, rows, presaleOk }]를 짧은 창부터 준다(rows는 그 창으로 거른 전체 거래).
 // 주택형마다 기본 창(rows)의 같은 단지 표본이 market.sameComplex.minSamples 미만이면 다음 창을 보고, 창을 넓힐 때마다 신뢰도를 한 단계 내린다.
-// 비교 단지 경로는 늘 기본 창(rows)으로만 계산한다.
+// 비교 단지 경로는 늘 기본 창(rows)으로만 계산한다. 넓힌 창에서 찾은 같은 단지 추정은 비교 단지 추정과 겨룬다(chooseCandidate).
 function sameComplexCandidate(model, rows, subject, windows, { market, lotto, presaleOk }, context) {
   const base = estimateFromSameComplex(model, sameComplexRows(rows, subject, model.area, context), { market, presaleOk, windowMonths: lotto.tradeMonths }, context);
   if (base) return base;
@@ -766,6 +768,33 @@ function sameComplexCandidate(model, rows, subject, windows, { market, lotto, pr
   return null;
 }
 
+const CONFIDENCE_RANK = { [CONFIDENCE.LOW]: 0, [CONFIDENCE.MID]: 1, [CONFIDENCE.HIGH]: 2 };
+const confidenceRank = (candidate) => CONFIDENCE_RANK[effectiveConfidence(candidate)] ?? -1;
+
+// 주택형 하나의 추정을 같은 단지 경로와 비교 단지 경로 중에서 고른다.
+// - 기본 창(lotto.tradeMonths)의 같은 단지 추정은 예전처럼 그대로 쓴다.
+// - 넓힌 창(12·24개월)에서만 찾은 같은 단지 추정은 오래된 거래라 지금 시세와 멀 수 있다. 비교 단지 추정도 계산해 실효 신뢰도
+//   (조회 실패로만 내려간 값은 되돌린 값)가 높은 쪽을 쓰고, 같으면 같은 단지를 쓴다. 오래된 같은 단지 거래 몇 건이 최근 비교 단지의
+//   중 신뢰도 추정을 덮어 로또가 알림 없이 아님으로 바뀌던 것을 막는다.
+// 두 경로를 겨뤘으면 고른 쪽의 basis.contest에 이긴 경로와 두 신뢰도를 적는다. 판정에 쓰는 경로(basis.kind)는 이긴 쪽이라
+// 시세 출처 줄과 경로 건수(same_path, comparables_path)가 실제로 쓴 경로와 같다.
+function chooseCandidate(model, rows, subject, windows, inputs, context) {
+  const { market, lotto } = context;
+  const same = sameComplexCandidate(model, rows, subject, windows, { market, lotto, presaleOk: inputs.presaleOk }, context);
+  if (same && !(same.basis.windowStep > 0)) return same;
+  const comparables = estimateFromComparables(model, rows, subject, inputs, context);
+  if (!same || !comparables) return same ?? comparables;
+  const winner = confidenceRank(comparables) > confidenceRank(same) ? comparables : same;
+  const contest = {
+    winner: winner.basis.kind,
+    same: effectiveConfidence(same),
+    comparables: effectiveConfidence(comparables),
+    windowMonths: same.basis.windowMonths,
+    windowStep: same.basis.windowStep,
+  };
+  return { ...winner, basis: { ...winner.basis, contest } };
+}
+
 export function estimateBestMargin({ models, rows, subject, stations = new Map(), stationLookupFailed = false, presaleOk = true, crossWard = false, preferConfident = false, windows = [], lotto, market, today }) {
   const context = { market, lotto, today };
   const inputs = { stations, stationLookupFailed, presaleOk, crossWard };
@@ -774,8 +803,7 @@ export function estimateBestMargin({ models, rows, subject, stations = new Map()
   let bestQualifying = null;
   for (const model of models) {
     if (!(model.area > 0) || !(model.price > 0)) continue;
-    const candidate = sameComplexCandidate(model, rows, subject, windows, { market, lotto, presaleOk }, context)
-      ?? estimateFromComparables(model, rows, subject, inputs, context);
+    const candidate = chooseCandidate(model, rows, subject, windows, inputs, context);
     if (!candidate) continue;
     if (!best || candidate.margin > best.margin) best = candidate;
     if (effectiveConfidence(candidate) !== CONFIDENCE.LOW && (!bestConfident || candidate.margin > bestConfident.margin)) bestConfident = candidate;
@@ -783,6 +811,9 @@ export function estimateBestMargin({ models, rows, subject, stations = new Map()
   }
   if (bestQualifying) return bestQualifying;
   if (!preferConfident) return best;
+  // 의도한 동작이다. 로또 조건을 넘는 주택형이 없으면 신뢰도 중 이상 주택형을 신뢰도 하 주택형보다 먼저 본다. 그래서 중 주택형의 작은 마진이
+  // 하 주택형의 큰 마진을 가려 근거 약함·큰 마진 알림(lotto.weakEvidenceAlert)이 가지 않을 수 있다. 같은 공고에 더 단단한 추정이 있으면
+  // 그쪽을 믿는다는 선택이고, 근거가 약한 큰 마진은 그런 추정이 없을 때만 알린다.
   // 신뢰도 중 이상 주택형의 마진이 0 이하인데 다른(신뢰도 하) 주택형의 마진이 양수면 그쪽을 본다. 마진이 양수인 하 추정은 아님이 아니라 확인 필요다.
   if (bestConfident && (bestConfident.margin > 0 || !(best.margin > 0))) return bestConfident;
   return best;
