@@ -464,6 +464,8 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
       });
       await store.init();
       store.schemaIssues?.().forEach(addError);
+      // 오류 메일을 보내지 않는 경고다. 로그의 soft= 건수로만 남긴다.
+      store.schemaWarnings?.().forEach(addSoftError);
       existing = await store.loadExisting();
     } catch (error) {
       notionFailed = true;

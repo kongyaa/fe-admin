@@ -199,6 +199,8 @@ export function createNotionStore({ key, parentPageId, config, sources, fetch, s
   // 이번 실행에서 쓸 속성 이름. 이름 변경이 실패하면 옛 이름으로 저장해 모든 행이 400으로 실패하지 않게 한다.
   let columns = DEFAULT_COLUMNS;
   const schemaIssues = [];
+  // 오류 메일 없이 로그에 건수만 남기는 경고(예: 청약 등급 열과 옛 로또 여부 열이 둘 다 있음).
+  const schemaWarnings = [];
 
   async function request(method, path, body, { idempotent = true, retries = 5 } = {}) {
     if (outage) throw outage;
@@ -337,11 +339,17 @@ export function createNotionStore({ key, parentPageId, config, sources, fetch, s
 
   // 청약 등급 열. 옛 `로또 여부`(선택 속성)만 있으면 그 속성의 이름을 바꿔 값과 id를 유지하고, 둘 다 없으면 새로 만든다.
   // 새 이름이 이미 있으면 옛 열은 건드리지 않는다. 이름 변경이 실패하면 스키마를 다시 읽어 실제로 있는 이름으로 쓴다(다시 읽지 못하면 이번 실행은 쓰지 않는다).
-  // 같은 이름의 다른 타입 속성은 건드리지 않고 쓰지도 않는다.
+  // 같은 이름의 다른 타입 속성은 건드리지 않고 쓰지도 않는다. 없는 열이나 다른 타입 열에 쓰면 모든 행이 400이 되므로
+  // 그때는 이 열만 빼고 저장하고 notion_grade_column_missing을 오류로 남긴다.
   async function ensureGradeColumn(properties) {
     const current = properties[P.grade];
     if (current) {
-      if (current.type !== 'select') return null;
+      if (current.type !== 'select') {
+        schemaIssues.push('notion_grade_column_missing');
+        return null;
+      }
+      // 옛 열이 함께 남아 있으면 건드리지 않고 건수만 남긴다(운영자가 지울 수 있다).
+      if (properties[LEGACY.grade]) schemaWarnings.push('notion_lotto_column_both');
       await addGradeOptions(current);
       return P.grade;
     }
@@ -484,6 +492,7 @@ export function createNotionStore({ key, parentPageId, config, sources, fetch, s
 
     // 오류 메일에 건수만 남길 고정 식별자 목록이다.
     schemaIssues: () => [...schemaIssues],
+    schemaWarnings: () => [...schemaWarnings],
 
     async getWeeklyState() {
       // 캐시만 읽지만, 장애 중에는 발송 기록을 남길 수 없으므로 주간 메일을 막는다.
