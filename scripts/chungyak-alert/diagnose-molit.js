@@ -1,28 +1,29 @@
-// 던지기 진단용. 국토부 실거래가 API가 왜 파싱되지 않는지 상태 코드와 오류 태그만 출력한다.
+// 던지기 진단용. 청약홈 공고 API가 종류별로 몇 건을 돌려주는지 건수만 출력한다(키와 본문은 출력하지 않는다).
 const key = process.env.DATA_GO_KR_KEY ?? '';
-const targets = {
-  sale: 'https://apis.data.go.kr/1613000/RTMSDataSvcAptTrade/getRTMSDataSvcAptTrade',
-  presale: 'https://apis.data.go.kr/1613000/RTMSDataSvcSilvTrade/getRTMSDataSvcSilvTrade',
-};
-const scrub = (value) => {
-  let out = String(value);
-  for (const secret of [key, encodeURIComponent(key)]) if (secret) out = out.split(secret).join('***');
-  return out.replace(/\s+/g, ' ');
-};
+const BASE = 'https://api.odcloud.kr/api/ApplyhomeInfoDetailSvc/v1';
+const ops = ['getAPTLttotPblancDetail', 'getRemndrLttotPblancDetail', 'getOPTLttotPblancDetail'];
+const variants = [
+  ['none', {}],
+  ['since_2026-10-01', { 'cond[RCRIT_PBLANC_DE::GTE]': '2026-10-01' }],
+];
+const auth = (value) => (value.startsWith('Infuser ') ? value : `Infuser ${value}`);
 
-console.log(`key_present=${Boolean(key)}`);
-for (const [name, url] of Object.entries(targets)) {
-  const query = new URLSearchParams({ serviceKey: key, LAWD_CD: '11710', DEAL_YMD: '202610', numOfRows: '3', pageNo: '1' });
-  try {
-    const response = await fetch(`${url}?${query}`, { signal: AbortSignal.timeout(20000) });
-    const body = await response.text();
-    const tags = ['resultCode', 'resultMsg', 'returnReasonCode', 'returnAuthMsg', 'errMsg']
-      .map((tag) => [tag, new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(body)?.[1]])
-      .filter(([, value]) => value !== undefined)
-      .map(([tag, value]) => `${tag}=${scrub(value)}`);
-    console.log(`${name} status=${response.status} type=${response.headers.get('content-type')} length=${body.length} items=${(body.match(/<item>/g) ?? []).length}`);
-    console.log(`${name} ${tags.length ? tags.join(' ') : `head=${scrub(body).slice(0, 200)}`}`);
-  } catch (error) {
-    console.log(`${name} fetch_failed=${error?.name}`);
+console.log(`key_present=${Boolean(key)} at=${new Date().toISOString()}`);
+for (const op of ops) {
+  for (const [label, params] of variants) {
+    const query = new URLSearchParams({ page: '1', perPage: '5', returnType: 'JSON', ...params });
+    try {
+      const response = await fetch(`${BASE}/${op}?${query}`, {
+        headers: { Authorization: auth(key), Accept: 'application/json' },
+        signal: AbortSignal.timeout(20000),
+      });
+      const text = await response.text();
+      let body = null;
+      try { body = JSON.parse(text); } catch {}
+      const latest = Array.isArray(body?.data) ? body.data.map((row) => row.RCRIT_PBLANC_DE).filter(Boolean).sort().pop() : null;
+      console.log(`${op} ${label} status=${response.status} totalCount=${body?.totalCount ?? '-'} matchCount=${body?.matchCount ?? '-'} rows=${body?.data?.length ?? '-'} latestOnPage=${latest ?? '-'} json=${Boolean(body)}`);
+    } catch (error) {
+      console.log(`${op} ${label} fetch_failed=${error?.name}`);
+    }
   }
 }
