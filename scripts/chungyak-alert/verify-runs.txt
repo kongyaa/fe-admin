@@ -1,2 +1,3 @@
 # asOf|lookback|name|max
+# run 2: 청약홈 APT·잔여세대 빈 응답 진단과 대체 수집
 2026-11-24|90||

@@ -4,14 +4,14 @@
 //
 // 환경 변수: DATA_GO_KR_KEY(필수), VERIFY_AS_OF(YYYY-MM-DD), VERIFY_LOOKBACK(일, 기본 90), VERIFY_NAME(선택), VERIFY_MAX(선택)
 import { readFileSync } from 'node:fs';
-import { ENDPOINTS, collectApplyhome, createModelLookup } from './src/sources/applyhome.js';
+import { ENDPOINTS, collectApplyhome, createModelLookup, fetchOdcloudAll, normalizeDetail } from './src/sources/applyhome.js';
 import { createMolitClient, createPresaleClient } from './src/sources/molit.js';
 import { evaluateLotto, jibunState } from './src/lotto.js';
 import { gradeNotice } from './src/grade.js';
 import { createWindowReader } from './src/window-reader.js';
 import { resolveAddress } from './src/sgg-codes.js';
 import { isRental } from './src/rental.js';
-import { decodeServiceKey, defaultSleep, kstToday, maskServiceKey, safeError } from './src/util.js';
+import { addDays, decodeServiceKey, defaultSleep, kstToday, maskServiceKey, safeError } from './src/util.js';
 import { evaluateLotto as evaluateOld } from './audit-base/src/lotto.js';
 import { gradeNotice as gradeOld } from './audit-base/src/grade.js';
 
@@ -129,22 +129,52 @@ const stageOf = (notice) => {
 const pct = (x) => (Number.isFinite(x) ? `${(x * 100).toFixed(1)}%` : '-');
 const holdOldOf = (detail) => (detail ?? '').split(/[;(,]/)[0].trim() || '-';
 
-// ---- 수집(개선 후 collectApplyhome: 빈 종류는 짧게 다시 읽는다). 그래도 APT·잔여세대가 모자라면 3분 뒤 두 번까지 더 해 보고 멈춘다. ----
+// ---- 수집. 첫 실행에서 청약홈 APT·잔여세대가 오류 없이 0건이었다(임의공급은 정상). 먼저 조건 형식별로 1쪽만 건수를 재 본다(건수만 출력).
+// 그다음 개선 후 collectApplyhome(빈 종류 짧은 재시도)으로 모으고, 비는 종류는 날짜 형식을 바꾸거나 조건 없이(클라이언트에서 기간 필터) 다시 읽는다. ----
 log(`verify asOf=${asOf} realToday(KST)=${kstToday()} lookbackDays=${lookbackDays}`);
+const from = addDays(asOf, -lookbackDays);
+const variants = { dash: { 'cond[RCRIT_PBLANC_DE::GTE]': from }, compact: { 'cond[RCRIT_PBLANC_DE::GTE]': from.replace(/-/g, '') }, none: {} };
+for (const endpoint of ENDPOINTS.filter((e) => ['apt', 'remainder', 'arbitrary'].includes(e.kind))) {
+  const parts = [];
+  for (const [label, params] of Object.entries(variants)) {
+    try {
+      const query = new URLSearchParams({ page: '1', perPage: '5', returnType: 'JSON', ...params });
+      const response = await fetchFn(`https://api.odcloud.kr/api/ApplyhomeInfoDetailSvc/v1/${endpoint.op}?${query}`, { headers: { Authorization: `Infuser ${key}`, Accept: 'application/json' } });
+      const body = await response.json().catch(() => null);
+      parts.push(`${label}:http${response.status} total=${body?.totalCount ?? '-'} match=${body?.matchCount ?? '-'} page=${Array.isArray(body?.data) ? body.data.length : '-'} latest=${Array.isArray(body?.data) ? body.data.map((row) => row.RCRIT_PBLANC_DE).filter(Boolean).sort().pop() ?? '-' : '-'}`);
+    } catch (error) {
+      parts.push(`${label}:${safeError(error)}`);
+    }
+  }
+  log(`probe ${endpoint.kind} ${parts.join(' ')}`);
+}
 const emptyRetry = { kinds: config.applyhome?.emptyRetryKinds, delaysMs: config.applyhome?.emptyRetryMs };
-let collected;
-for (let attempt = 1; attempt <= 3; attempt += 1) {
-  collected = await collectApplyhome({ fetch: fetchFn, key, today: asOf, lookbackDays, sleep, endpoints: ENDPOINTS, emptyRetry });
-  const kinds = ['apt', 'remainder', 'arbitrary'].map((kind) => `${kind}=${collected.notices.filter((n) => n.kind === kind).length}`).join(' ');
-  log(`collect attempt ${attempt}: raw=${collected.notices.length} ${kinds} emptyKinds=${collected.emptyKinds.join(',') || 'none'} errors=${collected.errors.join(',') || 'none'}`);
+const collected = await collectApplyhome({ fetch: fetchFn, key, today: asOf, lookbackDays, sleep, endpoints: ENDPOINTS, emptyRetry });
+log(`collect: raw=${collected.notices.length} ${['apt', 'remainder', 'arbitrary'].map((kind) => `${kind}=${collected.notices.filter((n) => n.kind === kind).length}`).join(' ')} emptyKinds=${collected.emptyKinds.join(',') || 'none'} errors=${collected.errors.join(',') || 'none'}`);
+for (const kind of collected.emptyKinds) {
+  const endpoint = ENDPOINTS.find((e) => e.kind === kind);
+  for (const [label, params] of [['swapped', endpoint.dateFormat === 'compact' ? variants.dash : variants.compact], ['none', variants.none]]) {
+    try {
+      const rows = await fetchOdcloudAll({ fetch: fetchFn, key, op: endpoint.op, params, sleep });
+      const notices = rows.map((row) => normalizeDetail(endpoint, row)).filter((n) => n && (!n.announceDate || n.announceDate >= from));
+      log(`collect fallback ${kind} ${label}: rows=${rows.length} inPeriod=${notices.length}`);
+      if (notices.length > 0) {
+        collected.notices.push(...notices);
+        break;
+      }
+    } catch (error) {
+      log(`collect fallback ${kind} ${label}: ${safeError(error)}`);
+    }
+  }
+}
+{
   const apt = collected.notices.filter((n) => n.kind === 'apt').length;
   const remainder = collected.notices.filter((n) => n.kind === 'remainder').length;
-  if (nameContains || (apt >= 20 && remainder >= 20)) break;
-  if (attempt === 3) {
-    log('collect still empty/partial after retries; aborting without evaluating (청약홈 빈 응답)');
+  log(`collect final apt=${apt} remainder=${remainder}`);
+  if (!nameContains && (apt < 20 || remainder < 20)) {
+    log('collect still empty/partial; aborting without evaluating (청약홈 빈 응답)');
     process.exit(3);
   }
-  await sleep(180000);
 }
 const announced = collected.notices.filter((notice) => !notice.announceDate || notice.announceDate <= asOf);
 const inScope = announced.filter((n) => ['apt', 'remainder', 'arbitrary'].includes(n.kind) && config.alertRegions.includes(n.region) && !isRental(n, config));
