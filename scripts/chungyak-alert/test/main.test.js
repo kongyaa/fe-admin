@@ -1364,3 +1364,30 @@ test('weekly selection carries the grade and its detail, derives a grade from a 
   const mail = buildWeeklyMail({ items, monday: '2026-11-02', sunday: '2026-11-08' });
   assert.ok(mail.html.includes('<h3>판정 보류 2건</h3>') && mail.html.includes('패스 1건은 싣지 않았습니다.'));
 });
+
+test('an applyhome kind that stays empty while open stored rows exist defers the weekly mail, archives nothing and is counted', async () => {
+  // 오류 없이 빈 수집은 저장된 행을 정리하는 근거가 아니다. 접수 중인 청약홈 APT 행이 있는데 APT가 비면 수집이 빈 것으로 본다.
+  const pages = weeklyPages();
+  pages.set('open', { id: 'open', key: 'open', source: '청약홈', typeLabel: 'APT', lotto: null, urgentDate: null, end: '2026-12-01' });
+  const store = fakeStore(pages);
+  const asked = [];
+  const base = apiFetch({ rows: [] });
+  const h = harness({ store, nowIso: MON_NOW, fetch: async (url) => { if (String(url).includes('getAPTLttotPblancDetail')) asked.push(1); return base(url); } });
+  assert.equal(await run({ env: h.env, deps: h.deps }), 0);
+  // 처음 1번과 짧은 재시도 2번(config.applyhome.emptyRetryMs)
+  assert.equal(asked.length, 3);
+  assert.equal(weeklyMails(h.mails).length, 0);
+  assert.deepEqual(store.state.archived, []);
+  assert.deepEqual(store.state.upserts, []);
+  const line = h.logs.find((entry) => entry.startsWith('collected='));
+  assert.ok(line.includes('collect_empty_apt=1'), line);
+  assert.ok(line.includes('collect_empty_remainder=1'), line);
+  assert.ok(line.includes('collect_empty_suspect=1'), line);
+  assert.ok(line.includes('grade_hold_low_confidence=0'), line);
+  assert.ok(h.logs.some((entry) => entry.startsWith('valuation same_path=0 ')), h.logs.join('\n'));
+  assert.ok(h.logs.some((entry) => entry.startsWith('errors=') && entry.includes('weekly_deferred')), h.logs.join('\n'));
+  // 같은 날 저장 행이 없는 종류만 비면(새 DB) 미루지 않는다.
+  const fresh = harness({ store: fakeStore(weeklyPages()), nowIso: MON_NOW, fetch: apiFetch({ rows: [] }) });
+  await run({ env: fresh.env, deps: fresh.deps });
+  assert.equal(weeklyMails(fresh.mails).length, 1);
+});
