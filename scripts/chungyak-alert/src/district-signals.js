@@ -1,5 +1,6 @@
 // 신도시·공공택지 그룹 APT 공고의 같은 지구 신호(청약 등급의 오를 신호 (d)와 약한 수요 신호). 실행마다 하나 만든다.
-// - 같은 지구 앞 블록: 최근 grade.historyMonths(12)개월 청약홈 APT 공고 중 지구 이름(src/notice-class.js의 districtKeyOf)이 같은 다른 공고
+// - 같은 지구 앞 블록: 최근 grade.historyMonths(12)개월 청약홈 APT 공고 중 지구 이름(src/notice-class.js의 districtKeyOf)이 같고
+//   시도와 시군구(주소)가 같은 다른 공고. 같은 공고가 LH와 청약홈에 함께 올라온 쌍(이름이나 블록이 같고 공고일이 duplicateToleranceDays일 안)은 뺀다.
 // - 오를 신호(경쟁률): 앞 블록의 일반공급 1순위 평균 경쟁률(접수건수 합 / 공급세대수 합, 청약홈 경쟁률 API)이 grade.competition.minRate(10) 이상
 // - 약한 수요: 앞 블록에 1순위 미달(어느 주택형이든 접수건수 < 공급세대수)이 있었거나, 같은 지구에 무순위(04)·임의공급 공고가 있었음
 // - 오를 신호 (c) 앞 블록 분양권 웃돈은 아직 없다(TODO). 앞 블록 공고와 국토부 분양권 단지명을 맞출 근거가 없어서다. 볼 공고 수만 센다.
@@ -7,11 +8,11 @@
 // 경쟁률 API는 실행당 grade.competition.maxCalls건과 budgetMs까지만 부른다. 같은 블록은 실행 안에서 한 번만 부른다.
 import { COMPETITION_OP, fetchCompetitionRows, summarizeCompetition } from './pipeline/applyhome-competition.js';
 import { ENDPOINTS, fetchOdcloudAll, normalizeDetail } from './sources/applyhome.js';
-import { GROUP, districtKeyOf, groupOf } from './notice-class.js';
+import { GROUP, districtKeyOf, groupOf, isTwinNotice, sameDistrictArea } from './notice-class.js';
 import { addDays, safeError } from './util.js';
 
 // 로그 건수 이름. main이 0으로 시작해 센다.
-export const DISTRICT_COUNT_NAMES = ['competition_calls', 'competition_capped', 'competition_failed', 'district_unmatched', 'district_history_failed', 'signal_presale_block_todo'];
+export const DISTRICT_COUNT_NAMES = ['competition_calls', 'competition_capped', 'competition_failed', 'district_unmatched', 'district_area_unknown', 'district_history_failed', 'signal_presale_block_todo'];
 
 const DEFAULTS = { historyMonths: 12, minRate: 10, maxCalls: 20, budgetMs: 60000, timeoutMs: 10000 };
 
@@ -45,6 +46,7 @@ const isOutage = (kind) => /_(timeout|network)$/.test(kind) || /_http_(401|403)$
 // 돌려주고 던지지 않는다. counts는 main의 건수 객체(DISTRICT_COUNT_NAMES)다.
 export function createDistrictSignals({ fetch, key, sleep, today, config, now = () => Date.now(), counts = {}, onSoft = () => {}, endpoints = ENDPOINTS }) {
   const settings = districtSettings(config);
+  const twinDays = Number.isInteger(config.duplicateToleranceDays) && config.duplicateToleranceDays >= 0 ? config.duplicateToleranceDays : 3;
   const count = (name) => { counts[name] = (counts[name] ?? 0) + 1; };
   const from = addDays(today, -Math.round(settings.historyMonths * 30.4375));
   const fetchOptions = { retries: 1, timeoutMs: settings.timeoutMs };
@@ -117,6 +119,11 @@ export function createDistrictSignals({ fetch, key, sleep, today, config, now = 
         count('district_unmatched');
         return null;
       }
+      // 시군구를 모르면 같은 지구를 가릴 수 없어 신호 없음이다(이력을 읽지 않는다).
+      if (!sameDistrictArea(notice, notice)) {
+        count('district_area_unknown');
+        return null;
+      }
       // 오를 신호 (c)(같은 지구 앞 블록 분양권 웃돈)는 구현하지 않았다. 볼 공고 수만 센다.
       count('signal_presale_block_todo');
       const notices = await loadHistory();
@@ -124,7 +131,7 @@ export function createDistrictSignals({ fetch, key, sleep, today, config, now = 
       const until = notice.announceDate && notice.announceDate < today ? notice.announceDate : today;
       const other = (item) => item.key !== notice.key && item.houseManageNo !== notice.houseManageNo
         && Boolean(item.announceDate) && item.announceDate >= from && item.announceDate <= until
-        && districtKeyOf(item.name, config) === district;
+        && districtKeyOf(item.name, config) === district && sameDistrictArea(item, notice) && !isTwinNotice(item, notice, twinDays);
       const earlier = notices.filter((item) => item.kind === 'apt' && other(item))
         .sort((a, b) => (a.announceDate < b.announceDate ? 1 : a.announceDate > b.announceDate ? -1 : 0));
       const leftovers = notices.filter((item) => ((item.kind === 'remainder' && item.houseSecd === '04') || item.kind === 'arbitrary') && other(item));

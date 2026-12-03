@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { competitionFacts, createDistrictSignals, districtSettings } from '../src/district-signals.js';
 import { parseArbitraryRound } from '../src/lotto.js';
 import { sameSize } from '../src/market-estimate.js';
-import { GROUP, districtKeyOf, groupOf } from '../src/notice-class.js';
+import { GROUP, blockOf, districtKeyOf, groupOf, isTwinNotice, sameDistrictArea, sigunguOf } from '../src/notice-class.js';
 
 // 2026-12 청약 등급 개편에서 새로 생긴 조각: 지구 이름, ±10% 면적, 임의공급 차수, 같은 지구 신호(공고 이력과 경쟁률 API).
 // 값은 모두 합성이다. 외부 호출은 가짜 fetch로 대신한다.
@@ -13,7 +13,14 @@ const TODAY = '2026-12-04';
 
 test('districtKeyOf reads config keywords first, then the word before a block mark, and rejects generic words', () => {
   assert.equal(districtKeyOf('고양창릉 A-4블록 공공분양', config), '고양창릉');
-  assert.equal(districtKeyOf('LH 창릉 S-2BL', config), '고양창릉');
+  assert.equal(districtKeyOf('LH 창릉지구 S-2BL', config), '고양창릉');
+  // 짧은 별칭은 목록에 없다. 블록 표시 바로 앞 낱말이면 그 낱말이 지구다(시군구 확인으로 가린다).
+  assert.equal(districtKeyOf('LH 창릉 S-2BL', config), '창릉');
+  // 다른 이름에 섞인 짧은 이름은 그 지구가 아니다.
+  assert.equal(districtKeyOf('광교산 합성단지 A-1BL', config), '합성단지');
+  assert.equal(districtKeyOf('검단산 합성단지', config), null);
+  assert.equal(districtKeyOf('인천검단 AA-21BL', config), '검단');
+  assert.equal(districtKeyOf('검단신도시 합성단지', config), '검단');
   // 공백을 무시한다.
   assert.equal(districtKeyOf('하남 교산 A-1BL', config), '하남교산');
   // 목록에 없으면 블록 표시 바로 앞 낱말이다.
@@ -70,11 +77,11 @@ test('competitionFacts keeps the 1순위 rate and flags a shortfall in any house
 
 const SUBJECT = {
   key: '900-1', kind: 'apt', houseManageNo: '900', pblancNo: '1', houseSecd: '01', typeLabel: 'APT',
-  name: '고양창릉 A-9블록', announceDate: '2026-11-20', flags: { publicDistrict: true },
+  name: '고양창릉 A-9블록', announceDate: '2026-11-20', flags: { publicDistrict: true }, region: '경기', address: '경기도 고양시 덕양구 합성동 1',
 };
 const detail = (no, name, date, extra = {}) => ({
   HOUSE_MANAGE_NO: String(no), PBLANC_NO: '1', HOUSE_NM: name, HOUSE_SECD: '01', RCRIT_PBLANC_DE: date,
-  SUBSCRPT_AREA_CODE_NM: '경기', HSSPLY_ADRES: '경기도 합성시 합성동 1', ...extra,
+  SUBSCRPT_AREA_CODE_NM: '경기', HSSPLY_ADRES: '경기도 고양시 덕양구 합성동 1', ...extra,
 });
 // 1순위 행 두 거주지역(접수건수는 더하고 공급세대수는 한 번만 센다)과 2순위 행(빼고 본다).
 const competitionRows = (households, applicants) => [
@@ -120,7 +127,7 @@ test('district signals: the best 1순위 rate of earlier same-district blocks wi
   const fake = fakeApplyhome({
     apt: [
       detail(901, '고양창릉 A-1블록', '2026-03-10'),
-      detail(902, '창릉 S-2BL', '2026-08-01'),
+      detail(902, '고양 창릉 S-2BL', '2026-08-01'),
       detail(903, '고양창릉 A-3블록', '2025-10-01'), // 12개월 밖
       detail(904, '남양주왕숙 A-1블록', '2026-05-01'), // 다른 지구
       detail(905, '고양창릉 A-5블록', '2026-11-30'), // 공고보다 늦음
@@ -176,7 +183,7 @@ test('district signals: a 1순위 shortfall or a leftover (무순위 04, 임의�
       detail(912, '고양창릉 A-2블록', '2026-09-02', { HOUSE_SECD: '06' }), // 재공급은 남은 물량이 아니다
       detail(913, '남양주왕숙 A-1블록', '2026-09-03', { HOUSE_SECD: '04' }),
     ],
-    arbitrary: [detail(914, '창릉 A-4BL 임의공급', '2026-10-01')],
+    arbitrary: [detail(914, '고양창릉 A-4BL 임의공급', '2026-10-01')],
   });
   const second = await signals(leftover).client.signalsFor(SUBJECT);
   assert.deepEqual(second, { district: '고양창릉', competition: null, weakDemand: { kind: 'leftover', count: 2 }, earlierBlocks: 0 });
@@ -251,4 +258,52 @@ test('district signals: only 신도시·공공택지 APT notices with a known di
   // 키가 없으면 부르지 않는다.
   const keyless = createDistrictSignals({ fetch: fake.fetch, key: '', sleep: async () => {}, today: TODAY, config });
   assert.equal(await keyless.signalsFor(SUBJECT), null);
+});
+
+test('same-district area: same region and 시군구 from the address; 인천 개편 names stay one area', () => {
+  assert.equal(sigunguOf('경기도 하남시 교산동 1'), '하남시');
+  assert.equal(sigunguOf('서울특별시 강남구 역삼동 1'), '강남구');
+  assert.equal(sigunguOf('경기도 부천시 대장지구 A-1BL'), '부천시');
+  assert.equal(sigunguOf('경기도'), null);
+  assert.equal(sigunguOf('인천광역시 서구 합성동 1', '인천'), sigunguOf('인천광역시 검단구 합성동 1', '인천'));
+  const at = (region, address) => ({ region, address });
+  assert.equal(sameDistrictArea(at('경기', '경기도 하남시 교산동 1'), at('경기', '경기도 하남시 천현동 2')), true);
+  assert.equal(sameDistrictArea(at('경기', '경기도 하남시 교산동 1'), at('경기', '경기도 수원시 영통구 이의동 1')), false);
+  assert.equal(sameDistrictArea(at('경기', '경기도 하남시 교산동 1'), at('서울', '서울특별시 하남시 1')), false);
+  assert.equal(sameDistrictArea(at('경기', '경기도'), at('경기', '경기도')), false);
+  assert.equal(blockOf('고양창릉 A-9블록'), 'A9');
+  assert.equal(blockOf('고양창릉A9BL'), 'A9');
+  assert.equal(blockOf('합성단지'), null);
+  const notice = { name: '고양창릉 A-9블록', announceDate: '2026-11-20' };
+  assert.equal(isTwinNotice({ name: 'LH 고양창릉 A9BL 공공분양', announceDate: '2026-11-18' }, notice, 3), true);
+  assert.equal(isTwinNotice({ name: '고양창릉 A-9블록', announceDate: '2026-11-22' }, notice, 3), true);
+  assert.equal(isTwinNotice({ name: '고양창릉 A-9블록', announceDate: '2026-10-01' }, notice, 3), false);
+  assert.equal(isTwinNotice({ name: '고양창릉 A-8블록', announceDate: '2026-11-19' }, notice, 3), false);
+});
+
+test('district signals: other 시군구, colliding names and the notice own LH/청약홈 twin are not earlier blocks', async () => {
+  const fake = fakeApplyhome({
+    apt: [
+      detail(901, '고양창릉 A-1블록', '2026-03-10'),
+      // 같은 지구 이름이지만 다른 시군구다.
+      detail(902, '고양창릉 A-2블록', '2026-04-10', { HSSPLY_ADRES: '경기도 파주시 합성동 1' }),
+      // 다른 시도다.
+      detail(903, '고양창릉 A-3블록', '2026-05-10', { SUBSCRPT_AREA_CODE_NM: '서울', HSSPLY_ADRES: '서울특별시 은평구 합성동 1' }),
+      // 같은 블록이 며칠 앞서 청약홈에 올라온 쌍이다(LH 공고의 쌍둥이).
+      detail(904, 'LH 고양창릉 A9BL', '2026-11-18'),
+    ],
+    competition: { 901: competitionRows(10, 150), 902: competitionRows(10, 900), 903: competitionRows(10, 900), 904: competitionRows(10, 900) },
+  });
+  const { client } = signals(fake);
+  const lh = { ...SUBJECT, key: 'lh-1', kind: 'lh', houseManageNo: 'lh-1', pblancNo: null };
+  const result = await client.signalsFor(lh);
+  assert.deepEqual(result, { district: '고양창릉', competition: { rate: 15 }, weakDemand: null, earlierBlocks: 1 });
+  assert.deepEqual(competitionCalls(fake).map((url) => new URL(url).searchParams.get('cond[HOUSE_MANAGE_NO::EQ]')), ['901']);
+
+  // 공고 주소에 시군구가 없으면 같은 지구를 가릴 수 없어 신호 없음이고 이력을 읽지 않는다.
+  const blind = fakeApplyhome({ apt: [detail(901, '고양창릉 A-1블록', '2026-03-10')] });
+  const quiet = signals(blind);
+  assert.equal(await quiet.client.signalsFor({ ...SUBJECT, address: '경기도' }), null);
+  assert.equal(quiet.counts.district_area_unknown, 1);
+  assert.deepEqual(blind.calls, []);
 });
