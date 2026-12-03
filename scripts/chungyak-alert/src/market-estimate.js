@@ -889,11 +889,12 @@ export function upsideCheck({ rows, best, lotto, market }) {
 // 결과:
 // - { first: true, margin, marginRate, estimate, houseType, area, complexes, samples }: 첫 재개발이고 같은 구 신축으로 참고 마진을 냈다.
 // - { first: true, margin: null, marginRate: null }: 첫 재개발이지만 같은 구 신축도 모자라 참고 마진이 없다.
-// - null: 첫 재개발이 아니거나 볼 수 있는 주택형이 없다.
+// - null: 첫 재개발이 아니거나, 볼 수 있는 주택형이 없거나, 공고 주소에 동도 읍·면도 없어 같은 동네를 볼 수 없다(첫 재개발이라고 하지 않는다).
 // 이 값은 로또 판정과 알림에 쓰지 않는다. 시세차익형, 첫 재개발 보류(src/grade.js)와 등급 사유에만 쓴다.
 export function firstRedevelopmentReference({ models, rows, subject, lotto, market, today, maxAgeYears = 10 }) {
   const context = { market, lotto, today };
   const place = subjectLocality(subject);
+  if (!place.dong && !place.town) return null;
   const minComplexes = Number.isInteger(market.comparables?.minComplexes) ? market.comparables.minComplexes : 2;
   const samplesOf = (list) => list.reduce((sum, complex) => sum + complex.samples, 0);
   const enough = (list) => samplesOf(list) >= lotto.minSamples && list.length >= minComplexes;

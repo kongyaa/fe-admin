@@ -290,6 +290,7 @@ function keptReason(evaluation) {
 // 순서(APT 계열):
 // 1) 로또: STATUS.LOTTO(근거 충분이고 안전 마진 1억 이상, src/lotto.js)
 // 2) 시세차익형: 오를 신호가 하나 이상이고 약한 수요 신호가 없으며 마진율 -10% 이상. 근거가 약해도 된다(등급 사유에 시세 근거 약함을 적는다).
+//    시세 추정이 없으면 첫 재개발 참고 마진 신호의 참고 마진율로 -10%를 본다.
 // 3) 실거주형: 근거 충분, 오를 신호 없음, 마진율 -5% 이상
 // 4) 패스: 근거 충분, 오를 신호 없음, 마진율 -5% 미만
 // 5) 보류: 그 밖(추정 없음, 신호 없는 근거 약함, 신호는 있으나 마진율 -10% 미만)
@@ -364,8 +365,12 @@ export function gradeNotice({ evaluation, notice, config }) {
 
   const rate = evaluation.marginRate;
   const upside = found.weakDemand ? [] : found.upside;
-  if (upside.length > 0 && isNumber(rate) && rate >= settings.upsideMinRate) {
-    return result(GRADE.UPSIDE, [sufficient ? null : WEAK_EVIDENCE_TEXT, margin, ...tail(), basis]);
+  // 시세 추정이 없으면(마진율 없음) 첫 재개발 참고 마진 신호(1억 이상)의 참고 마진율로 -10% 기준을 본다. 신호 (a)만으로도 시세차익형이 될 수 있게 한다.
+  const referenceRate = upside.some((item) => item.code === SIGNAL.REF_MARGIN) && isNumber(evaluation.reference?.marginRate) ? evaluation.reference.marginRate : null;
+  const upsideRate = isNumber(rate) ? rate : referenceRate;
+  if (upside.length > 0 && isNumber(upsideRate) && upsideRate >= settings.upsideMinRate) {
+    const evidenceNote = !isNumber(evaluation.margin) ? '시세 추정 없음(참고 마진으로 판단)' : sufficient ? null : WEAK_EVIDENCE_TEXT;
+    return result(GRADE.UPSIDE, [evidenceNote, margin, ...tail(), basis]);
   }
   if (!isNumber(evaluation.margin)) return noEstimate();
   if (!sufficient) return lowHold();

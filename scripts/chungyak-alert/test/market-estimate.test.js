@@ -987,3 +987,13 @@ test('same-complex evidence is sufficient in the base window, or widened only at
   assert.equal(lottoEvidence(same(0, CONFIDENCE.LOW), { sameOnly: true }), true);
   assert.equal(lottoEvidence({ confidence: CONFIDENCE.HIGH, basis: { kind: 'comparables' } }, { sameOnly: true }), false);
 });
+
+test('first redevelopment reference makes no claim when the subject has neither 동 nor 읍·면', () => {
+  const fresh = (name, unit) => rows(3, unit, { aptName: name, umd: '삼성동', buildYear: 2022 });
+  const base = { models: [model], rows: [...fresh('합성신축가', 1500), ...fresh('합성신축나', 1500)], lotto, market, today };
+  assert.equal(firstRedevelopmentReference({ ...base, subject: subject({ umd: null }) }), null);
+  assert.equal(firstRedevelopmentReference({ ...base, subject: subject({ umd: '' }) }), null);
+  assert.equal(firstRedevelopmentReference({ ...base, rows: [], subject: subject({ umd: null }) }), null);
+  // 읍·면 주소는 같은 읍·면으로 본다.
+  assert.equal(firstRedevelopmentReference({ ...base, subject: subject({ umd: '오남읍' }) }).first, true);
+});
