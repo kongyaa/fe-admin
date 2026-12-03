@@ -306,14 +306,16 @@ test('the notice carries the supply household count (TOT_SUPLY_HSHLDCO) for ever
   assert.equal(flags.adjusted, true);
 });
 
-test('a first redevelopment with a negative margin is 보류, never 패스 or 실거주형, even with sufficient evidence', () => {
+test('a first redevelopment with a negative margin is never 패스: what would be 패스 is 보류, 실거주형 stays 실거주형', () => {
   for (const reference of [{ first: true, margin: null, marginRate: null }, { first: true, margin: 5000, marginRate: 0.05 }]) {
-    for (const rate of [-0.03, -0.3]) {
+    for (const rate of [-0.06, -0.3]) {
       const result = graded(evaluation({ reference, margin: rate * 50000, marginRate: rate }), redevelopment());
       assert.equal(result.grade, GRADE.HOLD, `${JSON.stringify(reference)} ${rate}`);
       assert.equal(result.holdCode, HOLD.FIRST_REDEVELOPMENT);
       assert.ok(result.gradeReason.startsWith('첫 재개발(주변 신축 없음), 마진 음수'), result.gradeReason);
     }
+    // 마진율 -5% 이상(실거주형)은 그대로 실거주형이다.
+    for (const rate of [-0.03, -0.05]) assert.equal(gradeOf(evaluation({ reference, margin: rate * 50000, marginRate: rate }), redevelopment()), GRADE.REAL_HOME, String(rate));
   }
   // 마진이 0 이상이면 보통 규칙(실거주형)이다. 첫 재개발이 아니면(reference 없음) 마진 음수는 그대로 패스다.
   assert.equal(gradeOf(evaluation({ reference: { first: true, margin: null }, margin: 0, marginRate: 0 }), redevelopment()), GRADE.REAL_HOME);

@@ -143,6 +143,7 @@ export const HOLD = {
   ARBITRARY_COMPARABLES: 'arbitrary_comparables',
   EXPENSIVE_SIGNAL: 'expensive_signal',
   FIRST_REDEVELOPMENT: 'first_redevelopment',
+  OLD_COMPARABLES: 'old_comparables',
 };
 
 // 근거 약함의 세부. 같은 단지 표본 부족, 비교 단지 동네 불일치, 시군구 범위, 연식, 지번(법정동) 읽기 실패, 그 밖(표본·오차 기준 미달).
@@ -295,8 +296,11 @@ function keptReason(evaluation) {
 // 4) 패스: 근거 충분, 오를 신호 없음, 마진율 -5% 미만
 // 5) 보류: 그 밖(추정 없음, 신호 없는 근거 약함, 신호는 있으나 마진율 -10% 미만)
 // 근거가 약하면 패스가 되지 않으므로, 마진이 음수인 첫 재개발도 근거가 약하면 패스가 아니다(신호가 있으면 시세차익형, 없으면 보류).
-// 검증된 도심 재개발 그룹에서 첫 재개발(evaluation.reference.first, 같은 동에 신축 없음)이고 안전 마진이 음수면 근거가 충분해도
-// 실거주형·패스가 아니라 보류다. 비교 단지가 구축이라 시세를 낮게 잡았을 수 있어서다. 같은 구 신축이 모자라 참고 마진이 없어도 같다.
+// 검증된 도심 재개발 그룹에서는 구축 비교 단지로 시세를 낮게 잡았을 수 있어, 근거가 충분해도 패스가 될 공고(마진율 -5% 미만)를 보류로 둔다.
+// 실거주형(마진율 -5% 이상)은 그대로 실거주형이다.
+// - 첫 재개발(evaluation.reference.first, 같은 동에 신축 없음)이고 안전 마진이 음수: first_redevelopment. 같은 구 신축이 모자라 참고 마진이 없어도 같다.
+// - 비교 단지 경로이고 안전 마진이 음수이며, 비교 단지 평균 연식이 grade.newBuildMaxAgeYears(10년)를 넘거나 같은 단지 거래가 한 건이라도 있음
+//   (표본이 모자라 같은 단지 경로가 되지 못함): old_comparables.
 // 약한 수요 신호가 있으면 오를 신호는 없는 것으로 보고 3)~5)로 간다.
 //
 // 그 밖의 유형: 로또(위와 같음), 패스(근거 충분이고 로또가 아님, 또는 반복 공급: 무순위 3차 이상, 임의공급 2차 이상), 보류(추정 없음, 근거 약함).
@@ -376,10 +380,23 @@ export function gradeNotice({ evaluation, notice, config }) {
   if (!sufficient) return lowHold();
   if (!isNumber(rate)) return noEstimate();
   if (upside.length > 0) return hold(HOLD.EXPENSIVE_SIGNAL, [`신호는 있으나 마진율 ${rateText(settings.upsideMinRate)} 미만`, margin, ...tail(), basis]);
-  if (group === GROUP.REDEVELOPMENT && evaluation.reference?.first === true && evaluation.margin < 0) {
-    return hold(HOLD.FIRST_REDEVELOPMENT, ['첫 재개발(주변 신축 없음), 마진 음수', margin, ...tail(), basis]);
+  const realHome = rate >= settings.realHomeMinRate;
+  if (!realHome && group === GROUP.REDEVELOPMENT && evaluation.margin < 0) {
+    if (evaluation.reference?.first === true) return hold(HOLD.FIRST_REDEVELOPMENT, ['첫 재개발(주변 신축 없음), 마진 음수', margin, ...tail(), basis]);
+    const old = oldComparablesOf(evaluation, config);
+    if (old) return hold(HOLD.OLD_COMPARABLES, [old, margin, ...tail(), basis]);
   }
-  return result(rate >= settings.realHomeMinRate ? GRADE.REAL_HOME : GRADE.PASS, [margin, ...tail(), basis]);
+  return result(realHome ? GRADE.REAL_HOME : GRADE.PASS, [margin, ...tail(), basis]);
+}
+
+// 비교 단지 경로의 추정이 구축 비교 단지나 같은 단지 거래(표본 부족)를 두고 낸 값인지. 그렇다면 등급 사유의 첫 구절, 아니면 null이다.
+function oldComparablesOf(evaluation, config) {
+  const evidence = evaluation.evidence;
+  if (evidence?.path !== 'comparables') return null;
+  const maxAge = isNumber(config.grade?.newBuildMaxAgeYears) ? config.grade.newBuildMaxAgeYears : 10;
+  if (isNumber(evidence.sameRows) && evidence.sameRows > 0) return `같은 단지 거래 ${evidence.sameRows}건 있으나 표본 부족(비교 단지 추정), 마진 음수`;
+  if (isNumber(evidence.meanAge) && evidence.meanAge > maxAge) return `비교 단지 평균 ${evidence.meanAge}년(구축), 마진 음수`;
+  return null;
 }
 
 // Notion 글 한도(2000자) 안에서 판별 근거 끝에 등급 줄을 붙인다. 넘치면 앞의 근거를 줄여 등급 줄이 잘리지 않게 한다.
