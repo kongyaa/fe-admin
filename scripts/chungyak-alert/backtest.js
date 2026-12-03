@@ -14,14 +14,15 @@
 //   아니면 빈 응답(자료 없음)을 돌려준다(fetch 심).
 // - 공고 이력: 이력 조회의 시작일 조건을 전체 대상에 공통인 하한으로 바꿔 한 번만 읽고, 운영 코드의 기간 필터(today-12개월 ~ today)가 거른다.
 //
-// 실행 기록: r0 c89ac4c, r1 2차 보정(1b90a70, 665825e), r2 3차 보정(이미 지은 단지의 옛 건물 기준, 반복 공급은 같은 단지 거래로만 로또).
+// 실행 기록: r0 c89ac4c, r1 2차 보정(1b90a70, 665825e), r2 3차 보정(이미 지은 단지의 옛 건물 기준, 반복 공급은 같은 단지 거래로만 로또),
+// r3 4차 보정(스트레스 검사 좁힘, 차수 이름 일치, 동네 거래 없는 동, 시군구 찾기, 임대 이름, 임의공급 기준 복원).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { ENDPOINTS, collectApplyhome, createModelLookup } from './src/sources/applyhome.js';
 import { createMolitClient, createPresaleClient } from './src/sources/molit.js';
 import { createAptInfoClient } from './src/sources/apt-info.js';
 import { createWindowReader } from './src/window-reader.js';
 import { createDistrictSignals } from './src/district-signals.js';
-import { STATUS, evaluateLotto, keepPreviousLotto, subjectJibun } from './src/lotto.js';
+import { STATUS, evaluateLotto, isRepeatSale, keepPreviousLotto, subjectJibun } from './src/lotto.js';
 import { gradeNotice } from './src/grade.js';
 import { GROUP, gradeTypeOf, groupOf } from './src/notice-class.js';
 import { adoptLocality, buildSubject, cleanTrades, readPresaleByCodes, readTradesFor, repairDong, sameComplexRows } from './src/market-estimate.js';
@@ -391,7 +392,8 @@ async function sameCount(notice, evaluation, today) {
     const raw = [...read.rows, ...pre.rows];
     const rows = cleanTrades(raw, { market: config.market, lotto: config.lotto, today });
     const context = { market: config.market, lotto: config.lotto, today };
-    const given = buildSubject({ name: notice.name, builder: notice.builder, umd: repairDong(umd, raw), village, jibun: subjectJibun(notice.address, umd, village), walkMinutes: null, moveIn: notice.moveIn ?? null, today, market: config.market });
+    const repaired = repairDong(umd, raw);
+    const given = buildSubject({ name: notice.name, builder: notice.builder, umd: repaired ?? umd, umdUnverified: Boolean(umd) && repaired === null, repeatSale: isRepeatSale(notice), village, jibun: subjectJibun(notice.address, umd, village), walkMinutes: null, moveIn: notice.moveIn ?? null, today, market: config.market });
     const subject = adoptLocality(given, rows, [{ area: evaluation.judgedArea }], context);
     return sameComplexRows(rows, subject, evaluation.judgedArea, context).length;
   } catch {
