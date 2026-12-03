@@ -22,7 +22,7 @@ import { createDistrictSignals } from './src/district-signals.js';
 import { STATUS, evaluateLotto, keepPreviousLotto, subjectJibun } from './src/lotto.js';
 import { gradeNotice } from './src/grade.js';
 import { GROUP, gradeTypeOf, groupOf } from './src/notice-class.js';
-import { buildSubject, cleanTrades, readPresaleByCodes, readTradesFor, sameComplexRows } from './src/market-estimate.js';
+import { adoptLocality, buildSubject, cleanTrades, readPresaleByCodes, readTradesFor, repairDong, sameComplexRows } from './src/market-estimate.js';
 import { resolveAddress } from './src/sgg-codes.js';
 import { isRental } from './src/rental.js';
 import { isActive } from './src/main.js';
@@ -373,10 +373,12 @@ async function evaluateOnce(notice, today) {
   return { evaluation, graded, apiProblems: [...new Set(apiProblems)], softs: [...new Set(softs)], districtCounts };
 }
 
-// 같은 단지 표본 수. 같은 단지 경로면 추정에 쓴 표본, 아니면 기본 창(lotto.tradeMonths)의 판단 주택형 같은 단지 행 수. 캐시만 읽는다.
+// 같은 단지 표본 수. 같은 단지 경로면 추정에 쓴 표본, 비교 단지 경로면 운영 코드가 남긴 같은 단지 행 수(evidence.sameRows, 가장 넓게 읽은 창),
+// 그 값이 없으면 기본 창(lotto.tradeMonths)의 판단 주택형 같은 단지 행 수(운영과 같은 위치 복구·입주 전 매매 제외). 캐시만 읽는다.
 async function sameCount(notice, evaluation, today) {
   const evidence = evaluation.evidence;
   if (evidence?.path === 'same') return evidence.samples ?? null;
+  if (Number.isFinite(evidence?.sameRows)) return evidence.sameRows;
   if (!Number.isFinite(evaluation.judgedArea)) return null;
   try {
     const { codes, fallbackCode, umd, village } = resolveAddress(notice.address, notice.region);
@@ -384,9 +386,12 @@ async function sameCount(notice, evaluation, today) {
     const months = completeMonths(today, config.lotto.tradeMonths);
     const read = await readTradesFor(getTrades, { codes, fallbackCode }, months, { umd, village });
     const pre = await readPresaleByCodes(getPresale, read.codes, months);
-    const rows = cleanTrades([...read.rows, ...pre.rows], { market: config.market, lotto: config.lotto, today });
-    const subject = buildSubject({ name: notice.name, builder: notice.builder, umd, village, jibun: subjectJibun(notice.address, umd, village), walkMinutes: null, market: config.market });
-    return sameComplexRows(rows, subject, evaluation.judgedArea, { market: config.market, lotto: config.lotto }).length;
+    const raw = [...read.rows, ...pre.rows];
+    const rows = cleanTrades(raw, { market: config.market, lotto: config.lotto, today });
+    const context = { market: config.market, lotto: config.lotto, today };
+    const given = buildSubject({ name: notice.name, builder: notice.builder, umd: repairDong(umd, raw), village, jibun: subjectJibun(notice.address, umd, village), walkMinutes: null, moveIn: notice.moveIn ?? null, today, market: config.market });
+    const subject = adoptLocality(given, rows, [{ area: evaluation.judgedArea }], context);
+    return sameComplexRows(rows, subject, evaluation.judgedArea, context).length;
   } catch {
     return null;
   }
@@ -396,8 +401,9 @@ const skipCounts = new Map();
 const gradeCounts = new Map();
 let done = 0;
 for (const t of mine) {
-  const out = { key: t.key, kind: t.kind, announced: t.announced };
   const notice = byKey.get(`${t.kind}|${t.key}`);
+  // 공고 이름은 공개 자료다(청약홈 HOUSE_NM).
+  const out = { key: t.key, kind: t.kind, announced: t.announced, name: notice?.name ?? null };
   const emit = () => {
     if (out.skip) skipCounts.set(out.skip.split(':')[0], (skipCounts.get(out.skip.split(':')[0]) ?? 0) + 1);
     gradeCounts.set(`${t.kind}:${out.grade ?? '-'}`, (gradeCounts.get(`${t.kind}:${out.grade ?? '-'}`) ?? 0) + 1);
@@ -445,6 +451,12 @@ for (const t of mine) {
     conf: evaluation.confidence ?? null,
     effConf: evaluation.effectiveConfidence ?? null,
     path: evaluation.evidence?.path ?? null,
+    suff: typeof evaluation.evidenceSufficient === 'boolean' ? evaluation.evidenceSufficient : null,
+    holdCode: graded.holdCode ?? null,
+    gate: evaluation.evidence?.gate ?? null,
+    meanAge: evaluation.evidence?.meanAge ?? null,
+    jibun: evaluation.evidence?.jibun ?? null,
+    moveIn: notice.moveIn ?? null,
     sameN: await sameCount(notice, evaluation, t.announced),
     windowMonths: evaluation.evidence?.windowMonths ?? null,
     weakAlert: evaluation.weakEvidenceAlert === true,
