@@ -32,6 +32,8 @@ const trades = (count, unit, extra = {}) => Array.from({ length: count }, () => 
 
 // 같은 단가의 단지 두 곳. 단지가 4곳 미만이라 오차를 재지 못해 할인하지 않지만, 단지 2곳, 표본 10건, 퍼짐 0이라 신뢰도는 중이다.
 const two = (count, unit, extra = {}) => [...trades(count, unit, { ...extra, jibun: 'a1' }), ...trades(count, unit, { ...extra, jibun: 'a2' })];
+// 공고 단지(역삼동 1) 자신의 거래 5건(같은 단지 경로). 분양가 10억 기준 안전 마진이 marginManwon이다.
+const sameAt = (marginManwon) => trades(5, 0, { amount: 104800 + marginManwon, jibun: '1', aptName: '합성단지' });
 // 분양가 10억 기준 단지 1곳(신뢰도 하)의 마진율: trades(5, 1100)은 -12.4%, trades(5, 1200)은 -4%다. 마진이 0 이하라 어떤 공고든 아님이다.
 
 const evaluate = (notice, { models = [{ houseType: '084A', area: 84, price: 100000 }], data = [], overrides = {} } = {}) => evaluateLotto(notice, {
@@ -449,11 +451,17 @@ test('repeated 무순위 rounds only turn a would-be 확인 필요 into 아님, 
   assert.equal(none.shortReason, '수도권 무순위·잔여세대 14차 반복 공급; 시세 추정 없음');
   assert.equal(none.checkNote, undefined);
 
-  // 로또 조건을 모두 넘으면 차수와 상관없이 로또다. 마진이 1억 미만이면 확인 필요가 될 것이라 아님이다.
+  // 반복 공급은 같은 단지 거래로 로또 조건을 넘을 때만 로또다. 비교 단지 추정(신뢰도 중)으로만 넘으면 아님(등급 패스)이다.
   const rich = await evaluate(repeated, { data: two(5, 2200) });
   assert.equal(rich.confidence, '중');
   assert.equal(rich.margin, 80000);
-  assert.equal(rich.status, STATUS.LOTTO);
+  assert.equal(rich.status, STATUS.NOT);
+  assert.equal(rich.repeatedRound, 14);
+  assert.equal(rich.weakEvidenceAlert, undefined);
+  const own = await evaluate(repeated, { data: sameAt(80000) });
+  assert.equal(own.evidence.path, 'same');
+  assert.equal(own.status, STATUS.LOTTO);
+  // 마진이 1억 미만이면 확인 필요가 될 것이라 아님이다.
   assert.equal((await evaluate(repeated, { data: two(5, 1300) })).status, STATUS.NOT);
   assert.equal((await evaluate(repeated, { data: two(5, 1100) })).status, STATUS.NOT);
 
@@ -536,11 +544,14 @@ test('a 하 model with a larger margin cannot hide a confident model', async () 
   assert.equal(gain.margin, 4400);
   assert.equal(gain.status, STATUS.CHECK);
 
-  // 84㎡ 중이 로또 조건을 넘으면 반복 공급이어도 로또다. 126000 - 100000 - 1500 - 3300 = 21200.
+  // 84㎡ 중이 로또 조건을 넘어도(126000 - 100000 - 1500 - 3300 = 21200) 비교 단지 추정이라 반복 공급(14차)이면 아님이다.
   const qualifying = await evaluate(remainder('합성단지(14차)'), { models: mixedModels(50000), data: mixedData(1500) });
   assert.equal(qualifying.confidence, '중');
   assert.equal(qualifying.margin, 21200);
-  assert.equal(qualifying.status, STATUS.LOTTO);
+  assert.equal(qualifying.status, STATUS.NOT);
+  assert.equal(qualifying.repeatedRound, 14);
+  // 반복 공급이 아니면 같은 추정이 로또다.
+  assert.equal((await evaluate(remainder(), { models: mixedModels(50000), data: mixedData(1500) })).status, STATUS.LOTTO);
 });
 
 test('a repeated round with a 하 estimate that has a big margin is 아님, not 로또 or 확인 필요', async () => {
@@ -1042,8 +1053,11 @@ test('a repeated round beats 확인 필요: the candidate becomes 아님, and on
   assert.equal(weak.status, STATUS.NOT);
   assert.equal(weak.repeatedRound, 14);
 
-  // 신뢰도 중 이상이고 1억과 10%를 넘으면 차수와 상관없이 로또다.
-  assert.equal((await evaluate(repeated, { data: confidentAt(15000) })).status, STATUS.LOTTO);
+  // 반복 공급은 같은 단지 거래로 1억을 넘을 때만 로또다. 신뢰도 중의 비교 단지 추정으로 넘으면 아님이다.
+  assert.equal((await evaluate(repeated, { data: sameAt(15000) })).status, STATUS.LOTTO);
+  const comparables = await evaluate(repeated, { data: confidentAt(15000) });
+  assert.equal(comparables.status, STATUS.NOT);
+  assert.equal(comparables.repeatedRound, 14);
   // 기준 차수 미만(2차)이면 같은 추정이 확인 필요다.
   const second = remainder('합성단지 무순위(사후)(2차)');
   assert.equal((await evaluate(second, { data: confidentAt(700) })).status, STATUS.CHECK);
@@ -1176,8 +1190,8 @@ test('a presale lookup failure lowers the shown confidence but not the decision 
   assert.equal((await evaluateWith(remainder(), { data: confidentAt(700), presale: presaleDown })).status, STATUS.CHECK);
   const negative = await evaluateWith(remainder(), { data: confidentAt(-3000), presale: presaleDown });
   assert.equal(negative.status, STATUS.NOT);
-  // 반복 공급의 중 기준 로또(1억과 10% 이상)도 그대로다.
-  assert.equal((await evaluateWith(remainder('합성단지 무순위(사후)(14차)'), { data: confidentAt(15000), presale: presaleDown })).status, STATUS.LOTTO);
+  // 반복 공급은 비교 단지 추정으로 로또가 되지 않는다(같은 단지 거래만). 조회 실패와 상관없이 아님이다.
+  assert.equal((await evaluateWith(remainder('합성단지 무순위(사후)(14차)'), { data: confidentAt(15000), presale: presaleDown })).status, STATUS.NOT);
 });
 
 test('a station lookup failure lowers the shown confidence but not the decision of a 중 trigger 로또', async () => {

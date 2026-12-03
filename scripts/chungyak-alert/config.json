@@ -141,6 +141,8 @@
     "sameComplex": {
       "minSamples": 3,
       "resupplyMinSamples": 2,
+      "oldBuildingMinAgeNote": "입주 전 공고(입주 예정월이 판정일 뒤)에서 같은 지번의 매매를 옛 건물 매매로 빼는 기준. 건축년도가 입주 예정 연도보다 oldBuildingMinAgeYears년 이상 앞선 매매만 뺀다. 리모델링은 15년, 재건축은 30년이 지나야 하므로 더 새 건물은 헐린 옛 건물이 아니라 이미 지은 공고 단지 자신이다(무순위·재공급의 입주 예정월은 당첨자 입주 달).",
+      "oldBuildingMinAgeYears": 15,
       "highSamples": 5,
       "highSpread": 0.15,
       "minNameLength": 5,
