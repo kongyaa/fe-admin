@@ -146,9 +146,12 @@ export const HOLD = {
   OLD_COMPARABLES: 'old_comparables',
 };
 
-// 근거 약함의 세부. 같은 단지 표본 부족, 비교 단지 동네 불일치, 시군구 범위, 연식, 지번(법정동) 읽기 실패, 그 밖(표본·오차 기준 미달).
+// 근거 약함의 세부. 같은 단지 표본 부족, 같은 단지 거래가 넓힌 창(12·24개월)에만 있음, 비교 단지 동네 불일치, 시군구 범위, 연식,
+// 지번(법정동) 읽기 실패, 주소의 동에 거래 없음(동은 분명하지만 확인하지 못함), 그 밖(표본·오차 기준 미달).
 export const HOLD_LOW = {
   SAME_SAMPLES: 'same_samples',
+  SAME_WINDOW: 'same_window',
+  NO_LOCAL_TRADES: 'no_local_trades',
   LOCAL_MISMATCH: 'local_mismatch',
   SIGUNGU_SCOPE: 'sigungu_scope',
   AGE: 'age',
@@ -164,6 +167,8 @@ export const HOLD_COUNT_NAMES = [
 
 const LOW_TEXT = {
   [HOLD_LOW.SAME_SAMPLES]: '같은 단지 표본 부족',
+  [HOLD_LOW.SAME_WINDOW]: '같은 단지 거래가 넓힌 창에만 있음',
+  [HOLD_LOW.NO_LOCAL_TRADES]: '동네 거래 없음',
   [HOLD_LOW.LOCAL_MISMATCH]: '비교 단지 동네 불일치',
   [HOLD_LOW.SIGUNGU_SCOPE]: '시군구 범위',
   [HOLD_LOW.AGE]: '연식',
@@ -173,11 +178,14 @@ const LOW_TEXT = {
 
 // 근거 약함의 세부들(앞이 주된 까닭). evidence는 판정이 남긴 근거 요약(src/lotto.js의 evidenceOf)이다. 없으면(예전 값) 빈 목록이다.
 // 지번 실패는 법정동을 못 읽어 위치를 모를 때 맨 앞에, 지번만 못 읽었을 때(같은 단지를 지번으로 찾지 못함)는 뒤에 둔다.
+// 같은 단지 경로가 넓힌 창(12·24개월)에서만 추정이 났으면 표본 부족이 아니라 오래된 거래뿐이라는 것(same_window)을 적는다.
+// 주소에 동이 분명한데 그 동의 거래가 없어 확인하지 못했으면(jibun 'unverified') 지번 실패가 아니라 동네 거래 없음이다.
 export function lowConfidenceCauses(evidence) {
   if (!evidence) return [];
-  if (evidence.path === 'same') return [HOLD_LOW.SAME_SAMPLES];
+  if (evidence.path === 'same') return [evidence.windowStep > 0 ? HOLD_LOW.SAME_WINDOW : HOLD_LOW.SAME_SAMPLES];
   const gate = evidence.gate ?? [];
   const causes = [];
+  if (evidence.jibun === 'unverified') causes.push(HOLD_LOW.NO_LOCAL_TRADES);
   if (gate.includes('noLocality') || evidence.jibun === 'noPlace') causes.push(HOLD_LOW.JIBUN);
   if (gate.includes('localShare')) causes.push(HOLD_LOW.LOCAL_MISMATCH);
   if (gate.includes('scope') || evidence.townWide) causes.push(HOLD_LOW.SIGUNGU_SCOPE);
@@ -243,7 +251,9 @@ function basisText(evaluation) {
 // 근거 약함 까닭. 세부(lowConfidenceCauses)를 짧게 잇는다.
 function weakText(evaluation) {
   const causes = lowConfidenceCauses(evaluation.evidence);
-  return `${WEAK_EVIDENCE_TEXT}${causes.length > 0 ? `(${causes.map((cause) => LOW_TEXT[cause]).join(', ')})` : ''}`;
+  const months = evaluation.evidence?.windowMonths;
+  const text = (cause) => (cause === HOLD_LOW.SAME_WINDOW && isNumber(months) ? `같은 단지 거래가 ${months}개월 창에만 있음` : LOW_TEXT[cause]);
+  return `${WEAK_EVIDENCE_TEXT}${causes.length > 0 ? `(${causes.map(text).join(', ')})` : ''}`;
 }
 
 // 판별 근거 글의 첫 까닭. 시세 추정 없음(까닭)이 있으면 괄호 안을, 없으면 첫 구절을 쓴다.
@@ -304,7 +314,8 @@ function keptReason(evaluation) {
 // 약한 수요 신호가 있으면 오를 신호는 없는 것으로 보고 3)~5)로 간다.
 //
 // 그 밖의 유형: 로또(위와 같음), 패스(근거 충분이고 로또가 아님, 또는 반복 공급: 무순위 3차 이상, 임의공급 2차 이상), 보류(추정 없음, 근거 약함).
-// 임의공급은 비교 단지 추정만 있으면 안전 마진과 관계없이 보류다(로또도 패스도 아님). 반복 공급(2차 이상) 패스는 그대로다.
+// 임의공급(사용자 기준, 2026-12-04): 비교 단지 추정만 있으면 안전 마진이 1억(lotto.minMarginManwon) 이상일 때 보류(로또 아님),
+// 1억 미만이고 비교 단지 실효 신뢰도가 중 이상이면 패스다. 반복 공급(2차 이상) 패스는 그대로 먼저 본다.
 export function gradeNotice({ evaluation, notice, config }) {
   const settings = gradeSettings(config.grade);
   const type = gradeTypeOf(notice, config);
@@ -360,9 +371,15 @@ export function gradeNotice({ evaluation, notice, config }) {
     if (isNumber(evaluation.repeatedRound)) return result(GRADE.PASS, [`반복 공급(${evaluation.repeatedRound}차)`, margin, basis]);
     if (!isNumber(evaluation.margin)) return noEstimate();
     if (!sufficient) return lowHold();
-    // 임의공급은 같은 단지 거래 없이 비교 단지 추정만 있으면 마진과 관계없이 보류다(반복 공급 패스는 위에서 먼저 본다).
+    // 임의공급은 같은 단지 거래 없이 비교 단지 추정만으로 1억 이상이면 로또가 아니라 보류다. 1억 미만은 비교 단지 신뢰도가 중 이상일 때만 패스다
+    // (스트레스 검사로 채운 근거 충분은 1억 이상에서만 생기므로 여기서는 신뢰도를 따로 본다). 반복 공급 패스는 위에서 먼저 본다.
     if (type === GRADE_TYPE.ARBITRARY && evaluation.evidence?.path !== 'same') {
-      return hold(HOLD.ARBITRARY_COMPARABLES, ['임의공급, 같은 단지 거래 없음(비교 단지 추정만)', margin, basis]);
+      const minMargin = config.lotto?.minMarginManwon;
+      if (!isNumber(minMargin) || evaluation.margin >= minMargin) {
+        return hold(HOLD.ARBITRARY_COMPARABLES, ['임의공급, 같은 단지 거래 없음(비교 단지로만 1억 이상)', margin, basis]);
+      }
+      const confidence = confidenceOf(evaluation);
+      if (confidence !== CONFIDENCE.MID && confidence !== CONFIDENCE.HIGH) return lowHold();
     }
     return result(GRADE.PASS, [margin, basis]);
   }

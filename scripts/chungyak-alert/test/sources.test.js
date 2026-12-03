@@ -436,8 +436,9 @@ test('SGG mapping covers the 2026 인천 and 화성 districts with official code
     '경기도 화성시 병점구 병점동 1': '41595',
     '경기도 화성시 동탄구 영천동 1': '41597',
   };
+  // 인천 새 구는 개편 전 달을 읽을 옛 코드도 함께 담으므로(4차 보정) 첫 코드가 새 구 코드다.
   for (const [address, code] of Object.entries(expected)) {
-    assert.equal(resolveAddress(address).code, code, address);
+    assert.equal(resolveAddress(address).codes[0], code, address);
   }
   assert.equal(resolveAddress('경기도 화성시 동탄구 영천동 1').umd, '영천동');
 });

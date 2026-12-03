@@ -54,10 +54,17 @@ const neighbours = (umd, month, unit = 1500) => [
 
 // ---- A. 입주 예정월이 판정일 뒤인 무순위·재공급의 이미 지은 단지 ----
 
-test('before move-in, only a building at least oldBuildingMinAgeYears older than the move-in year is an old building', () => {
+test('before move-in, a repeat sale treats only a building at least oldBuildingMinAgeYears older as an old building; a first sale keeps move-in year - 1', () => {
   assert.equal(OLD_BUILDING_MIN_AGE_YEARS, 15);
   assert.equal(market.sameComplex.oldBuildingMinAgeYears, 15);
-  const subject = buildSubject({ name: '합성센트럴', builder: '', umd: '인계동', jibun: '1173', moveIn: '202603', today: '2026-01-23', market });
+  // 처음 분양하는 공고(4차 보정): 입주 예정 연도 - 1보다 앞선 매매는 모두 옛 건물이다. 아직 짓지 않은 단지라서다.
+  const first = buildSubject({ name: '합성센트럴', builder: '', umd: '인계동', jibun: '1173', moveIn: '202603', today: '2026-01-23', market });
+  const atFirst = (buildYear) => sameComplexRows(sale(1, { aptName: '합성센트럴', umd: '인계동', jibun: '1173', month: '202512', buildYear }), first, 84, { market, lotto, today: '2026-01-23' }).length;
+  assert.equal(atFirst(2025), 1);
+  assert.equal(atFirst(2024), 0);
+  assert.equal(atFirst(2012), 0);
+  // 무순위·재공급·임의공급(repeatSale)은 15년 규칙이다.
+  const subject = buildSubject({ name: '합성센트럴', builder: '', umd: '인계동', jibun: '1173', moveIn: '202603', today: '2026-01-23', repeatSale: true, market });
   assert.equal(subject.beforeMoveIn, true);
   const at = (buildYear) => sale(1, { aptName: '합성센트럴', umd: '인계동', jibun: '1173', month: '202512', buildYear });
   // 2024년에 지은 공고 단지 자신(입주 예정 연도 2026 - 2)의 매매는 같은 단지 거래다. 라운드 2는 이 행을 옛 건물로 뺐다.
@@ -224,10 +231,10 @@ const cheap = { models: [{ houseType: '084A', area: 84, price: 60000 }] };
 test('a 무순위 of round 3 or more that clears 1억 only on comparables through the stress test is 패스, with no weak alert', async () => {
   const today = '2026-01-19';
   const rows = cleanPair(monthBefore(today));
-  // 2차는 예전처럼 스트레스 검사로 로또다.
+  // 2차는 반복 공급이 아니지만, 단지 두 곳이 크게 갈린 비교 단지라 스트레스 검사를 쓰지 않아(4차 보정) 로또가 아니다(확인 필요).
   const second = await evaluateOn(urban(2), rows, today, cheap);
   assert.equal(second.result.evidence.path, 'comparables');
-  assert.equal(second.result.status, STATUS.LOTTO);
+  assert.equal(second.result.status, STATUS.CHECK);
   for (const round of [3, 11, 12]) {
     const { result, graded } = await evaluateOn(urban(round), rows, today, cheap);
     assert.equal(result.evidence.path, 'comparables');
