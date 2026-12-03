@@ -3014,3 +3014,29 @@ test('a same-day weak → 로또 upgrade alerts once from a round-tripped row; o
     assert.equal(storedOf(failed).weakEvidenceAlert, true);
   }
 });
+
+test('a 신도시 notice dropped as unapplicable spends no district history or competition calls', async () => {
+  const newtownEnded = aptRow({ HOUSE_MANAGE_NO: '6', PBLANC_NO: '6', HOUSE_NM: '고양창릉 A-1블록', PUBLIC_HOUSE_EARTH_AT: 'Y', ...ENDED_DATES });
+  const districtCalls = async (env) => {
+    const base = worldFetch({ rows: [newtownEnded], trades: lowTrades });
+    const asked = [];
+    const h = harness({
+      fetch: async (url) => {
+        const text = String(url);
+        // 같은 지구 이력(12개월 전부터)과 경쟁률 호출만 센다. 수집(lookbackDays)은 날짜가 가깝다.
+        const since = new URL(text).searchParams.get('cond[RCRIT_PBLANC_DE::GTE]') ?? '';
+        if (text.includes('Cmpet') || (since && since.replace(/-/g, '') < '20260101')) asked.push(text);
+        return base.fetch(url);
+      },
+      env,
+    });
+    assert.equal(await run({ env: h.env, deps: h.deps }), 0);
+    return { asked, h };
+  };
+  const dropped = await districtCalls({ CHUNGYAK_PROFILE: PROFILE_JSON });
+  assert.ok(summaryOf(dropped.h).includes(' unapplicable_skipped=1 '), summaryOf(dropped.h));
+  assert.deepEqual(dropped.asked, []);
+  // 프로필이 없으면 빼지 않으므로 같은 지구 이력을 읽는다.
+  const kept = await districtCalls({});
+  assert.ok(kept.asked.length > 0);
+});

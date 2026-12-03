@@ -162,9 +162,11 @@ export function normalizeModel(row) {
 }
 
 // fetchOptions는 fetchWithRetry의 옵션(retries, timeoutMs 등)을 덮는다. 판정과 무관한 조회에서 짧은 시간 제한과 재시도 없음을 쓴다.
-export async function fetchOdcloudAll({ fetch, key, op, params = {}, sleep, fetchOptions = {} }) {
+// beforePage는 페이지마다 부르기 전에 부른다(예산을 넘으면 던져 멈춘다). fetchOptions를 돌려주면 그 페이지에 덮어 쓴다.
+export async function fetchOdcloudAll({ fetch, key, op, params = {}, sleep, fetchOptions = {}, beforePage = null }) {
   const rows = [];
   for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const pageOptions = beforePage ? beforePage(page) ?? {} : {};
     const query = new URLSearchParams({
       page: String(page),
       perPage: String(PER_PAGE),
@@ -175,7 +177,7 @@ export async function fetchOdcloudAll({ fetch, key, op, params = {}, sleep, fetc
       fetch,
       `${BASE_URL}/${op}?${query}`,
       { headers: { Authorization: authorizationHeader(key), Accept: 'application/json' } },
-      { kind: 'applyhome', sleep, ...fetchOptions },
+      { kind: 'applyhome', sleep, ...fetchOptions, ...pageOptions },
     );
     let body;
     try {

@@ -177,6 +177,9 @@ export function evaluationOrder(notices, today, isAlertCandidate, hasFacts) {
     .map((item) => item.notice);
 }
 
+// 신청할 수 없는 공고(evaluation.unapplicable)로 저장하지 않고 뺄 공고인지. 관심을 체크한 행은 남긴다.
+export const droppedAsUnapplicable = (evaluation, stored) => Boolean(evaluation?.unapplicable) && !stored?.interest;
+
 // 로또가 아니라 근거 약함·큰 마진 알림으로 보내는 기록. 상태는 확인 필요이고 등급은 판정 보류다.
 export const isWeakAlert = (record) => record.status === STATUS.CHECK && record.weakEvidenceAlert === true;
 
@@ -801,7 +804,9 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
       // 유지하면 이번 실행의 시세 값은 쓰지 않고(keptPrevious) 알림 문구에는 저장된 안전 마진·마진율을 적는다(stored).
       evaluation = keepPreviousLotto(evaluation, before?.lotto, { previousWeakAlert: storedWeakAlert(before, config.lotto), stored: before });
       // 신도시·공공택지 그룹의 같은 지구 신호. 로또, 대상 외, 이전 판정 유지에는 등급이 바뀌지 않아 부르지 않는다.
-      if (groupOf(notice, config) === GROUP.NEWTOWN && evaluation.status !== STATUS.LOTTO && evaluation.status !== STATUS.OUT_OF_SCOPE && evaluation.keptPrevious !== true) {
+      // 신청할 수 없어 아래에서 뺄 공고(droppedAsUnapplicable)도 저장하지 않으므로 이력·경쟁률 호출을 쓰지 않는다.
+      if (groupOf(notice, config) === GROUP.NEWTOWN && evaluation.status !== STATUS.LOTTO && evaluation.status !== STATUS.OUT_OF_SCOPE && evaluation.keptPrevious !== true
+        && !droppedAsUnapplicable(evaluation, previous ?? dryRunRows?.get(notice.key))) {
         const signals = await districtSignals.signalsFor(notice);
         if (signals) evaluation = { ...evaluation, signals };
       }
@@ -838,7 +843,7 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
     const unapplicable = evaluation?.unapplicable ?? null;
     if (unapplicable) {
       const stored = previous ?? dryRunRows?.get(notice.key);
-      if (!stored?.interest) {
+      if (droppedAsUnapplicable(evaluation, stored)) {
         counts.unapplicable_skipped += 1;
         counts[`unapplicable_${unapplicable}`] += 1;
         if (stored) unapplicableRows.push(stored);

@@ -6,15 +6,17 @@
 // - 오를 신호 (c) 앞 블록 분양권 웃돈은 아직 없다(TODO). 앞 블록 공고와 국토부 분양권 단지명을 맞출 근거가 없어서다. 볼 공고 수만 센다.
 // 공고 이력과 경쟁률은 읽기 전용 조회다. 실패하면 신호 없음이고 soft 건수만 남긴다(오류 메일 없음). 첫 장애 뒤에는 부르지 않는다.
 // 경쟁률 API는 실행당 grade.competition.maxCalls건과 budgetMs까지만 부른다. 같은 블록은 실행 안에서 한 번만 부른다.
+// 공고 이력은 grade.historyBudgetMs(30초) 안에서 모두 합쳐 grade.historyMaxPages쪽까지만 읽고, 그 시간도 경쟁률 budgetMs에 든다(이력을 읽기 시작할 때부터 잰다).
+// 넘으면 이력 없음이라 신호가 없고 soft 건수(district_history_capped)만 남긴다(오류 메일 없음). 이력은 표 지역(tableRegions) 공고만 쓴다.
 import { COMPETITION_OP, fetchCompetitionRows, summarizeCompetition } from './pipeline/applyhome-competition.js';
 import { ENDPOINTS, fetchOdcloudAll, normalizeDetail } from './sources/applyhome.js';
 import { GROUP, districtKeyOf, groupOf, isTwinNotice, sameDistrictArea } from './notice-class.js';
 import { addDays, safeError } from './util.js';
 
 // 로그 건수 이름. main이 0으로 시작해 센다.
-export const DISTRICT_COUNT_NAMES = ['competition_calls', 'competition_capped', 'competition_failed', 'district_unmatched', 'district_area_unknown', 'district_history_failed', 'signal_presale_block_todo'];
+export const DISTRICT_COUNT_NAMES = ['competition_calls', 'competition_capped', 'competition_failed', 'district_unmatched', 'district_area_unknown', 'district_history_failed', 'district_history_capped', 'signal_presale_block_todo'];
 
-const DEFAULTS = { historyMonths: 12, minRate: 10, maxCalls: 20, budgetMs: 60000, timeoutMs: 10000 };
+const DEFAULTS = { historyMonths: 12, historyBudgetMs: 30000, historyMaxPages: 9, minRate: 10, maxCalls: 20, budgetMs: 60000, timeoutMs: 10000 };
 
 export function districtSettings(config) {
   const grade = config.grade ?? {};
@@ -22,6 +24,8 @@ export function districtSettings(config) {
   const pick = (value, fallback) => (Number.isFinite(value) && value >= 0 ? value : fallback);
   return {
     historyMonths: pick(grade.historyMonths, DEFAULTS.historyMonths),
+    historyBudgetMs: pick(grade.historyBudgetMs, DEFAULTS.historyBudgetMs),
+    historyMaxPages: pick(grade.historyMaxPages, DEFAULTS.historyMaxPages),
     minRate: pick(competition.minRate, DEFAULTS.minRate),
     maxCalls: pick(competition.maxCalls, DEFAULTS.maxCalls),
     budgetMs: pick(competition.budgetMs, DEFAULTS.budgetMs),
@@ -56,25 +60,40 @@ export function createDistrictSignals({ fetch, key, sleep, today, config, now = 
   const cache = new Map();
 
   // 최근 historyMonths개월 공고(APT, 무순위·잔여세대, 임의공급). 한 번만 읽는다. 하나라도 실패하면 이력 없음(null)이다.
+  // 시간(historyBudgetMs)이나 쪽 수(historyMaxPages)를 넘으면 멈추고 이력 없음이다. 표 지역(tableRegions) 밖 공고는 버린다.
+  const regions = Array.isArray(config.tableRegions) && config.tableRegions.length > 0 ? new Set(config.tableRegions) : null;
+  const CAPPED = 'district_history_capped';
   function loadHistory() {
     if (history !== undefined) return history;
     history = (async () => {
       if (!key) return null;
+      const startedAt = now();
+      // 이력 읽는 시간도 경쟁률 시간 예산에 넣는다.
+      if (firstCallAt === null) firstCallAt = startedAt;
+      let pages = 0;
+      const beforePage = () => {
+        const left = settings.historyBudgetMs - (now() - startedAt);
+        if (pages >= settings.historyMaxPages || left <= 0) throw Object.assign(new Error(), { kind: CAPPED });
+        pages += 1;
+        return { timeoutMs: Math.min(settings.timeoutMs, left) };
+      };
       try {
         const kinds = ['apt', 'remainder', 'arbitrary'];
         const notices = [];
         for (const endpoint of endpoints.filter((item) => kinds.includes(item.kind))) {
           const value = endpoint.dateFormat === 'compact' ? from.replace(/-/g, '') : from;
-          const rows = await fetchOdcloudAll({ fetch, key, op: endpoint.op, params: { 'cond[RCRIT_PBLANC_DE::GTE]': value }, sleep, fetchOptions });
+          const rows = await fetchOdcloudAll({ fetch, key, op: endpoint.op, params: { 'cond[RCRIT_PBLANC_DE::GTE]': value }, sleep, fetchOptions, beforePage });
           for (const row of rows) {
             const notice = normalizeDetail(endpoint, row);
-            if (notice) notices.push(notice);
+            if (notice && (!regions || regions.has(notice.region))) notices.push(notice);
           }
         }
+        // 마지막 쪽이 시간을 넘겨 끝났어도 이력은 쓴다. 넘긴 시간은 경쟁률 예산에서 빠진다.
         return notices;
-      } catch {
-        count('district_history_failed');
-        onSoft('district_history_failed');
+      } catch (error) {
+        const kind = error?.kind === CAPPED ? CAPPED : 'district_history_failed';
+        count(kind);
+        onSoft(kind);
         return null;
       }
     })();

@@ -62,8 +62,10 @@ test('parseArbitraryRound reads the 임의공급 round from the notice name', ()
 });
 
 test('districtSettings falls back to the defaults for missing or bad values', () => {
-  assert.deepEqual(districtSettings({}), { historyMonths: 12, minRate: 10, maxCalls: 20, budgetMs: 60000, timeoutMs: 10000 });
-  assert.deepEqual(districtSettings({ grade: { historyMonths: 6, competition: { minRate: 5, maxCalls: -1, budgetMs: 'x' } } }), { historyMonths: 6, minRate: 5, maxCalls: 20, budgetMs: 60000, timeoutMs: 10000 });
+  const defaults = { historyMonths: 12, historyBudgetMs: 30000, historyMaxPages: 9, minRate: 10, maxCalls: 20, budgetMs: 60000, timeoutMs: 10000 };
+  assert.deepEqual(districtSettings({}), defaults);
+  assert.deepEqual(districtSettings({ grade: { historyMonths: 6, historyMaxPages: 'x', competition: { minRate: 5, maxCalls: -1, budgetMs: 'x' } } }), { ...defaults, historyMonths: 6, minRate: 5 });
+  assert.deepEqual(districtSettings(config), { ...defaults, historyBudgetMs: config.grade.historyBudgetMs, historyMaxPages: config.grade.historyMaxPages });
   assert.equal(districtSettings(config).minRate, config.grade.competition.minRate);
 });
 
@@ -201,9 +203,11 @@ test('district signals: maxCalls and the time budget cap competition calls', asy
   assert.equal(limited.counts.competition_calls, 2);
   assert.equal(limited.counts.competition_capped, 1);
 
+  // 경쟁률 호출마다 40초가 흐른다. 60초 예산이면 두 번째 호출 뒤 멈춘다.
   let clock = 0;
   const slow = fakeApplyhome({ apt: blocks, competition });
-  const timed = signals(slow, { now: () => { clock += 40000; return clock; } });
+  const tick = { ...slow, fetch: async (url) => { if (String(url).includes('Cmpet')) clock += 40000; return slow.fetch(url); } };
+  const timed = signals(tick, { now: () => clock });
   await timed.client.signalsFor(SUBJECT);
   assert.equal(timed.counts.competition_calls, 2);
   assert.equal(timed.counts.competition_capped, 1);
@@ -306,4 +310,49 @@ test('district signals: other 시군구, colliding names and the notice own LH/�
   assert.equal(await quiet.client.signalsFor({ ...SUBJECT, address: '경기도' }), null);
   assert.equal(quiet.counts.district_area_unknown, 1);
   assert.deepEqual(blind.calls, []);
+});
+
+test('district history: a deadline and a page cap stop it as a soft count, its time counts in the competition budget, and only table regions are kept', async () => {
+  const blocks = [detail(901, '고양창릉 A-1블록', '2026-03-10'), detail(902, '고양창릉 A-2블록', '2026-06-10')];
+  // 이력 한 쪽마다 20초가 흐르면 30초 안에 세 엔드포인트를 다 읽지 못한다. 신호 없음이고 soft 건수다.
+  let clock = 0;
+  const slow = fakeApplyhome({ apt: blocks, competition: { 901: competitionRows(10, 300), 902: competitionRows(10, 300) } });
+  const ticking = { ...slow, fetch: async (url) => { if (String(url).includes('LttotPblancDetail')) clock += 20000; return slow.fetch(url); } };
+  const late = signals(ticking, { now: () => clock });
+  assert.equal(await late.client.signalsFor(SUBJECT), null);
+  assert.equal(late.counts.district_history_capped, 1);
+  assert.equal(late.counts.district_history_failed ?? 0, 0);
+  assert.deepEqual(late.soft, ['district_history_capped']);
+  assert.equal(slow.calls.filter((url) => url.includes('LttotPblancDetail')).length, 2);
+  assert.deepEqual(competitionCalls(slow), []);
+
+  // 쪽 수 상한도 같다.
+  const paged = fakeApplyhome({ apt: blocks });
+  const capped = signals(paged, { config: { ...config, grade: { ...config.grade, historyMaxPages: 2 } } });
+  assert.equal(await capped.client.signalsFor(SUBJECT), null);
+  assert.equal(capped.counts.district_history_capped, 1);
+  assert.equal(paged.calls.length, 2);
+
+  // 이력에 든 시간은 경쟁률 예산(60초)에 든다. 이력이 50초 걸리면 첫 경쟁률 호출 뒤 남은 예산이 없다.
+  clock = 0;
+  const spent = fakeApplyhome({ apt: blocks, competition: { 901: competitionRows(10, 300), 902: competitionRows(10, 300) } });
+  const spending = { ...spent, fetch: async (url) => { const text = String(url); if (text.includes('LttotPblancDetail')) clock += 9000; if (text.includes('Cmpet')) clock += 30000; return spent.fetch(url); } };
+  const budget = signals(spending, { now: () => clock, config: { ...config, grade: { ...config.grade, historyBudgetMs: 60000 } } });
+  const result = await budget.client.signalsFor(SUBJECT);
+  assert.equal(budget.counts.competition_calls, 2);
+  assert.equal(result.earlierBlocks, 2);
+  clock = 0;
+  const spent2 = fakeApplyhome({ apt: blocks, competition: { 901: competitionRows(10, 300), 902: competitionRows(10, 300) } });
+  const spending2 = { ...spent2, fetch: async (url) => { const text = String(url); if (text.includes('LttotPblancDetail')) clock += 17000; if (text.includes('Cmpet')) clock += 30000; return spent2.fetch(url); } };
+  const budget2 = signals(spending2, { now: () => clock, config: { ...config, grade: { ...config.grade, historyBudgetMs: 60000 } } });
+  await budget2.client.signalsFor(SUBJECT);
+  // 이력 51초 + 첫 호출 30초로 60초를 넘어 두 번째 블록은 부르지 않는다.
+  assert.equal(budget2.counts.competition_calls, 1);
+  assert.equal(budget2.counts.competition_capped, 1);
+
+  // 표 지역 밖(부산) 공고는 이력에서 버린다.
+  const far = fakeApplyhome({ apt: [detail(901, '고양창릉 A-1블록', '2026-03-10', { SUBSCRPT_AREA_CODE_NM: '부산', HSSPLY_ADRES: '부산광역시 고양시 덕양구 합성동 1' })], competition: { 901: competitionRows(10, 300) } });
+  const farResult = await signals(far).client.signalsFor({ ...SUBJECT, region: '부산', address: '부산광역시 고양시 덕양구 합성동 1' });
+  assert.equal(farResult.earlierBlocks, 0);
+  assert.deepEqual(competitionCalls(far), []);
 });

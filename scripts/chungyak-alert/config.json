@@ -72,6 +72,8 @@
     "referenceMinMarginManwon": 10000,
     "newBuildMaxAgeYears": 10,
     "historyMonths": 12,
+    "historyBudgetMs": 30000,
+    "historyMaxPages": 9,
     "competition": {
       "note": "신도시·공공택지 그룹의 같은 지구 앞 블록 일반공급 1순위 경쟁률(청약홈 경쟁률 API). 평균 경쟁률이 minRate 이상이면 오를 신호, 1순위 미달이면 약한 수요 신호다. 실행당 maxCalls건과 budgetMs까지만 부르고 첫 장애 뒤에는 부르지 않는다. 실패는 신호 없음과 soft 건수다.",
       "minRate": 10,
