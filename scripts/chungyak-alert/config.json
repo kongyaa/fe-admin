@@ -19,6 +19,8 @@
   "excludeRental": true,
   "rentalKeywords": ["임대", "행복주택", "국민임대", "영구임대", "공공임대", "매입임대", "전세임대", "분양전환", "장기전세"],
   "rentalExceptKeywords": ["토지임대부"],
+  "rentalNameKeywordsNote": "분양 유형 라벨(청약홈 APT 등)이어도 공고 이름에 이 말이 있으면 임대로 보고 뺀다(src/rental.js).",
+  "rentalNameKeywords": ["임차인모집", "공공임대", "분양전환", "임대주택"],
   "lh": {
     "lookaheadDays": 90,
     "detailMaxCalls": 10,
