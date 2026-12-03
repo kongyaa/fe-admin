@@ -210,3 +210,56 @@ test('a 행정동 address still finds its complex under the 법정동 (광명1�
   assert.equal(result.evidence.samples, 9);
   assert.ok(valuation.includes('umd_repaired'), valuation.join());
 });
+
+// ---- B. 반복 공급은 같은 단지 거래로만 로또 ----
+
+// 같은 동(신정동) 비교 단지 두 곳의 단가가 크게 갈려 신뢰도 하이지만 근거 약함 게이트 까닭은 없다. 분양가 6억이면 15%를 더 깎아도 마진이 1억을 넘는다.
+const cleanPair = (month) => [
+  ...sale(5, { aptName: '합성비교가', umd: '신정동', jibun: '7', month, unit: 1500, buildYear: 2018 }),
+  ...sale(5, { aptName: '합성비교나', umd: '신정동', jibun: '8', month, unit: 2600, buildYear: 2018 }),
+];
+const urban = (round) => remainder({ name: `어반합성목동(${round}차)`, region: '서울', address: '서울특별시 양천구 신목로2길 7-12 (신정동, 어반합성목동)', moveIn: '202602' });
+const cheap = { models: [{ houseType: '084A', area: 84, price: 60000 }] };
+
+test('a 무순위 of round 3 or more that clears 1억 only on comparables through the stress test is 패스, with no weak alert', async () => {
+  const today = '2026-01-19';
+  const rows = cleanPair(monthBefore(today));
+  // 2차는 예전처럼 스트레스 검사로 로또다.
+  const second = await evaluateOn(urban(2), rows, today, cheap);
+  assert.equal(second.result.evidence.path, 'comparables');
+  assert.equal(second.result.status, STATUS.LOTTO);
+  for (const round of [3, 11, 12]) {
+    const { result, graded } = await evaluateOn(urban(round), rows, today, cheap);
+    assert.equal(result.evidence.path, 'comparables');
+    assert.ok(result.margin > 20000, String(result.margin));
+    assert.equal(result.status, STATUS.NOT, `${round}차`);
+    assert.equal(result.repeatedRound, round);
+    assert.equal(result.weakEvidenceAlert, undefined);
+    assert.equal(graded.grade, GRADE.PASS);
+    assert.ok(graded.gradeReason.startsWith(`반복 공급(${round}차)`), graded.gradeReason);
+  }
+});
+
+test('a repeated round still becomes 로또 on its own same-complex trades', async () => {
+  const today = '2026-01-19';
+  const month = monthBefore(today);
+  const rows = [...sale(5, { aptName: '어반합성목동', umd: '신정동', jibun: '320', month, unit: 2600, buildYear: 2019 }), ...cleanPair(month)];
+  const { result, graded } = await evaluateOn(urban(11), rows, today, cheap);
+  assert.equal(result.evidence.path, 'same');
+  assert.equal(result.status, STATUS.LOTTO);
+  assert.equal(graded.grade, GRADE.LOTTO);
+});
+
+test('an 임의공급 of round 2 or more is 패스 on comparables, never 보류 or a weak alert; a first round stays 보류', async () => {
+  const today = '2026-01-19';
+  const rows = cleanPair(monthBefore(today));
+  const notice = (name) => arbitrary({ name, region: '서울', address: '서울특별시 양천구 신정동 320' });
+  const repeated = await evaluateOn(notice('어반합성목동 임의공급 2차'), rows, today, cheap);
+  assert.equal(repeated.result.status, STATUS.NOT);
+  assert.equal(repeated.result.repeatedRound, 2);
+  assert.equal(repeated.result.weakEvidenceAlert, undefined);
+  assert.equal(repeated.graded.grade, GRADE.PASS);
+  const first = await evaluateOn(notice('어반합성목동 임의공급'), rows, today, cheap);
+  assert.equal(first.result.status, STATUS.CHECK);
+  assert.equal(first.graded.grade, GRADE.HOLD);
+});

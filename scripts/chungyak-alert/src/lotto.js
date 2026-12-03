@@ -351,6 +351,14 @@ const maxRoundOf = (lotto, key = 'remainder') => roundSetting(key === 'arbitrary
 // 반복 공급 차수를 읽는 조건과 읽는 법. 불법행위 재공급에는 차수가 없다.
 const ROUND_READERS = { remainder: (name) => parseRemainderRound(name), arbitrary: (name) => parseArbitraryRound(name) };
 
+// 반복 공급(무순위 remainderMaxRound차, 임의공급 arbitraryMaxRound차 이상)이면 그 차수, 아니면 null이다. 시세를 보지 않는 조건이면 null이다.
+function repeatedRoundOf(trigger, notice, lotto) {
+  if (!trigger || !priceCheckOn(lotto, trigger.key) || !ROUND_READERS[trigger.key]) return null;
+  const round = ROUND_READERS[trigger.key](notice.name);
+  const maxRound = maxRoundOf(lotto, trigger.key);
+  return round !== null && maxRound !== null && round >= maxRound ? round : null;
+}
+
 // 있는데 형식이 틀린 조건형 설정. 예전 동작으로 돌아가므로 로그의 soft=bad_trigger_config로 알린다.
 export function badTriggerConfig(lotto) {
   const checks = lotto.triggerPriceCheck;
@@ -466,7 +474,8 @@ function lookupNoteOf(best) {
 //    다만 신뢰도 하 때문이고 마진이 근거 약함 알림 기준(weakAlertBar)을 넘으면 weakEvidenceAlert를 붙여 [로또 후보·근거 약함] 알림을 보낸다.
 // 4) 추정이 없으면 확인 필요다. 시세를 모르는 채로 로또라고 알리지 않는다.
 // 5) 무순위(재공급에는 차수가 없다)가 remainderMaxRound차 이상이면 확인 필요가 될 공고도, 추정이 없는 공고도 아님이다(repeatedRound).
-//    로또 조건을 모두 넘는 공고만 차수와 상관없이 로또로 둔다.
+//    임의공급은 arbitraryMaxRound차 이상이 같다. 반복 공급은 같은 단지 거래 근거(스트레스 검사 없이 근거 충분)로 로또 조건을 넘을 때만 로또다.
+//    비교 단지 추정이나 스트레스 검사로만 넘는 공고는 아님(등급 패스)이고 근거 약함 알림도 없다(evaluatePrice의 rule).
 // 신뢰도는 분양권·역 정보 조회 실패로만 내려갔으면 내려가기 전 값으로 본다(effectiveConfidence). 조회 한 번 실패로
 // 중 신뢰도의 로또가 확인 필요가 되어 알림이 사라지지 않게 한다. 표시하는 신뢰도는 하 그대로다.
 function decideTrigger(trigger, { notice, best, undetermined, lookupFailed = false, lotto, rule = {} }) {
@@ -477,9 +486,8 @@ function decideTrigger(trigger, { notice, best, undetermined, lookupFailed = fal
     shortReason: best ? `${label}; ${shortPriceText(best)}` : label,
   };
   if (!priceCheckOn(lotto, key)) return candidate;
-  const round = ROUND_READERS[key] ? ROUND_READERS[key](notice.name) : null;
-  const maxRound = maxRoundOf(lotto, key);
-  const repeated = round !== null && maxRound !== null && round >= maxRound;
+  const round = repeatedRoundOf(trigger, notice, lotto);
+  const repeated = round !== null;
   const repeatedResult = () => {
     const head = `${label} ${round}차 반복 공급`;
     return {
@@ -823,7 +831,10 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
   // 스트레스 검사(market.stressTest): 근거가 깨끗한 비교 단지 추정과 넓힌 창의 같은 단지 추정은 보수 시세를 15% 더 깎아도 안전 마진이 1억 이상이면 근거 충분이다.
   const stress = stressSettings(market, lotto);
   const typeRule = gradeType === GRADE_TYPE.ARBITRARY ? { sameOnly: true } : gradeType === GRADE_TYPE.RESUPPLY ? { widenedSame: true } : {};
-  const rule = stress ? { ...typeRule, stress } : typeRule;
+  // 반복 공급(무순위 3차, 임의공급 2차 이상)은 같은 단지 거래로만 로또가 되고 스트레스 검사를 쓰지 않는다. 비교 단지 추정이나 스트레스 검사로만
+  // 로또 조건을 넘으면 확인 필요가 되고, decideTrigger가 반복 공급 아님(등급 패스)으로 둔다. 근거 약함 알림도 없다.
+  const repeatedRule = repeatedRoundOf(trigger, notice, lotto) !== null;
+  const rule = repeatedRule ? { ...typeRule, sameOnly: true } : stress ? { ...typeRule, stress } : typeRule;
   const usesPrice = notice.kind === 'apt' || Boolean(trigger);
   if (badTriggerConfig(lotto)) onSoftOnce('bad_trigger_config');
   if (badMarginConfig(lotto)) onSoftOnce('bad_margin_config');
