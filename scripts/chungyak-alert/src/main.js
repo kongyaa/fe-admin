@@ -270,6 +270,61 @@ export function suspectEmptyKinds(emptyKinds, rows, today) {
   return emptyKinds.filter((kind) => rows.some((row) => row.source === '청약홈' && STORED_KINDS[row.typeLabel] === kind && row.end && row.end >= today));
 }
 
+// 저장된 유형 라벨별 접수 단계 이름. 청약홈 수집(src/sources/applyhome.js의 buildStages)과 같은 이름이고, 모르면 `접수`다.
+const CARRIED_MAIN_STAGE = { 무순위: '무순위 접수', '불법행위 재공급': '재공급 접수', 임의공급: '임의 접수' };
+
+// 저장된 날짜로 만든 접수 단계. 특별공급·1순위·2순위 접수일(buildProperties가 단계 이름으로 고른 날짜)과 접수 시작일~종료일,
+// 추천 접수일(selectInterest와 같은 값)을 쓴다. 같은 날 시작하는 단계는 하나만 둔다. APT는 이름 있는 단계를, 그 밖의 종류는 본 접수를 앞에 둔다.
+// 단계별 종료일은 저장하지 않아 모른다(null). 본 접수와 추천 접수는 저장된 종료일이 시작일보다 이르지 않을 때만 적는다.
+export function carriedStages(row) {
+  const endOf = (start, end) => (end && end >= start ? end : null);
+  const main = row.start ? [{ name: CARRIED_MAIN_STAGE[row.typeLabel] ?? '접수', start: row.start, end: endOf(row.start, row.end) }] : [];
+  const details = [['특별공급', row.special], ['1순위', row.rank1], ['2순위', row.rank2]]
+    .filter(([, start]) => start)
+    .map(([name, start]) => ({ name, start, end: null }));
+  const recommended = row.recommendDate ? [{ name: row.recommendTrack || '접수', start: row.recommendDate, end: endOf(row.recommendDate, row.recommendEnd) }] : [];
+  const ordered = STORED_KINDS[row.typeLabel] === 'apt' ? [...details, ...main, ...recommended] : [...main, ...details, ...recommended];
+  const seen = new Set();
+  return ordered.filter((stage) => !seen.has(stage.start) && seen.add(stage.start));
+}
+
+// 오류 없이 빈 청약홈 종류(suspectEmptyKinds)의 저장 행으로 만든 기록. 이번에 수집된 공고(collectedKeys)와 접수가 끝난 행은 뺀다.
+// 상태와 등급, 근거 약함 알림 표시는 저장된 값이고(carriedStatus, carriedGrade, carriedWeakAlert) 단계는 저장된 날짜로 만든다(carriedStages).
+// 긴급 알림 선택(selectUrgent)은 보통 기록과 같다. 발송일(urgentDate)이 오늘이면 보내지 않고, 보내면 그 행에 발송일만 적는다.
+// 추천은 이번에 계산하지 않았으므로 undefined다. null(신청할 수 없음)로 두면 프로필이 있는 실행(requireTrack)에서 알림이 막힌다.
+// 판별 근거는 없고(reason null), 알림 문구의 짧은 근거는 저장된 판별로 보낸다는 말이다.
+export function carriedRecords(rows, kinds, today, collectedKeys, config) {
+  if (!kinds || kinds.length === 0) return [];
+  return rows
+    .filter((row) => row.source === '청약홈' && kinds.includes(STORED_KINDS[row.typeLabel]) && !collectedKeys.has(row.key) && !(row.end && row.end < today))
+    .map((row) => {
+      const notice = {
+        key: row.key,
+        name: row.name || row.key,
+        region: row.region,
+        typeLabel: row.typeLabel,
+        source: row.source,
+        url: linkFor(row.link),
+        overallStart: row.start,
+        overallEnd: row.end,
+        stages: carriedStages(row),
+      };
+      return {
+        notice,
+        status: carriedStatus(notice, row, config),
+        grade: carriedGrade(notice, row, config),
+        gradeDetail: null,
+        weakEvidenceAlert: carriedWeakAlert(notice, row, config),
+        reason: null,
+        shortReason: '청약홈 수집이 비어 저장된 판별로 알림',
+        urgentDate: row.urgentDate ?? null,
+        pageId: row.id ?? null,
+        recommendation: undefined,
+        carried: true,
+      };
+    });
+}
+
 // 접수 상태 갱신의 기본 상한(config market.statusUpdateMax)과 멈추는 연속 실패 횟수.
 const STATUS_UPDATE_MAX = 150;
 const STATUS_FAIL_STREAK = 3;
@@ -611,6 +666,8 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
   // 새 DB처럼 저장 행이 없는 종류가 비는 것은 있을 수 있는 일이라 미루지 않는다.
   applyhomeResult.suspectEmptyKinds = suspectEmptyKinds(applyhomeResult.emptyKinds ?? [], [...(dryRunRows ?? existing).values()], today);
   collectEmptyCounts.collect_empty_suspect = applyhomeResult.suspectEmptyKinds.length;
+  // 그 종류의 저장 행 중 저장된 값으로 기록에 더한 행 수(carriedRecords). 긴급 알림만 보고 다시 판정하거나 저장하지 않는다.
+  collectEmptyCounts.collect_empty_carried = 0;
   const counts = { evaluated: 0, created: 0, updated: 0, skipped: 0, urgent: 0, weak_evidence_alert: 0, interest: 0, urgentMailFallback: 0, weekly: 0, archived: 0, lotto_demoted: 0, check_needed: 0, ...Object.fromEntries(Object.values(GRADE_COUNT_NAMES).map((name) => [name, 0])), ...Object.fromEntries(HOLD_COUNT_NAMES.map((name) => [name, 0])), ...collectEmptyCounts, rental_skipped: rentalSkipped, rental_archived: 0, rental_archived_interest: 0, unapplicable_skipped: 0, unapplicable_region: 0, unapplicable_ended: 0, unapplicable_archived: 0, unapplicable_kept_interest: 0, ...lhScope.counts, ...lhDetailCounts, lh_evaluated: 0, lh_recommended: 0, reference_margin: 0, status_updated: 0, status_deferred: 0, ...emptyScopeCounts(), ...tableScope.counts, ...duplicateScope.counts };
   const records = [];
   // 신청할 수 없는 공고의 저장된 행. 알림 뒤에 휴지통으로 옮긴다. dry-run은 건수만 센다.
@@ -800,6 +857,11 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
     records.push(record);
   }
   records.sort((a, b) => collectedOrder.get(a.notice.key) - collectedOrder.get(b.notice.key));
+  // 청약홈이 오류 없이 비운 종류(suspectEmptyKinds)의 저장 행은 이번에 수집되지 않아 기록이 없다. 저장된 로또·근거 약함 알림 행이
+  // 접수 시작일 긴급 알림을 놓치지 않게, 접수가 끝나지 않은 행을 저장된 값으로 기록 뒤에 더한다. 다시 판정하거나 저장하지 않는다.
+  const carried = carriedRecords([...(dryRunRows ?? existing).values()], applyhomeResult.suspectEmptyKinds, today, new Set(collectedOrder.keys()), config);
+  counts.collect_empty_carried = carried.length;
+  records.push(...carried);
   // 방어용이다. 접수 종료일이 지난 행은 판별 전에 건너뛰어 지금은 주간 정리 대상과 겹치지 않지만, 겹치더라도 두 번 옮기지 않게 뺀다.
   for (const row of unapplicableRows) {
     existing.delete(row.key);
