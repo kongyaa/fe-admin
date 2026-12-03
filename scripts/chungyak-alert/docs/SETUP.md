@@ -228,7 +228,7 @@ node src/main.js --print
 
 **주간 메일:** `로또`, `시세차익형`, `실거주형`, `보류` 구역을 이 순서로 싣고(비면 뺍니다) `패스`는 건수만 적습니다(`패스 3건은 싣지 않았습니다.`). 구역마다 이름, 유형, 지역, 금주 일정, 등급 사유, 링크를 한 표에 적고, `로또`를 뺀 구역은 20건까지만 싣습니다. 넘으면 구역 제목에 전체와 싣는 건수를 적습니다.
 
-**제외 유형 (토지임대부·지분적립형, `excludeTypeKeywords`):** 청약홈과 LH 모두 이름이나 유형에 `토지임대`나 `지분적립`이 있으면 Notion에 새로 넣지 않고(`excluded_type_skipped`), 저장된 행은 알림 뒤에 휴지통으로 옮깁니다(`excluded_type_archived`, 실패 `excluded_type_archive_failed`). `관심`을 체크한 행은 남기고(`excluded_type_kept_interest`) 등급은 `보류`(`제외 유형(토지임대·지분적립)`)입니다. dry-run은 `excluded_type_archive_candidates`만 남깁니다. 다른 표 정리(오피스텔·도시형, 수도권 밖, 중복)와 같은 상한(`cleanupMaxRows` 25, 저장된 행 대비 `cleanupMaxShare`)을 함께 쓰고, 넘으면 이번 실행은 아무것도 옮기지 않고 `table_cleanup_blocked`를 오류 메일에 남깁니다. 나눔형과 신혼희망타운은 이제 `대상 외`가 아니라 위 유형 규칙으로 판정합니다(예전 참고 마진 표시는 없앴습니다).
+**제외 유형 (토지임대부·지분적립형, `excludeTypeKeywords`):** 청약홈과 LH 모두 이름이나 유형에 `토지임대`나 `지분적립`이 있으면 Notion에 새로 넣지 않고(`excluded_type_skipped`), 저장된 행은 알림 뒤에 휴지통으로 옮깁니다(`excluded_type_archived`, 실패 `excluded_type_archive_failed`). `관심`을 체크한 행은 남기고(`excluded_type_kept_interest`) 등급은 `보류`(`제외 유형(토지임대·지분적립)`)입니다. dry-run은 `excluded_type_archive_candidates`만 남깁니다. 다른 표 정리(오피스텔·도시형, 수도권 밖, 중복)의 상한(`cleanupMaxRows` 25, 저장된 행 대비 `cleanupMaxShare`)에는 세지 않고 따로 실행당 `excludedCleanupMaxRows`(60)행까지 옮깁니다. 그래서 다른 정리의 `table_cleanup_blocked`를 부르지 않고, 다른 정리가 막혀도 제외 유형 정리는 합니다. 상한을 넘으면 이번 실행은 상한만큼 옮기고 나머지는 다음 실행에 옮기며, 오류 메일 없이 `soft=excluded_type_cleanup_deferred`와 `excluded_type_deferred`(미룬 행 수)만 남깁니다. 미룬 행의 공고도 판정에서 빠집니다. 나눔형과 신혼희망타운은 이제 `대상 외`가 아니라 위 유형 규칙으로 판정합니다(예전 참고 마진 표시는 없앴습니다).
 
 **Notion 선택지와 옛 값:**
 

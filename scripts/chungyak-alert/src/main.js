@@ -19,7 +19,7 @@ import { buildErrorMail, buildUrgentMail, buildWeeklyMail, createGmailSender } f
 import { buildKakaoText, buildWeakAlertText, linkFor, sendKakaoMemo } from './notify-kakao.js';
 import { parseProfile } from './recommend.js';
 import { isRental } from './rental.js';
-import { cleanupExceeded, cleanupLimits, emptyScopeCounts, splitDuplicates, splitTableScope, tableRegionsInvalid } from './table-scope.js';
+import { cleanupExceeded, cleanupLimits, excludedCleanupMaxRows, emptyScopeCounts, splitDuplicates, splitTableScope, tableRegionsInvalid } from './table-scope.js';
 import { formatLhTypes, isLhItem, isUnknownLhRegion, isUnknownLhType, lhRegionLogLabel, lhScopeRule, lhTypeLogLabel, lhTypeRule, storedLhScopeRule } from './lh-scope.js';
 import {
   decodeServiceKey,
@@ -637,20 +637,26 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
   };
   let plan = planScope(scopeConfig);
   // 한 번에 옮길 행이 상한(cleanupMaxRows, 저장된 행 대비 cleanupMaxShare)을 넘으면 설정 오류일 수 있어 아무것도 옮기지 않는다.
-  // 공고와 저장된 행이 어긋나지 않게 이 실행에서는 세 정리 모두 공고도 빼지 않는다. 관심 행은 옮길 행에 들어 있지 않다.
+  // 공고와 저장된 행이 어긋나지 않게 이 실행에서는 그 정리들(오피스텔·도시형, 지역, 중복) 모두 공고도 빼지 않는다. 관심 행은 옮길 행에 들어 있지 않다.
+  // 제외 유형(토지임대부·지분적립형) 정리는 이 상한에 세지 않고 따로 excludedCleanupMaxRows로 나눠 옮긴다(아래).
   // dry-run은 막지 않고 후보 건수와 막힐지 여부만 남긴다.
-  const cleanupCandidates = plan.table.archiveRows.urbty.length + plan.table.archiveRows.excluded.length + plan.table.archiveRows.region.length + plan.duplicates.archiveRows.length;
+  const cleanupCandidates = plan.table.archiveRows.urbty.length + plan.table.archiveRows.region.length + plan.duplicates.archiveRows.length;
   const cleanupWouldBlock = cleanupExceeded(cleanupCandidates, storedTotal, config);
   if (cleanupWouldBlock && !flags.dryRun) {
     addError('table_cleanup_blocked');
-    plan = planScope({ ...scopeConfig, tableRegions: undefined, excludeUrbty: false, excludeTypeKeywords: undefined, dedupeAcrossSources: false });
+    plan = planScope({ ...scopeConfig, tableRegions: undefined, excludeUrbty: false, dedupeAcrossSources: false });
   }
   const { table: tableScope, duplicates: duplicateScope } = plan;
   const urbtyRows = tableScope.archiveRows.urbty;
   // 토지임대부·지분적립형(config.excludeTypeKeywords). 다른 범위 밖 행처럼 알림 뒤에 휴지통으로 옮기고 관심 행은 남긴다.
-  const excludedRows = tableScope.archiveRows.excluded;
+  // 첫 실행에 행이 많을 수 있어 실행당 excludedCleanupMaxRows(60)행까지만 옮기고 나머지는 다음 실행에 옮긴다(오류 메일 없이 soft 건수).
+  // 미룬 행도 이번 실행에서는 다루지 않는다(공고는 판정에서 빠진다).
+  const excludedCap = excludedCleanupMaxRows(config);
+  const excludedRows = tableScope.archiveRows.excluded.slice(0, excludedCap);
+  const excludedDeferred = tableScope.archiveRows.excluded.length - excludedRows.length;
+  if (excludedDeferred > 0) addSoftError('excluded_type_cleanup_deferred');
   const regionRows = tableScope.archiveRows.region;
-  for (const row of [...urbtyRows, ...excludedRows, ...regionRows]) {
+  for (const row of [...urbtyRows, ...tableScope.archiveRows.excluded, ...regionRows]) {
     existing.delete(row.key);
     dryRunRows?.delete(row.key);
   }
@@ -693,7 +699,7 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
   collectEmptyCounts.collect_empty_suspect = applyhomeResult.suspectEmptyKinds.length;
   // 그 종류의 저장 행 중 저장된 값으로 기록에 더한 행 수(carriedRecords). 긴급 알림만 보고 다시 판정하거나 저장하지 않는다.
   collectEmptyCounts.collect_empty_carried = 0;
-  const counts = { evaluated: 0, created: 0, updated: 0, skipped: 0, urgent: 0, weak_evidence_alert: 0, interest: 0, urgentMailFallback: 0, weekly: 0, archived: 0, lotto_demoted: 0, check_needed: 0, ...Object.fromEntries(Object.values(GRADE_COUNT_NAMES).map((name) => [name, 0])), ...Object.fromEntries(HOLD_COUNT_NAMES.map((name) => [name, 0])), ...Object.fromEntries([...SIGNAL_COUNT_NAMES, ...DISTRICT_COUNT_NAMES].map((name) => [name, 0])), ...collectEmptyCounts, rental_skipped: rentalSkipped, rental_archived: 0, rental_archived_interest: 0, unapplicable_skipped: 0, unapplicable_region: 0, unapplicable_ended: 0, unapplicable_archived: 0, unapplicable_kept_interest: 0, unapplicable_kept_alert: 0, ...lhScope.counts, ...lhDetailCounts, lh_evaluated: 0, lh_recommended: 0, shared_gain_applied: 0, status_updated: 0, status_deferred: 0, ...emptyScopeCounts(), ...tableScope.counts, ...duplicateScope.counts };
+  const counts = { evaluated: 0, created: 0, updated: 0, skipped: 0, urgent: 0, weak_evidence_alert: 0, interest: 0, urgentMailFallback: 0, weekly: 0, archived: 0, lotto_demoted: 0, check_needed: 0, ...Object.fromEntries(Object.values(GRADE_COUNT_NAMES).map((name) => [name, 0])), ...Object.fromEntries(HOLD_COUNT_NAMES.map((name) => [name, 0])), ...Object.fromEntries([...SIGNAL_COUNT_NAMES, ...DISTRICT_COUNT_NAMES].map((name) => [name, 0])), ...collectEmptyCounts, rental_skipped: rentalSkipped, rental_archived: 0, rental_archived_interest: 0, unapplicable_skipped: 0, unapplicable_region: 0, unapplicable_ended: 0, unapplicable_archived: 0, unapplicable_kept_interest: 0, unapplicable_kept_alert: 0, ...lhScope.counts, ...lhDetailCounts, lh_evaluated: 0, lh_recommended: 0, shared_gain_applied: 0, status_updated: 0, status_deferred: 0, ...emptyScopeCounts(), ...tableScope.counts, excluded_type_deferred: excludedDeferred, ...duplicateScope.counts };
   const records = [];
   // 신청할 수 없는 공고의 저장된 행. 알림 뒤에 휴지통으로 옮긴다. dry-run은 건수만 센다.
   const unapplicableRows = [];

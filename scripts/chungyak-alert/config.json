@@ -6,6 +6,7 @@
   "dedupeAcrossSources": true,
   "duplicateToleranceDays": 3,
   "cleanupMaxRows": 25,
+  "excludedCleanupMaxRows": 60,
   "cleanupMaxShare": 0.5,
   "lookbackDays": 60,
   "applyhome": {

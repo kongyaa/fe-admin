@@ -1496,7 +1496,8 @@ test('lotto_demoted counts rows that were 로또 and now compute 아님 or 대�
     return summaryLine(h);
   };
   assert.ok((await count({ store: fakeStore(wasLotto()), trades: lowPrice })).includes('lotto_demoted=1'));
-  assert.ok((await count({ store: fakeStore(wasLotto()), rows: [aptRow({ HOUSE_NM: '토지임대부 단지' })] })).includes('lotto_demoted=1'));
+  // 제외 유형은 관심 행만 표에 남아 판정한다. 관심 행이라 접수 시작일의 관심 알림 한 건이 간다(로또 알림이 아니다).
+  assert.ok((await count({ store: fakeStore(wasLotto({ interest: true })), rows: [aptRow({ HOUSE_NM: '토지임대부 단지' })], kakaoSent: 1 })).includes('lotto_demoted=1'));
   assert.ok((await count({ store: fakeStore(wasLotto()), trades: highPrice, kakaoSent: 1 })).includes('lotto_demoted=0'));
   // 신뢰도 하는 마진이 커도(확인 필요) 작아도(아님) 이전 로또를 유지하지 않는다. 마진이 크면 로또 알림이 아니라 근거 약함 알림 한 건이 간다.
   assert.ok((await count({ store: fakeStore(wasLotto()), trades: weakHigh, kakaoSent: 1 })).includes('lotto_demoted=1'));
@@ -1771,7 +1772,7 @@ test('presale tag problems are also soft', async () => {
 test('a restricted notice clears stored values through the real store and sends no alert', async () => {
   const fake = schemaFake({ ...NEW, ...CONFIDENCE_PROP, ...OTHERS });
   const row = aptRow({ HOUSE_NM: '고덕강일 3단지 토지임대부', PARCPRC_ULS_AT: 'Y' });
-  const stored = { id: 'stored', properties: { '고유 키': { rich_text: [{ plain_text: '7-7' }] }, '로또 여부': { select: { name: '로또' } }, '접수 종료일': { date: { start: THU } } } };
+  const stored = { id: 'stored', properties: { '고유 키': { rich_text: [{ plain_text: '7-7' }] }, '로또 여부': { select: { name: '로또' } }, '접수 종료일': { date: { start: THU } }, 관심: { type: 'checkbox', checkbox: true } } }; // 제외 유형은 관심 행만 표에 남아 판정한다.
   const base = worldFetch({ rows: [row] });
   const fetch = async (url, init = {}) => {
     if (!String(url).includes('api.notion.com')) return base.fetch(url);
@@ -1790,7 +1791,8 @@ test('a restricted notice clears stored values through the real store and sends 
   assert.deepEqual(patch.body.properties['안전 마진'], { number: null });
   assert.deepEqual(patch.body.properties['마진율'], { number: null });
   assert.deepEqual(patch.body.properties['시세 신뢰도'], { select: null });
-  assert.equal(h.kakao.length, 0);
+  // 관심 행이라 관심 알림은 갈 수 있지만 로또 알림은 없다.
+  assert.ok(!h.kakao.some((message) => message.text.startsWith('[로또')), JSON.stringify(h.kakao));
   assert.equal(base.calls.apt.length, 0);
   assert.equal(base.calls.molit.length, 0);
 });
