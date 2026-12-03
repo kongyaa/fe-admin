@@ -300,7 +300,7 @@ function keptReason(evaluation) {
 // 약한 수요 신호가 있으면 오를 신호는 없는 것으로 보고 3)~5)로 간다.
 //
 // 그 밖의 유형: 로또(위와 같음), 패스(근거 충분이고 로또가 아님, 또는 반복 공급: 무순위 3차 이상, 임의공급 2차 이상), 보류(추정 없음, 근거 약함).
-// 임의공급은 비교 단지 추정만으로 안전 마진 1억을 넘으면 로또가 아니라 보류다.
+// 임의공급은 비교 단지 추정만 있으면 안전 마진과 관계없이 보류다(로또도 패스도 아님). 반복 공급(2차 이상) 패스는 그대로다.
 export function gradeNotice({ evaluation, notice, config }) {
   const settings = gradeSettings(config.grade);
   const type = gradeTypeOf(notice, config);
@@ -356,9 +356,9 @@ export function gradeNotice({ evaluation, notice, config }) {
     if (isNumber(evaluation.repeatedRound)) return result(GRADE.PASS, [`반복 공급(${evaluation.repeatedRound}차)`, margin, basis]);
     if (!isNumber(evaluation.margin)) return noEstimate();
     if (!sufficient) return lowHold();
-    const minMargin = config.lotto?.minMarginManwon;
-    if (type === GRADE_TYPE.ARBITRARY && evaluation.evidence?.path !== 'same' && isNumber(minMargin) && evaluation.margin >= minMargin) {
-      return hold(HOLD.ARBITRARY_COMPARABLES, ['임의공급, 같은 단지 거래 없음(비교 단지로만 1억 이상)', margin, basis]);
+    // 임의공급은 같은 단지 거래 없이 비교 단지 추정만 있으면 마진과 관계없이 보류다(반복 공급 패스는 위에서 먼저 본다).
+    if (type === GRADE_TYPE.ARBITRARY && evaluation.evidence?.path !== 'same') {
+      return hold(HOLD.ARBITRARY_COMPARABLES, ['임의공급, 같은 단지 거래 없음(비교 단지 추정만)', margin, basis]);
     }
     return result(GRADE.PASS, [margin, basis]);
   }

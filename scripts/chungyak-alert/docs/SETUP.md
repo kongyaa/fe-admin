@@ -166,7 +166,7 @@ node src/main.js --print
 |---|---|---|---|
 | 불법행위 재공급 | 청약홈 잔여세대 `HOUSE_SECD` 06 | 같은 단지 표본 `market.sameComplex.resupplyMinSamples`(2) 이상, 또는 비교 단지 신뢰도 `중` 이상 | 세 등급 |
 | 무순위·잔여세대 | 청약홈 잔여세대(06 밖) | 같은 단지 표본 `market.sameComplex.minSamples`(3) 이상, 또는 비교 단지 신뢰도 `중` 이상 | 세 등급 |
-| 임의공급 | 청약홈 임의공급 | 로또는 **같은 단지 거래로만** 됩니다. 비교 단지만으로 안전 마진 1억 이상이면 `확인 필요`, 등급 `보류`(`임의공급, 같은 단지 거래 없음`) | 세 등급 |
+| 임의공급 | 청약홈 임의공급 | 로또는 **같은 단지 거래로만** 됩니다. 비교 단지만으로 안전 마진 1억 이상이면 `확인 필요`입니다. 비교 단지 추정만 있으면 마진과 관계없이 등급 `보류`(`임의공급, 같은 단지 거래 없음`)이고, 반복 공급(2차 이상) `패스`만 예외입니다 | 세 등급 |
 | 신혼희망타운 | 이름·유형의 `신혼희망`, 청약홈 `HOUSE_SECD` 10 | 무순위와 같음. 차익 공유 계수 `market.sharedGain.신혼희망` 1.0(차감 없음), 등급 사유에 수익공유형 대출 조건 확인 | 세 등급 |
 | 나눔형 | 이름·유형의 `나눔형` | 무순위와 같음. 양수 안전 마진에 `market.sharedGain.나눔형` 0.7을 곱한 뒤 판정하고 공유 전·후 마진을 모두 적음 | 세 등급 |
 | 토지임대부·지분적립형 | `excludeTypeKeywords` | 표에서 뺍니다(아래 `제외 유형`) | - |
@@ -191,7 +191,7 @@ node src/main.js --print
 
 근거가 약하면 `패스`가 되지 않습니다. 마진이 음수인 첫 재개발도 근거가 약하면 신호가 있을 때 `시세차익형`, 없으면 `보류`입니다. 검증된 도심 재개발 그룹의 첫 재개발(같은 동에 신축 없음)은 근거가 충분해도 안전 마진이 음수면 `실거주형`·`패스`가 아니라 `보류`(`grade_hold_first_redevelopment`)입니다. 비교 단지가 구축이라 시세를 낮게 잡았을 수 있어서이고, 같은 구 신축이 모자라 참고 마진이 없어도 같습니다. 약한 수요 신호가 있으면 오를 신호는 없는 것으로 보고 3~5로 갑니다. 마진율은 분양가 대비 안전 마진입니다.
 
-**그 밖의 유형 등급:** `로또`(위와 같음), `패스`(근거 충분이고 로또가 아님, 또는 반복 공급), `보류`(추정 없음, 근거 약함, 임의공급의 비교 단지만 1억 이상).
+**그 밖의 유형 등급:** `로또`(위와 같음), `패스`(근거 충분이고 로또가 아님, 또는 반복 공급), `보류`(추정 없음, 근거 약함, 임의공급의 비교 단지 추정만 있음).
 
 **그룹 (`src/notice-class.js`의 `groupOf`, APT 계열만):** 청약홈 APT 상세의 Y/N 값으로 나눕니다.
 
@@ -222,7 +222,7 @@ node src/main.js --print
 
 - 열이 없으면 첫 일반 실행에서 더합니다. 같은 이름의 다른 타입 속성이 있으면 건드리지도 쓰지도 않고 `soft=notion_grade_reason_mistyped`만 남깁니다(오류 메일 없음, 다른 열은 그대로 저장, 400 없음). 더하지 못하면 `notion_grade_reason_add_failed`, 스키마를 읽지 못하면 `notion_grade_reason_unavailable`이고 그 실행은 이 열을 쓰지 않습니다. 드라이런은 스키마를 읽지도 바꾸지도 않습니다.
 
-**보류 사유:** 등급 `보류`의 까닭을 등급 사유에 적고 `collected` 줄에 셉니다: `grade_hold_restricted`(제외 유형), `grade_hold_out_of_scope`(대상 외), `grade_hold_undetermined`(판별 불가, 조회 실패로 유지), `grade_hold_no_estimate`(시세 추정 없음), `grade_hold_low_confidence`(시세 근거 약함, 세부 `grade_hold_low_<same_samples|local_mismatch|sigungu_scope|age|jibun|other>`), `grade_hold_arbitrary_comparables`(임의공급의 비교 단지만 1억 이상), `grade_hold_expensive_signal`(신호는 있으나 마진율 -10% 미만). 근거 약함 사유는 `시세 근거 약함(비교 단지 동네 불일치, 시군구 범위)`처럼 적습니다.
+**보류 사유:** 등급 `보류`의 까닭을 등급 사유에 적고 `collected` 줄에 셉니다: `grade_hold_restricted`(제외 유형), `grade_hold_out_of_scope`(대상 외), `grade_hold_undetermined`(판별 불가, 조회 실패로 유지), `grade_hold_no_estimate`(시세 추정 없음), `grade_hold_low_confidence`(시세 근거 약함, 세부 `grade_hold_low_<same_samples|local_mismatch|sigungu_scope|age|jibun|other>`), `grade_hold_arbitrary_comparables`(임의공급의 비교 단지 추정만 있음, 마진 무관), `grade_hold_expensive_signal`(신호는 있으나 마진율 -10% 미만), `grade_hold_first_redevelopment`(첫 재개발의 마진 음수). 근거 약함 사유는 `시세 근거 약함(비교 단지 동네 불일치, 시군구 범위)`처럼 적습니다.
 
 **긴급 알림:** 내부 판정 `로또`이고 접수 단계가 오늘 시작하는 알림 지역 공고에 갑니다(근거 약함·큰 마진 알림은 아래). **신청 자격(추천 전형)은 더 이상 알림을 막지 않습니다.** 신청자 정보가 있어도 추천 전형이 없는 공고에 알림이 가고, 추천이 있으면 알림에 적습니다. 관심 알림은 예전과 같습니다.
 
