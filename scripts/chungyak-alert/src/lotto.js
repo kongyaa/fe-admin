@@ -13,7 +13,11 @@ import {
   readPresaleByCodes,
   readTradesFor,
   restrictedType,
+  sameComplexShortModels,
+  sameComplexWindows,
   sharedGainOf,
+  upsideCheck,
+  upsideSettings,
   validMarginConfig,
 } from './market-estimate.js';
 import { hasLhModels } from './lh-detail-map.js';
@@ -87,7 +91,9 @@ const ageScope = (maxAge) => (maxAge === null ? '연식 무관' : `${maxAge}년 
 // 판별 근거에는 쓴 비교 단지를 모두 적는다. 단지명은 국토부 공개 자료다. Notion 한도 2000자 안에 든다.
 function basisText(basis) {
   if (basis.kind === 'same') {
-    return `같은 단지 거래 ${basis.samples}건(분양권 ${basis.presaleSamples}건), 보정 없음`;
+    const ipju = basis.ipjuSamples > 0 ? `, 입주권 포함 ${basis.ipjuSamples}건` : '';
+    const window = basis.windowStep > 0 ? `, ${basis.windowMonths}개월 창으로 넓혀 신뢰도 ${basis.windowStep}단계 낮춤` : '';
+    return `같은 단지 거래 ${basis.samples}건(분양권 ${basis.presaleSamples}건${ipju}${window}), 보정 없음`;
   }
   const names = basis.comparables
     .map((item) => `${item.name || '이름 없음'} ${eok(item.reference)}(${item.walkBand ? `${item.walkBand}, ` : ''}브랜드 ${percent(item.brandRatio)}, 연식 ${percent(item.ageRatio)})`)
@@ -146,21 +152,71 @@ async function lookupFactModels(notice, { getFactModels, onSoftOnce }) {
   }
 }
 
-// 지번은 가장 작은 지역 단위(리가 있으면 리, 없으면 동·읍·면) 바로 뒤의 숫자다.
-function subjectJibun(address, umd, village) {
+// 근거 약함 게이트의 까닭(src/market-estimate.js의 evidenceGateOf)을 판별 근거에 적는 말.
+const GATE_TEXT = {
+  noLocality: '공고 법정동을 읽지 못함',
+  localShare: '공고 동 소속 비교 단지 1/3 미만',
+  scope: '시군구 범위',
+  age: '연식 기준 초과',
+};
+
+const gateText = (reasons, market) => reasons
+  .map((reason) => (reason === 'age' && Number.isFinite(market?.evidenceGate?.maxAgeYears) ? `연식 ${market.evidenceGate.maxAgeYears}년 초과` : GATE_TEXT[reason] ?? reason))
+  .join(', ');
+
+const countText = (label, count) => (count > 0 ? `${label} ${count}건` : null);
+
+// 판별 근거 끝에 붙이는 시세 출처 한 줄. 같은 단지 경로는 거래 종류별 건수와 조회 창을, 비교 단지 경로(대체)는 범위, 연식, 표본,
+// 공고 동(읍·면) 소속 비교 단지 수와 근거 약함 게이트의 까닭을 적는다.
+export function sourceLine(best, market) {
+  const { basis } = best;
+  if (basis.kind === 'same') {
+    const parts = [countText('매매', basis.saleSamples), countText('분양권', basis.presaleSamples), countText('입주권', basis.ipjuSamples)].filter(Boolean);
+    return `시세 출처: 같은 단지 ${parts.join('·') || `거래 ${basis.samples}건`}(${basis.windowMonths}개월 창)`;
+  }
+  const local = basis.local === null || basis.local === undefined ? '공고 동 모름' : `공고 동 소속 ${basis.local}/${basis.total}`;
+  const age = basis.meanAge === null || basis.meanAge === undefined ? '' : `, 평균 ${basis.meanAge}년`;
+  const gate = basis.gate?.length > 0 ? `; 근거 약함(${gateText(basis.gate, market)})` : '';
+  return `시세 출처: 대체(비교 단지) ${basis.scope} ${basis.comparables.length}곳 ${basis.samples}건(${ageScope(basis.maxAge)}${age}), ${local}${gate}`;
+}
+
+// 시세 상향 가능성 한 줄. 비교 단지 경로에서 같은 시군구 분양권·입주권 ㎡당 중위가가 추정보다 크게 높을 때만 붙인다.
+export function upsideLine(upside, area) {
+  const months = upside.months ? `${upside.months}개월 ` : '';
+  return `시세 상향 가능성: 같은 시군구 ${months}분양권·입주권 ${upside.samples}건(${areaText(area)}㎡ 안팎)의 ㎡당 중위가가 추정의 ${upside.ratio.toFixed(2)}배, 직접 확인`;
+}
+
+const DASHES = /[‐-―−－]/g;
+
+// 지번은 가장 작은 지역 단위(리가 있으면 리, 없으면 동·읍·면) 바로 뒤의 숫자다. 공고 주소는 `20-4번지 일대`, `123번지`,
+// `65-1 외 3필지`, `100일원`처럼 꼬리가 붙어 본번(-부번)만 읽는다. 산 지번(`산 12`)과 블록(`A-17BL`)은 국토부 지번과 맞출 수 없어 null이다.
+export function subjectJibun(address, umd, village) {
   const place = village ?? umd;
   if (!place) return null;
+  const tokens = String(address ?? '').replace(/[(),]/g, ' ').replace(DASHES, '-').trim().split(/\s+/);
+  const index = tokens.indexOf(place);
+  if (index < 0) return null;
+  const match = /^(\d+(?:-\d+)?)(?:번지|일대|일원|외|및|~|$)/.exec(tokens[index + 1] ?? '');
+  return match ? match[1] : null;
+}
+
+// 지번 읽기 상태(판정 보류 사유의 세부와 감사용). ok, noPlace(법정동·읍면을 읽지 못함), missing(지역 뒤에 숫자 지번이 없음, 블록·도로명 등),
+// unparsed(지역 뒤가 숫자로 시작하지만 읽지 못함, 산 지번 등).
+export function jibunState(address, umd, village) {
+  const place = village ?? umd;
+  if (!place) return 'noPlace';
+  if (subjectJibun(address, umd, village)) return 'ok';
   const tokens = String(address ?? '').replace(/[(),]/g, ' ').trim().split(/\s+/);
   const next = tokens[tokens.indexOf(place) + 1] ?? '';
-  return /^\d+(-\d+)?$/.test(next) ? next : null;
+  return /^(산\s*)?\d/.test(next) || next === '산' ? 'unparsed' : 'missing';
 }
 
 // 공고 단지 입력이 있을 때만 비교 단지의 역 정보를 조회한다. 조회 실패는 클라이언트가 한 번만 로그에 남긴다.
 // 코드 오류는 조회 실패로 숨기지 않고 호출한 쪽의 오류 처리로 올린다.
-async function resolveStations({ aptInfo, codes, subject, models, rows, lotto, market, today, onSoft }) {
+async function resolveStations({ aptInfo, codes, subject, models, rows, windows = [], lotto, market, today, onSoft }) {
   const stations = new Map();
   if (!aptInfo || !Number.isFinite(subject.walkMinutes)) return { stations, failed: false };
-  const candidates = lookupCandidates({ models, rows, subject, lotto, market, today });
+  const candidates = lookupCandidates({ models, rows, subject, windows, lotto, market, today });
   if (candidates.length === 0) return { stations, failed: false };
   try {
     // 구가 없는 주소의 시는 구 코드마다 단지 목록을 받아 합친다.
@@ -389,7 +445,47 @@ function decideByMargin(best, lotto) {
 
 // 추정이 없으면 best가 null이고 undetermined에 까닭이 있다. failed는 실거래 조회가 실패해 이번에는 모르는 경우,
 // unmapped는 단지 주소의 시군구 코드를 찾지 못한 경우다.
-async function estimateNotice(notice, models, { config, today, getTrades, getPresale, aptInfo, walkMinutes, preferConfident, onError, onSoft }) {
+// 같은 단지 표본이 모자란 주택형이 있으면 조회 창을 market.sameComplex.windowMonths 순서로 넓힌다. 넓힌 창마다 { months, rows, presaleOk }를 돌려준다.
+// raw는 지금까지 읽은 전체 원본 행(정리 전)이고 covered는 읽은 개월 수다. 추가 조회는 windowReader가 상한과 첫 장애 중단을 맡는다.
+// 기본 창의 분양권 조회가 이번 실행에서 실패했으면(presaleOk false) 같은 API를 더 부르지 않고 넓히지 않는다.
+async function readSameComplexWindows({ windowReader, codes, models, rows, raw, subject, presaleOk, lotto, market, today, onWindow }) {
+  const windows = [];
+  let covered = lotto.tradeMonths;
+  let all = raw;
+  if (!windowReader || !presaleOk) return { windows, raw: all, covered };
+  let short = sameComplexShortModels({ models, rows, subject, lotto, market, today });
+  for (const months of sameComplexWindows(market, lotto)) {
+    if (short.length === 0) break;
+    const extra = await windowReader.read(codes, completeMonths(today, months).slice(covered));
+    if (!extra) break;
+    all = [...all, ...extra];
+    covered = months;
+    const windowLotto = { ...lotto, tradeMonths: months };
+    const windowRows = cleanTrades(all, { market, lotto: windowLotto, today });
+    windows.push({ months, rows: windowRows, presaleOk });
+    onWindow(months);
+    short = sameComplexShortModels({ models: short, rows: windowRows, subject, lotto: windowLotto, market, today });
+  }
+  return { windows, raw: all, covered };
+}
+
+// 시세 상향 가능성. 비교 단지 경로일 때만 같은 시군구 market.upsideCheck.months개월 분양권·입주권을 본다. 창을 넓히며 이미 읽은 달은 다시 부르지 않는다.
+// 분양권 조회가 실패한 실행(presaleOk false)에서는 보지 않는다.
+async function checkUpside({ best, windowReader, codes, raw, covered, presaleOk, lotto, market, today }) {
+  const setting = upsideSettings(market, lotto);
+  if (!setting || best?.basis.kind !== 'comparables' || !windowReader || !presaleOk) return null;
+  let all = raw;
+  if (covered < setting.months) {
+    const extra = await windowReader.read(codes, completeMonths(today, setting.months).slice(covered), { trades: false });
+    if (!extra) return null;
+    all = [...all, ...extra];
+  }
+  const rows = cleanTrades(all.filter((row) => row.presale), { market, lotto: { ...lotto, tradeMonths: setting.months }, today });
+  const result = upsideCheck({ rows, best, lotto, market });
+  return result ? { ...result, months: setting.months } : null;
+}
+
+async function estimateNotice(notice, models, { config, today, getTrades, getPresale, aptInfo, windowReader = null, walkMinutes, preferConfident, onError, onSoft, onValuation = () => {} }) {
   const { lotto, market } = config;
   const { codes, fallbackCode, umd, village } = resolveAddress(notice.address, notice.region);
   if (codes.length === 0) return { best: null, undetermined: '시군구 코드 미매핑', unmapped: true };
@@ -402,7 +498,8 @@ async function estimateNotice(notice, models, { config, today, getTrades, getPre
     // 지역 안 공고의 실거래가 한 건도 없으면(대체 코드도 비면) 코드 문제일 수 있다. 판정은 그대로 두고 건수만 센다.
     if (trades.length === 0) onSoft('trade_lookup_empty');
     const presale = await readPresaleByCodes(getPresale, read.codes, months);
-    const rows = cleanTrades([...trades, ...presale.rows], { market, lotto, today });
+    const raw = [...trades, ...presale.rows];
+    const rows = cleanTrades(raw, { market, lotto, today });
     const subject = buildSubject({
       name: notice.name,
       builder: notice.builder,
@@ -412,7 +509,11 @@ async function estimateNotice(notice, models, { config, today, getTrades, getPre
       walkMinutes,
       market,
     });
-    const lookup = await resolveStations({ aptInfo, codes: read.codes, subject, models, rows, lotto, market, today, onSoft });
+    const wide = await readSameComplexWindows({
+      windowReader, codes: read.codes, models, rows, raw, subject, presaleOk: presale.ok, lotto, market, today,
+      onWindow: (windowMonths) => onValuation(`same_window_read_${windowMonths}`),
+    });
+    const lookup = await resolveStations({ aptInfo, codes: read.codes, subject, models, rows, windows: wide.windows, lotto, market, today, onSoft });
     const best = estimateBestMargin({
       models,
       rows,
@@ -422,19 +523,38 @@ async function estimateNotice(notice, models, { config, today, getTrades, getPre
       presaleOk: presale.ok,
       crossWard: read.crossWard,
       preferConfident,
+      windows: wide.windows,
       lotto,
       market,
       today,
     });
-    return { best, undetermined: best ? null : '실거래 표본 부족' };
+    if (!best) return { best, undetermined: '실거래 표본 부족' };
+    const upside = await checkUpside({ best, windowReader, codes: read.codes, raw: wide.raw, covered: wide.covered, presaleOk: presale.ok, lotto, market, today });
+    return { best, undetermined: null, upside, jibun: jibunState(notice.address, umd, village) };
   } catch (error) {
     onError(safeError(error));
     return { best: null, undetermined: '실거래 조회 실패', failed: true };
   }
 }
 
-// 추정을 Notion 열 값으로 옮긴다.
-const priceFields = (best) => ({
+// 등급(src/grade.js)이 판정 보류 사유의 세부를 가르는 데 쓰는 근거 요약. Notion 열로는 쓰지 않는다.
+const evidenceOf = (best, jibun) => ({
+  path: best.basis.kind,
+  windowMonths: best.basis.windowMonths ?? null,
+  windowStep: best.basis.windowStep ?? 0,
+  ipjuSamples: best.basis.ipjuSamples ?? 0,
+  gate: best.basis.gate ?? [],
+  local: best.basis.local ?? null,
+  total: best.basis.total ?? null,
+  scope: best.basis.scope ?? null,
+  maxAge: best.basis.maxAge ?? null,
+  ageStep: best.basis.ageStep ?? 0,
+  townWide: Boolean(best.basis.townWide),
+  jibun: jibun ?? null,
+});
+
+// 추정을 Notion 열 값으로 옮긴다. estimated는 estimateNotice의 결과(지번 읽기 상태, 시세 상향 가능성)다.
+const priceFields = (best, estimated = {}) => ({
   topPrice: best.price,
   // 안전 마진과 최고 분양가를 정한 주택형의 전용면적(㎡)
   judgedArea: Number.isFinite(best.area) ? Math.round(best.area * 100) / 100 : null,
@@ -449,7 +569,19 @@ const priceFields = (best) => ({
   complexOutliers: best.outliers ?? 0,
   // 시세 추정에 쓴 거래 건수(같은 단지 거래 또는 비교 단지 표본). 청약 등급의 환금성에 쓴다(src/grade.js).
   tradeSamples: best.basis.samples ?? null,
+  evidence: evidenceOf(best, estimated.jibun),
+  // 시세 상향 가능성(flagged일 때만). 등급이 패스·안전마진 없음을 판정 보류로 돌린다.
+  ...(estimated.upside?.flagged ? { upside: { ratio: estimated.upside.ratio, samples: estimated.upside.samples, months: estimated.upside.months } } : {}),
 });
+
+// 판별 근거 끝에 시세 출처 줄과(있으면) 시세 상향 가능성 줄을 붙인다.
+const withSourceLines = (reason, best, estimated, market) => {
+  const lines = [sourceLine(best, market), ...(estimated.upside?.flagged ? [upsideLine(estimated.upside, best.area)] : [])];
+  return [reason, ...lines].filter(Boolean).join('\n');
+};
+
+// 청약홈 주택형 조회가 재시도 뒤에도 비었을 때의 오류 종류(src/sources/applyhome.js). 오류 메일 대신 soft로 센다.
+const MODELS_EMPTY = 'applyhome_models_empty';
 
 // 참고 마진의 판별 근거 머리말. 신혼희망타운은 수익공유형 대출을 받을 때 차익을 나누므로 대출 조건 확인을 적는다.
 const sharedGainHead = ({ type, factor }) => (type === '신혼희망'
@@ -461,7 +593,7 @@ const sharedGainHead = ({ type, factor }) => (type === '신혼희망'
 // 마진율은 바꾼 마진을 최고 분양가로 나눈 값이다. 추정 시세, 시세 신뢰도, 분양가는 보통 공고와 같다.
 // 자료가 없으면(주택형, 단지 주소, 실거래 표본) 예전처럼 저장된 추정 값을 지우고(clearMarket) 까닭을 적는다.
 // 조회가 실패하면(LH 상세 조회 실패·상한, 주택형·실거래 조회 실패) 이번에는 모르는 것이라 저장된 값을 지우지 않는다.
-async function evaluateSharedGain(notice, shared, { config, today, getModels, getTrades, getPresale, aptInfo, walkMinutes, onError, onSoft, onSoftOnce }) {
+async function evaluateSharedGain(notice, shared, { config, today, getModels, getTrades, getPresale, aptInfo, windowReader, walkMinutes, onError, onSoft, onSoftOnce, onValuation }) {
   const none = (why, { clear = true, models = null } = {}) => ({
     status: STATUS.OUT_OF_SCOPE,
     reason: `제한 유형(${shared.type})은 로또 판별 대상이 아님; 참고 마진 없음(${why})`,
@@ -492,7 +624,8 @@ async function evaluateSharedGain(notice, shared, { config, today, getModels, ge
   }
   if (!models) return none('주택형 정보 조회 실패', { clear: false });
   if (!models.some((model) => model.area > 0 && model.price > 0)) return none('주택형 정보 없음', { models });
-  const { best, undetermined, failed, unmapped } = await estimateNotice(notice, models, { config, today, getTrades, getPresale, aptInfo, walkMinutes, preferConfident: false, onError, onSoft });
+  const estimated = await estimateNotice(notice, models, { config, today, getTrades, getPresale, aptInfo, windowReader, walkMinutes, preferConfident: false, onError, onSoft, onValuation });
+  const { best, undetermined, failed, unmapped } = estimated;
   if (!best) {
     const why = unmapped && notice.kind === 'lh' ? 'LH 단지 주소 미매핑' : undetermined;
     return none(why, { clear: !failed, models });
@@ -504,8 +637,8 @@ async function evaluateSharedGain(notice, shared, { config, today, getModels, ge
   const head = adjusted ? `${sharedGainHead(shared)} ${eok(margin)}, 마진율 ${Number.isFinite(marginRate) ? `${Math.round(marginRate * 100)}%` : '없음'}` : sharedGainHead(shared);
   return {
     status: STATUS.OUT_OF_SCOPE,
-    reason: `${head}; ${adjusted ? '(조정 전) ' : ''}${priceText(best)}`,
-    ...priceFields(best),
+    reason: withSourceLines(`${head}; ${adjusted ? '(조정 전) ' : ''}${priceText(best)}`, best, estimated, config.market),
+    ...priceFields(best, estimated),
     margin,
     marginRate,
     ...priceFacts(models),
@@ -513,7 +646,7 @@ async function evaluateSharedGain(notice, shared, { config, today, getModels, ge
   };
 }
 
-async function evaluatePrice(notice, { config, today, getModels, getFactModels, getTrades, getPresale, aptInfo, walkMinutes = null, onError = () => {}, onSoft = () => {}, onSoftOnce = onSoft }) {
+async function evaluatePrice(notice, { config, today, getModels, getFactModels, getTrades, getPresale, aptInfo, windowReader = null, walkMinutes = null, onError = () => {}, onSoft = () => {}, onSoftOnce = onSoft, onValuation = () => {} }) {
   const { lotto, market } = config;
   const result = (status, reason, extra = {}) => ({
     status, reason, topPrice: null, estimate: null, margin: null, marginRate: null, confidence: null, ...extra,
@@ -530,7 +663,7 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
   if (badSharedGainConfig(market)) onSoftOnce('bad_shared_gain_config');
   // 차익을 나누는 제한 유형(나눔형, 신혼희망타운)은 대상 외로 두되 참고 마진을 적는다. 토지임대부, 지분적립형은 아래처럼 비운다.
   const shared = restricted ? sharedGainOf(notice, market) : null;
-  if (shared) return evaluateSharedGain(notice, shared, { config, today, getModels, getTrades, getPresale, aptInfo, walkMinutes, onError, onSoft, onSoftOnce });
+  if (shared) return evaluateSharedGain(notice, shared, { config, today, getModels, getTrades, getPresale, aptInfo, windowReader, walkMinutes, onError, onSoft, onSoftOnce, onValuation });
   if (restricted) {
     // 평균 분양가는 공고의 사실이라 제한 유형에도 적는다. 실거래는 조회하지 않는다.
     // 표시용 값이라 실패해도 오류 메일 없이 실행당 한 번만 건수로 남긴다.
@@ -575,35 +708,41 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
   let models = null;
   // 주택형이나 실거래 조회가 예외로 실패해 이번에는 추정을 모르는 경우. 자료가 없어서 추정이 없는 경우(주택형이 null로 옴, 표본 부족, 미매핑)와 구별한다.
   let lookupFailed = false;
+  let modelsEmpty = false;
   try {
     models = await getModels(notice);
   } catch (error) {
     lookupFailed = true;
-    onError(safeError(error));
+    // 오류 없이 빈 주택형 응답이 재시도 뒤에도 이어지면 조회 실패처럼 이전 값(저장된 분양가, 이전 로또)을 두되 오류 메일은 보내지 않는다.
+    modelsEmpty = error?.kind === MODELS_EMPTY;
+    if (modelsEmpty) onSoft('models_empty');
+    else onError(safeError(error));
   }
   const topPrice = topPriceOf(models);
 
   let best = null;
-  let undetermined = models ? null : '주택형 정보 조회 실패';
+  let estimated = {};
+  let undetermined = models ? null : modelsEmpty ? '주택형 정보 빈 응답' : '주택형 정보 조회 실패';
   if (models) {
     // 신뢰도 중 이상 주택형을 먼저 본다. 조건형이든 일반 공고든 같은 기준이다.
-    const estimated = await estimateNotice(notice, models, { config, today, getTrades, getPresale, aptInfo, walkMinutes, preferConfident: true, onError, onSoft });
+    estimated = await estimateNotice(notice, models, { config, today, getTrades, getPresale, aptInfo, windowReader, walkMinutes, preferConfident: true, onError, onSoft, onValuation });
     ({ best, undetermined } = estimated);
     lookupFailed = Boolean(estimated.failed);
   }
 
-  const price = { ...(best ? priceFields(best) : { topPrice }), ...priceFacts(models) };
+  const price = { ...(best ? priceFields(best, estimated) : { topPrice }), ...priceFacts(models) };
+  const sourced = (reason) => (best ? withSourceLines(reason, best, estimated, market) : reason);
 
   // LH는 비교 단지가 없는 신도시 블록이 많아, 추정이 없으면 다른 분양가상한제 공고와 달리 확인 필요가 아니라 판별 불가다.
   // 추정이 있으면 다른 조건형 공고와 같은 기준이다.
   if (notice.kind === 'lh' && !best) return result(STATUS.UNDETERMINED, `LH 공공분양; 시세 추정 없음(${undetermined})`, { ...price, ...(lookupFailed ? { lookupFailed: true } : {}) });
   if (trigger) {
     const { status, reason, ...extra } = decideTrigger(trigger, { notice, best, undetermined, lookupFailed, lotto });
-    return result(status, reason, { ...price, ...extra });
+    return result(status, sourced(reason), { ...price, ...extra });
   }
   if (!best) return result(STATUS.UNDETERMINED, undetermined, { ...price, ...(lookupFailed ? { lookupFailed: true } : {}) });
   const { status, reason, ...extra } = decideByMargin(best, lotto);
-  return result(status, reason, { ...price, ...extra });
+  return result(status, sourced(reason), { ...price, ...extra });
 }
 
 // 이번 판정이 조회 실패로 모르는 것(lookupFailed)이면 이전 로또를 유지한다. 조회 실패 하나로 알림이 조용히 사라지지 않게 하려는 것이다.

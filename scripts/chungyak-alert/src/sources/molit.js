@@ -104,12 +104,16 @@ export function parseMolitXml(xml) {
 
 const readOwnership = (block) => readTag(block, 'ownershipGbn') || readTag(block, '구분');
 
-// 공개 화면에 응답 명세가 없어 구분 태그명은 추정이다. 값이 입주권이면 뺀다.
+// 구분 태그(ownershipGbn)는 실응답에 있고 입주권 행에만 '입'이 온다(분양권 행은 비어 있다). 입주권 행은 버리지 않고 ipju로 표시한다.
+// 입주권은 같은 단지 시세에만 쓴다. 비교 단지 경로(src/market-estimate.js의 groupComplexes 입력)에는 넣지 않는다.
 export function parsePresaleXml(xml) {
   return parseItems(
     xml,
-    (block) => readOwnership(block).includes('입'),
-    (block) => ({ presale: true, ownership: readOwnership(block) }),
+    () => false,
+    (block) => {
+      const ownership = readOwnership(block);
+      return { presale: true, ownership, ...(ownership.includes('입') ? { ipju: true } : {}) };
+    },
   );
 }
 
@@ -178,11 +182,12 @@ function tallyTags(stats, rows) {
     if (!row.jibun) stats.noJibun += 1;
     if (!row.aptSeq) stats.noSeq += 1;
     if (row.presale && !row.ownership) stats.noOwnership += 1;
+    if (row.ipju) stats.ipju += 1;
     stats.umdFormats[localityFormat(row.umd)] += 1;
   }
 }
 
-const emptyStats = () => ({ rows: 0, noFloor: 0, noDate: 0, noDealing: 0, noJibun: 0, noSeq: 0, noOwnership: 0, umdFormats: { town: 0, village: 0, dong: 0, other: 0 } });
+const emptyStats = () => ({ rows: 0, noFloor: 0, noDate: 0, noDealing: 0, noJibun: 0, noSeq: 0, noOwnership: 0, ipju: 0, umdFormats: { town: 0, village: 0, dong: 0, other: 0 } });
 
 export function createMolitClient({ fetch, key, sleep = defaultSleep, gatewayRetryMs }) {
   const cache = new Map();

@@ -6,11 +6,12 @@ import { createLhDetailClient } from './sources/lh-detail.js';
 import { createShapeLog, enrichLhNotices, formatShapeLine } from './lh-detail-map.js';
 import { createAptInfoClient } from './sources/apt-info.js';
 import { createMolitClient, createPresaleClient } from './sources/molit.js';
-import { GRADE, GRADE_COUNT_NAMES, appendGradeLine, gradeFromStatus, gradeNotice } from './grade.js';
+import { GRADE, GRADE_COUNT_NAMES, HOLD, HOLD_COUNT_NAMES, appendGradeLine, gradeFromStatus, gradeNotice } from './grade.js';
 import { STATUS, evaluateLotto, keepPreviousLotto } from './lotto.js';
 import { restrictedType } from './market-estimate.js';
 import { createFactLookup } from './price-facts.js';
 import { selectStatusUpdates } from './reception.js';
+import { createWindowReader } from './window-reader.js';
 import { createNotionStore } from './notion-store.js';
 import { buildErrorMail, buildUrgentMail, buildWeeklyMail, createGmailSender } from './notify-gmail.js';
 import { buildKakaoText, linkFor, sendKakaoMemo } from './notify-kakao.js';
@@ -222,6 +223,14 @@ function carriedStatus(notice, previous, config) {
   return previous?.lotto ?? null;
 }
 
+// 저장된 행의 청약홈 수집 종류. 유형 라벨로 가른다(src/sources/applyhome.js의 HOUSE_LABELS). 모르면 null이다.
+const STORED_KINDS = { APT: 'apt', 민간사전청약: 'apt', 신혼희망타운: 'apt', 무순위: 'remainder', '불법행위 재공급': 'remainder', 임의공급: 'arbitrary' };
+
+// 오류 없이 빈 종류 중 접수가 끝나지 않은(종료일이 오늘 이후) 청약홈 저장 행이 있는 종류.
+export function suspectEmptyKinds(emptyKinds, rows, today) {
+  return emptyKinds.filter((kind) => rows.some((row) => row.source === '청약홈' && STORED_KINDS[row.typeLabel] === kind && row.end && row.end >= today));
+}
+
 // 접수 상태 갱신의 기본 상한(config market.statusUpdateMax)과 멈추는 연속 실패 횟수.
 const STATUS_UPDATE_MAX = 150;
 const STATUS_FAIL_STREAK = 3;
@@ -398,6 +407,8 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
       today,
       lookbackDays: config.lookbackDays,
       sleep,
+      // 오류 없이 빈 종류는 짧게 다시 읽는다(config.applyhome). 그래도 비면 emptyKinds로 돌아온다.
+      emptyRetry: { kinds: config.applyhome?.emptyRetryKinds, delaysMs: config.applyhome?.emptyRetryMs },
     });
     applyhomeResult.errors.forEach(addError);
     try {
@@ -553,7 +564,15 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
     lhDetailCounts = enriched.counts;
   }
 
-  const counts = { evaluated: 0, created: 0, updated: 0, skipped: 0, urgent: 0, interest: 0, urgentMailFallback: 0, weekly: 0, archived: 0, lotto_demoted: 0, check_needed: 0, ...Object.fromEntries(Object.values(GRADE_COUNT_NAMES).map((name) => [name, 0])), rental_skipped: rentalSkipped, rental_archived: 0, rental_archived_interest: 0, unapplicable_skipped: 0, unapplicable_region: 0, unapplicable_ended: 0, unapplicable_archived: 0, unapplicable_kept_interest: 0, ...lhScope.counts, ...lhDetailCounts, lh_evaluated: 0, lh_recommended: 0, reference_margin: 0, status_updated: 0, status_deferred: 0, ...emptyScopeCounts(), ...tableScope.counts, ...duplicateScope.counts };
+  // 청약홈이 오류 없이 비워 돌려준 종류별 건수(collect_empty_apt 등). 빈 수집은 저장된 행을 정리하거나 지우는 근거가 아니다.
+  // 이번에 수집되지 않은 저장된 행은 다시 판정하지 않고 저장된 값을 둔다(접수 상태만 저장된 날짜로 고친다). 주간 메일은 부분 실패처럼 미룬다.
+  const collectEmptyCounts = Object.fromEntries((config.applyhome?.emptyRetryKinds ?? []).map((kind) => [`collect_empty_${kind}`, 0]));
+  for (const kind of applyhomeResult.emptyKinds ?? []) collectEmptyCounts[`collect_empty_${kind}`] = (collectEmptyCounts[`collect_empty_${kind}`] ?? 0) + 1;
+  // 빈 종류 중 접수가 끝나지 않은 저장 행이 있는 것. 그런 공고가 사라졌을 리 없어 수집이 빈 것으로 본다(주간 메일을 미룬다).
+  // 새 DB처럼 저장 행이 없는 종류가 비는 것은 있을 수 있는 일이라 미루지 않는다.
+  applyhomeResult.suspectEmptyKinds = suspectEmptyKinds(applyhomeResult.emptyKinds ?? [], [...(dryRunRows ?? existing).values()], today);
+  collectEmptyCounts.collect_empty_suspect = applyhomeResult.suspectEmptyKinds.length;
+  const counts = { evaluated: 0, created: 0, updated: 0, skipped: 0, urgent: 0, interest: 0, urgentMailFallback: 0, weekly: 0, archived: 0, lotto_demoted: 0, check_needed: 0, ...Object.fromEntries(Object.values(GRADE_COUNT_NAMES).map((name) => [name, 0])), ...Object.fromEntries(HOLD_COUNT_NAMES.map((name) => [name, 0])), ...collectEmptyCounts, rental_skipped: rentalSkipped, rental_archived: 0, rental_archived_interest: 0, unapplicable_skipped: 0, unapplicable_region: 0, unapplicable_ended: 0, unapplicable_archived: 0, unapplicable_kept_interest: 0, ...lhScope.counts, ...lhDetailCounts, lh_evaluated: 0, lh_recommended: 0, reference_margin: 0, status_updated: 0, status_deferred: 0, ...emptyScopeCounts(), ...tableScope.counts, ...duplicateScope.counts };
   const records = [];
   // 신청할 수 없는 공고의 저장된 행. 알림 뒤에 휴지통으로 옮긴다. dry-run은 건수만 센다.
   const unapplicableRows = [];
@@ -566,7 +585,29 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
   const recommendCounts = { recommended: 0, none: 0 };
   const marketCounts = { complexOutliers: 0, stationUsed: 0, stationNoInput: 0, stationNoData: 0, 상: 0, 중: 0, 하: 0 };
   const stationCountNames = { used: 'stationUsed', noInput: 'stationNoInput', noData: 'stationNoData' };
-  const getModels = createModelLookup({ fetch: fetchFn, key: dataKey, sleep });
+  // 판정용 주택형 조회는 분양가 있는 주택형이 없으면 짧게 다시 읽고(config.applyhome.modelsEmptyRetryMs), 그래도 비면 조회 실패처럼 다룬다(soft models_empty).
+  const getModels = createModelLookup({ fetch: fetchFn, key: dataKey, sleep, emptyRetryMs: config.applyhome?.modelsEmptyRetryMs ?? null });
+  // 같은 단지 창 확대와 시세 상향 검사의 추가 조회(src/window-reader.js). 기본 창 조회기와 따로 만들어 장애 상태와 분양권 시간 예산을 나눈다.
+  // 실행당 market.sameComplex.windowMaxCalls건(달 단위), windowBudgetMs까지. 첫 장애 뒤에는 넓히지 않는다(soft same_window_*).
+  const sameComplex = config.market.sameComplex ?? {};
+  const windowBudgetMs = Number.isFinite(sameComplex.windowBudgetMs) ? sameComplex.windowBudgetMs : 0;
+  const windowReader = dataKey && Number.isInteger(sameComplex.windowMaxCalls) && sameComplex.windowMaxCalls > 0
+    ? (() => {
+      const molitWide = createMolitClient({ fetch: fetchFn, key: dataKey, sleep });
+      const presaleWide = createPresaleClient({ fetch: fetchFn, key: dataKey, sleep, now, budgetMs: windowBudgetMs, onSoft: () => {} });
+      return createWindowReader({
+        getTrades: (code, months) => molitWide.getTrades(code, months),
+        getPresale: (code, months) => presaleWide.getTrades(code, months),
+        maxCalls: sameComplex.windowMaxCalls,
+        budgetMs: windowBudgetMs,
+        now: () => now().getTime(),
+        onSoft: addSoftError,
+      });
+    })()
+    : null;
+  // 시세 추정 경로 건수. 공고 이름은 남기지 않는다.
+  const valuationCounts = { same_path: 0, same_ipju: 0, same_window_12: 0, same_window_24: 0, same_window_read_12: 0, same_window_read_24: 0, comparables_path: 0, evidence_gate: 0, upside_flagged: 0 };
+  const countValuation = (name) => { valuationCounts[name] = (valuationCounts[name] ?? 0) + 1; };
   // 판정하지 않는 공고(대상 외 경로)의 분양가 조회. 판정용 getModels와 조회기를 따로 둔다. 추천 계산에 쓰이는 주택형이 달라지지 않게 하고,
   // 이 조회의 시간 초과나 네트워크 장애가 판정용 조회의 장애 상태(첫 장애 뒤 호출 중단)를 건드리지 않게 하려는 것이다.
   // 짧은 시간 제한(market.priceLookupTimeoutMs)에 재시도 없이 부르고, 실행당 market.priceLookupBudget건과 market.priceLookupBudgetMs까지만 부른다.
@@ -616,6 +657,8 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
           getTrades: (code, months) => molit.getTrades(code, months),
           getPresale: (code, months) => presale.getTrades(code, months),
           aptInfo,
+          windowReader,
+          onValuation: countValuation,
           // dry-run은 저장 대상에 넣지 않은 읽기 전용 행에서 입력을 읽는다.
           walkMinutes: (previous ?? dryRunRows?.get(notice.key))?.walkMinutes ?? null,
           onError: addError,
@@ -636,8 +679,18 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
       evaluation = keepPreviousLotto(evaluation, (previous ?? dryRunRows?.get(notice.key))?.lotto);
       // 청약 등급은 내부 판정에서 파생한 값이다. 알림과 이전 로또 유지는 위의 판정(status)만 본다. 역 도보(분)은 저장된 행의 값이다.
       const graded = gradeNotice({ evaluation, notice, walkMinutes: (previous ?? dryRunRows?.get(notice.key))?.walkMinutes ?? null, config });
-      evaluation = { ...evaluation, grade: graded.grade, gradeDetail: graded.detail, reason: appendGradeLine(evaluation.reason, graded.line) };
+      evaluation = { ...evaluation, grade: graded.grade, gradeDetail: graded.detail, holdCode: graded.holdCode ?? null, holdSub: graded.holdSub ?? null, reason: appendGradeLine(evaluation.reason, graded.line) };
       counts.evaluated += 1;
+      const { evidence } = evaluation;
+      if (evidence?.path === 'same') {
+        countValuation('same_path');
+        if (evidence.ipjuSamples > 0) countValuation('same_ipju');
+        if (evidence.windowStep > 0) countValuation(`same_window_${evidence.windowMonths}`);
+      } else if (evidence?.path === 'comparables') {
+        countValuation('comparables_path');
+        if (evidence.gate?.length > 0) countValuation('evidence_gate');
+      }
+      if (evaluation.upside) countValuation('upside_flagged');
       // 확인 필요로 정한 공고 수. 긴급 알림은 가지 않으니 건수로만 남긴다.
       if (evaluation.status === STATUS.CHECK) counts.check_needed += 1;
       if (evaluation.confidence) marketCounts[evaluation.confidence] += 1;
@@ -684,6 +737,11 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
     upsertedKeys.add(notice.key);
     // 등급별 건수. 저장하거나 알림 후보로 남긴 이번 실행의 판정만 센다. 공고 이름은 남기지 않는다.
     if (evaluation?.grade) counts[GRADE_COUNT_NAMES[evaluation.grade]] += 1;
+    // 판정 보류 사유별 건수(grade_hold_<사유>)와 신뢰도 하의 주된 세부(grade_hold_low_<세부>).
+    if (evaluation?.holdCode) {
+      counts[`grade_hold_${evaluation.holdCode}`] += 1;
+      if (evaluation.holdCode === HOLD.LOW_CONFIDENCE && evaluation.holdSub) counts[`grade_hold_low_${evaluation.holdSub}`] += 1;
+    }
     if (store) {
       try {
         record.pageId = await store.upsert(notice, evaluation, previous, today);
@@ -895,6 +953,8 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
   log(formatShapeLine(lhShapes));
   // 응답의 블록과 필드 이름. 구조 확인이 끝나 기본으로 끈다(lh.schemaProbeLog).
   if (config.lh.schemaProbeLog) for (const line of lhDetail.schemaLines()) log(line);
+  // 시세 추정 경로와 같은 단지 창 확대, 근거 약함 게이트, 시세 상향 가능성 건수. window_calls는 추가 조회(달 단위) 수다.
+  log(`valuation ${Object.entries(valuationCounts).map(([name, value]) => `${name}=${value}`).join(' ')} window_calls=${windowReader?.stats().calls ?? 0} window_stopped=${windowReader?.stats().stopped ?? 'none'}`);
   log(`trade_tags ${tagCounts(molit.stats())}`);
   log(`presale_tags ${tagCounts(presale.stats())}`);
   log(`sale_tag_names=${molit.tagNames()}`);
@@ -964,15 +1024,17 @@ async function sendWeekly({ records, store, sendMail, config, today, flags, appl
     return false;
   }
   if (!shouldSendWeekly(today, lastMonday, flags.forceWeekly)) return false;
-  // 청약홈이 일부라도 실패하면 수요일 또는 강제 실행 전까지 다음 실행으로 미룬다.
-  const partial = applyhomeResult.errors.length > 0;
+  // 청약홈이 일부라도 실패하거나, 접수 중인 저장 행이 있는 종류가 오류 없이 비었으면(suspectEmptyKinds) 수요일 또는 강제 실행 전까지 다음 실행으로 미룬다.
+  const partial = applyhomeResult.errors.length > 0 || (applyhomeResult.suspectEmptyKinds ?? []).length > 0;
   if (applyhomeResult.failedAll || (partial && weekdayOf(today) !== 3 && !flags.forceWeekly)) {
     addError('weekly_deferred');
     return false;
   }
   const { monday, sunday } = weekRange(today);
   const items = selectWeekly(records, monday, sunday, config.alertRegions);
-  const warning = partial ? '일부 청약홈 조회가 실패해 누락이 있을 수 있습니다.' : null;
+  const warning = partial
+    ? (applyhomeResult.errors.length > 0 ? '일부 청약홈 조회가 실패해 누락이 있을 수 있습니다.' : '일부 청약홈 조회가 비어 있어 누락이 있을 수 있습니다.')
+    : null;
   try {
     await sendMail(buildWeeklyMail({ items, monday, sunday, warning }));
     counts.weekly += 1;

@@ -144,18 +144,85 @@ const itemText = (item) => `${item.label} ${item.ok ? '✓' : '✗'}${item.text 
 // 판정에 쓴 신뢰도. 분양권·역 정보 조회 실패로만 내려간 값은 내려가기 전 값이다(로또 판정과 같은 기준, src/lotto.js).
 const confidenceOf = (evaluation) => evaluation.effectiveConfidence ?? evaluation.confidence;
 
-// 증거가 약해 등급을 정하지 않는 까닭. 없으면 null이다. 약한 근거로 패스, 안전마진 없음, 고려를 내지 않는다.
+// 판정 보류 사유 코드. 로그 건수 grade_hold_<코드>의 이름이다. low_confidence는 세부(HOLD_LOW)를 함께 센다.
+export const HOLD = {
+  RESTRICTED: 'restricted',
+  UNDETERMINED: 'undetermined',
+  OUT_OF_SCOPE: 'out_of_scope',
+  NO_ESTIMATE: 'no_estimate',
+  LOW_CONFIDENCE: 'low_confidence',
+  NO_RATE: 'no_rate',
+  UPSIDE: 'upside',
+};
+
+// 신뢰도 하의 세부. 같은 단지 표본 부족, 비교 단지 동네 불일치, 시군구 범위, 연식, 지번(법정동) 읽기 실패, 그 밖(표본·오차 기준 미달).
+export const HOLD_LOW = {
+  SAME_SAMPLES: 'same_samples',
+  LOCAL_MISMATCH: 'local_mismatch',
+  SIGUNGU_SCOPE: 'sigungu_scope',
+  AGE: 'age',
+  JIBUN: 'jibun',
+  OTHER: 'other',
+};
+
+// 로그 건수 이름 전체. main이 0으로 시작해 센다.
+export const HOLD_COUNT_NAMES = [
+  ...Object.values(HOLD).map((code) => `grade_hold_${code}`),
+  ...Object.values(HOLD_LOW).map((sub) => `grade_hold_low_${sub}`),
+];
+
+const LOW_TEXT = {
+  [HOLD_LOW.SAME_SAMPLES]: '같은 단지 표본 부족',
+  [HOLD_LOW.LOCAL_MISMATCH]: '비교 단지 동네 불일치',
+  [HOLD_LOW.SIGUNGU_SCOPE]: '시군구 범위',
+  [HOLD_LOW.AGE]: '연식',
+  [HOLD_LOW.JIBUN]: '지번 실패',
+  [HOLD_LOW.OTHER]: '표본·오차 기준 미달',
+};
+
+// 신뢰도 하의 세부들(앞이 주된 까닭). evidence는 판정이 남긴 근거 요약(src/lotto.js의 evidenceOf)이다. 없으면(예전 값) 빈 목록이다.
+// 지번 실패는 법정동을 못 읽어 위치를 모를 때 맨 앞에, 지번만 못 읽었을 때(같은 단지를 지번으로 찾지 못함)는 뒤에 둔다.
+export function lowConfidenceCauses(evidence) {
+  if (!evidence) return [];
+  if (evidence.path === 'same') return [HOLD_LOW.SAME_SAMPLES];
+  const gate = evidence.gate ?? [];
+  const causes = [];
+  if (gate.includes('noLocality') || evidence.jibun === 'noPlace') causes.push(HOLD_LOW.JIBUN);
+  if (gate.includes('localShare')) causes.push(HOLD_LOW.LOCAL_MISMATCH);
+  if (gate.includes('scope') || evidence.townWide) causes.push(HOLD_LOW.SIGUNGU_SCOPE);
+  if (gate.includes('age') || evidence.ageStep > 0) causes.push(HOLD_LOW.AGE);
+  if (evidence.jibun === 'unparsed' && !causes.includes(HOLD_LOW.JIBUN)) causes.push(HOLD_LOW.JIBUN);
+  return causes.length > 0 ? causes : [HOLD_LOW.OTHER];
+}
+
+// 신뢰도 하 사유의 괄호 안. 세부 이름에 같은 단지 창이나 공고 동 소속 단지 수를 붙인다.
+function lowDetail(causes, evidence) {
+  return causes.map((cause) => {
+    if (cause === HOLD_LOW.SAME_SAMPLES && evidence?.windowMonths) return `${LOW_TEXT[cause]}: ${evidence.windowMonths}개월 창`;
+    if (cause === HOLD_LOW.LOCAL_MISMATCH && isNumber(evidence?.local) && isNumber(evidence?.total)) return `${LOW_TEXT[cause]}: 공고 동 소속 ${evidence.local}/${evidence.total}`;
+    return LOW_TEXT[cause];
+  }).join(', ');
+}
+
+// 증거가 약해 등급을 정하지 않는 까닭. 없으면 null이고, 있으면 { code, sub, text }다. 약한 근거로 패스, 안전마진 없음, 고려를 내지 않는다.
 function holdReason({ evaluation, notice }, config) {
   const restricted = restrictedType(notice, config.market);
-  if (restricted) return `제한 유형(${restricted})`;
-  if (evaluation.status === STATUS.UNDETERMINED) return '판별 불가';
-  if (evaluation.status === STATUS.OUT_OF_SCOPE) return '대상 외';
-  if (!isNumber(evaluation.margin)) return '시세 추정 없음';
+  if (restricted) return { code: HOLD.RESTRICTED, text: `제한 유형(${restricted})` };
+  if (evaluation.status === STATUS.UNDETERMINED) return { code: HOLD.UNDETERMINED, text: '판별 불가' };
+  if (evaluation.status === STATUS.OUT_OF_SCOPE) return { code: HOLD.OUT_OF_SCOPE, text: '대상 외' };
+  if (!isNumber(evaluation.margin)) return { code: HOLD.NO_ESTIMATE, text: '시세 추정 없음' };
   const confidence = confidenceOf(evaluation);
-  if (confidence !== CONFIDENCE.MID && confidence !== CONFIDENCE.HIGH) return `시세 신뢰도 ${confidence ?? '없음'}`;
-  if (!isNumber(evaluation.marginRate)) return '마진율 없음';
+  if (confidence !== CONFIDENCE.MID && confidence !== CONFIDENCE.HIGH) {
+    const causes = confidence === CONFIDENCE.LOW ? lowConfidenceCauses(evaluation.evidence) : [];
+    const detail = causes.length > 0 ? `(${lowDetail(causes, evaluation.evidence)})` : '';
+    return { code: HOLD.LOW_CONFIDENCE, sub: causes[0] ?? null, text: `시세 신뢰도 ${confidence ?? '없음'}${detail}` };
+  }
+  if (!isNumber(evaluation.marginRate)) return { code: HOLD.NO_RATE, text: '마진율 없음' };
   return null;
 }
+
+// 시세 상향 가능성 사유. 같은 시군구 분양권·입주권 ㎡당 중위가가 추정보다 크게 높아 패스·안전마진 없음을 믿기 어렵다.
+const upsideText = (upside) => `시세 상향 가능성(같은 시군구 분양권·입주권 ㎡당 중위가가 추정의 ${upside.ratio.toFixed(2)}배, ${upside.samples}건), 직접 확인`;
 
 // 등급을 정한다. 결과는 { grade, detail, line }이다. detail은 근거 요약(주간 메일에 쓴다), line은 판별 근거 끝에 붙일 한 줄이다.
 // 품질을 쟀으면 quality도 있다.
@@ -166,7 +233,7 @@ export function gradeNotice({ evaluation, notice, walkMinutes = null, config }) 
   const result = (grade, detail, extra = {}) => ({ grade, detail, line: `등급: ${grade}${detail ? ` (${detail})` : ''}`, ...extra });
   if (evaluation.status === STATUS.LOTTO) return result(GRADE.LOTTO, isNumber(evaluation.marginRate) ? `마진율 ${ratePercent(evaluation.marginRate)}` : '');
   const why = holdReason({ evaluation, notice }, config);
-  if (why) return result(GRADE.HOLD, why);
+  if (why) return result(GRADE.HOLD, why.text, { holdCode: why.code, holdSub: why.sub ?? null });
 
   const settings = gradeSettings(config.grade);
   const quality = qualityOf({ evaluation, notice, walkMinutes }, config);
@@ -177,6 +244,10 @@ export function gradeNotice({ evaluation, notice, walkMinutes = null, config }) 
   else if (rate >= settings.considerMinRate) grade = quality.score >= settings.considerMinQuality ? GRADE.CONSIDER : GRADE.NO_MARGIN;
   else if (rate >= settings.passMaxRate) grade = quality.score === 0 ? GRADE.PASS : GRADE.NO_MARGIN;
   else grade = GRADE.PASS;
+  // 시세 상향 가능성이 있으면 패스와 안전마진 없음은 판정 보류로 돌린다. 시세를 낮게 잡았을 수 있어서다. 로또청약과 고려는 그대로 둔다.
+  if ((grade === GRADE.PASS || grade === GRADE.NO_MARGIN) && evaluation.upside && isNumber(evaluation.upside.ratio)) {
+    return result(GRADE.HOLD, `${upsideText(evaluation.upside)}; 마진율 ${ratePercent(rate)}`, { holdCode: HOLD.UPSIDE, holdSub: null });
+  }
   return result(grade, `마진율 ${ratePercent(rate)}, ${quality.items.map(itemText).join(', ')}`, { quality });
 }
 

@@ -76,6 +76,8 @@ function walks(allRows, area, byName) {
   return stations;
 }
 
+// 근거 약함 게이트(market.evidenceGate)를 끈 설정. 게이트 전의 신뢰도 계산을 볼 때 쓴다.
+const ungated = { ...market, evidenceGate: { ...market.evidenceGate, enabled: false } };
 const estimate = (allRows, { stations = new Map(), models = [model], subjectExtra = {}, presaleOk = true, overrides = market } = {}) => estimateBestMargin({
   models,
   rows: allRows,
@@ -440,8 +442,12 @@ test('a 읍·면 subject valued from the whole 시군구 is 하 and its reason s
   const result = estimate(dasan, { subjectExtra: namyangju('오남읍', '양지리') });
   assert.equal(result.basis.townWide, true);
   assert.equal(result.confidence, CONFIDENCE.LOW);
-  // 같은 단지 4곳, 표본 80건이면 동 주소에서는 역 도보 입력이 없어 중이다.
-  assert.equal(estimate(dasan, { subjectExtra: namyangju('별내동', null) }).confidence, CONFIDENCE.MID);
+  // 같은 단지 4곳, 표본 80건이면 동 주소에서는 역 도보 입력이 없어 중이다(게이트 전).
+  assert.equal(estimate(dasan, { subjectExtra: namyangju('별내동', null), overrides: ungated }).confidence, CONFIDENCE.MID);
+  // 게이트를 켜면 시군구 범위이고 공고 동 소속 단지가 없어 하로 묶인다.
+  const gated = estimate(dasan, { subjectExtra: namyangju('별내동', null) });
+  assert.equal(gated.confidence, CONFIDENCE.LOW);
+  assert.deepEqual(gated.basis.gate, ['localShare', 'scope']);
 });
 
 test('a 리-less 읍·면 subject does not take a bare 리 row from elsewhere by partial name', () => {
@@ -523,12 +529,12 @@ const gwanggyoRows = (list) => list.flatMap(([aptName, buildYear, amount, count]
 // 할인율 상한 10%(2026-11-08 변경): 보수 시세 151820 × 0.9 = 136638, 안전 마진 3.8억, 마진율 40.7%. 상한 20%일 때는 121456, 2.3억, 24.5%였다.
 const GWANGGYO_EXPECTED = { estimate: 151820, safeValue: 136638, margin: 38181, marginRate: 38181 / 93860, confidence: CONFIDENCE.LOW };
 const gwanggyoModel = { houseType: '084.6192C', area: 84.6192, price: 93860 };
-const gwanggyo = (list) => estimateBestMargin({
+const gwanggyo = (list, settings = market) => estimateBestMargin({
   models: [gwanggyoModel],
   rows: gwanggyoRows(list),
   subject: buildSubject({ name: '광교 자연앤 센트레빌(A17BL) 공공분양주택', builder: '', umd: '원천동', jibun: null, market }),
   lotto,
-  market,
+  market: settings,
   today,
 });
 
@@ -557,8 +563,12 @@ test('regression: a new-town subject is valued from new-town complexes, not the 
 });
 
 test('regression: with only old complexes the estimate falls back to them at no more than 중', () => {
-  // 구축 4곳이 서로 잘 맞아 중이다. 신축 공고 단지를 구축으로 재면 시세가 낮게 잡혀 마진은 작게 나오는 쪽이다.
-  const result = gwanggyo(GWANGGYO.filter(([name]) => name.startsWith('원천')));
+  // 구축 4곳이 서로 잘 맞아 중이다(게이트 전). 신축 공고 단지를 구축으로 재면 시세가 낮게 잡혀 마진은 작게 나오는 쪽이다.
+  // 연식 무관 단계는 근거 약함 게이트(연식 15년 초과)에 걸려 게이트를 켜면 하다.
+  const gated = gwanggyo(GWANGGYO.filter(([name]) => name.startsWith('원천')));
+  assert.equal(gated.confidence, CONFIDENCE.LOW);
+  assert.ok(gated.basis.gate.includes('age'), String(gated.basis.gate));
+  const result = gwanggyo(GWANGGYO.filter(([name]) => name.startsWith('원천')), ungated);
   assert.equal(result.basis.maxAge, null);
   assert.equal(result.confidence, CONFIDENCE.MID);
   assert.ok(result.margin < 0);

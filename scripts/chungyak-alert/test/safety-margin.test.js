@@ -44,24 +44,28 @@ test('MOLIT parsing reads the new tags and tolerates their absence', () => {
   assert.equal(parseMolitXml(xml([tradeTags({ extra: '<landLeaseholdGbn>Y</landLeaseholdGbn>' })])).rows[0].landLease, true);
 });
 
-test('presale parsing excludes 입주권, marks rows and keeps the all-dropped guard', async () => {
+test('presale parsing keeps 입주권 rows marked ipju, marks rows and keeps the all-dropped guard', async () => {
   const parsed = parsePresaleXml(xml([
     tradeTags({ extra: '<ownershipGbn>분</ownershipGbn>' }),
     tradeTags({ name: '입주권단지', extra: '<ownershipGbn>입</ownershipGbn>' }),
     tradeTags({ name: '해제', extra: '<ownershipGbn>분</ownershipGbn><cdealType>O</cdealType>' }),
     tradeTags({ name: '구분없음' }),
   ]));
-  assert.deepEqual(parsed.rows.map((row) => row.aptName), ['비교단지', '구분없음']);
+  assert.deepEqual(parsed.rows.map((row) => row.aptName), ['비교단지', '입주권단지', '구분없음']);
   assert.ok(parsed.rows.every((row) => row.presale));
-  assert.equal(parsed.excluded, 1);
+  // 입주권 행만 ipju로 표시한다. 비교 단지 경로는 이 표시로 입주권을 뺀다(src/market-estimate.js의 groupComplexes).
+  assert.deepEqual(parsed.rows.map((row) => row.ipju === true), [false, true, false]);
+  assert.equal(parsed.excluded, 0);
   assert.equal(parsed.cancelled, 1);
 
   const month = (body) => fetchPresaleMonth({ key: 'k', lawdCode: '1', dealYm: '2', sleep: noSleep, fetch: async () => new Response(body) });
   await assert.rejects(month(xml(['<other>1</other>'])), { kind: 'presale_parse' });
   await assert.rejects(month('<OpenAPI_ServiceResponse/>'), { kind: 'presale_parse' });
   await assert.rejects(month(xml([], '30')), { kind: 'presale_result_30' });
-  // 입주권만 있는 달은 태그 문제가 아니다.
-  assert.deepEqual(await month(xml([tradeTags({ extra: '<ownershipGbn>입</ownershipGbn>' })])), []);
+  // 입주권만 있는 달도 행이 나온다(태그 문제가 아니다).
+  const ipjuOnly = await month(xml([tradeTags({ extra: '<ownershipGbn>입</ownershipGbn>' })]));
+  assert.equal(ipjuOnly.length, 1);
+  assert.equal(ipjuOnly[0].ipju, true);
   // 매매 쪽 가드도 그대로다.
   await assert.rejects(fetchMonth({ key: 'k', lawdCode: '1', dealYm: '2', sleep: noSleep, fetch: async () => new Response(xml(['<other>1</other>'])) }), { kind: 'molit_parse' });
 });
@@ -2238,7 +2242,7 @@ test('without a profile the stored recommended date is used, and without one the
 test('the molit client reports tag tallies without names', async () => {
   const client = createMolitClient({ key: 'k', sleep: noSleep, fetch: async () => new Response(xml(['<dealAmount>1</dealAmount><excluUseAr>84</excluUseAr>', tradeTags()])) });
   await client.getTrades('11680', ['202610']);
-  assert.deepEqual(client.stats(), { rows: 2, noFloor: 1, noDate: 1, noDealing: 1, noJibun: 1, noSeq: 2, noOwnership: 0, umdFormats: { town: 0, village: 0, dong: 1, other: 1 } });
+  assert.deepEqual(client.stats(), { rows: 2, noFloor: 1, noDate: 1, noDealing: 1, noJibun: 1, noSeq: 2, noOwnership: 0, ipju: 0, umdFormats: { town: 0, village: 0, dong: 1, other: 1 } });
 });
 
 test('the workflow keeps the Kakao key only for the token refresh step', () => {
