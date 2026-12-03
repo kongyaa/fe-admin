@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { carriedStages, dedupeNotices, parseFlags, run, selectUrgent, selectWeekly, shouldSendWeekly } from '../src/main.js';
+import { carriedRecords, carriedStages, dedupeNotices, parseFlags, run, selectUrgent, selectWeekly, shouldSendWeekly } from '../src/main.js';
 import { refreshKakaoToken, runRefresh } from '../src/kakao-refresh.js';
 import { buildErrorMail, buildWeeklyMail, createGmailSender } from '../src/notify-gmail.js';
 import { buildKakaoText, sendKakaoMemo } from '../src/notify-kakao.js';
@@ -1499,4 +1499,28 @@ test('carriedStages builds stages from stored dates with the collector stage nam
   // 단계 이름을 모르면 `접수`다. 날짜가 없으면 단계도 없다.
   assert.deepEqual(carriedStages({ typeLabel: 'APT', start: THU, end: THU }), [{ name: '접수', start: THU, end: THU }]);
   assert.deepEqual(carriedStages({ typeLabel: '무순위' }), []);
+});
+
+test('carried records are alert-only: no weekly mail line and no dry-run lotto or grade counts', async () => {
+  // carriedRecords로 만든 기록은 주간 메일 항목에 들지 않는다.
+  const rows = [storedRemainder(), storedRemainder({ key: '6-6', id: 'page-6-6', lotto: '판별 불가', grade: '판정 보류', weakEvidenceAlert: true })];
+  const carried = carriedRecords(rows, ['remainder'], THU, new Set(), runConfig);
+  assert.deepEqual(carried.map((record) => [record.status, record.carried]), [['로또', true], ['확인 필요', true]]);
+  assert.deepEqual(selectWeekly(carried, '2026-11-02', '2026-11-08', runConfig.alertRegions), []);
+  // 같은 기록이 carried가 아니면 실린다(비교용).
+  assert.equal(selectWeekly(carried.map((record) => ({ ...record, carried: false })), '2026-11-02', '2026-11-08', runConfig.alertRegions).length, 2);
+
+  // 수집이 빈 날 force-weekly로 주간 메일을 보내도 저장된 값으로 더한 행은 싣지 않고, 긴급 알림은 간다.
+  const forced = harness({ store: fakeStore(new Map([['5-5', storedRemainder()]])), fetch: apiFetch({ rows: [] }) });
+  assert.equal(await run({ argv: ['--force-weekly'], env: forced.env, deps: forced.deps }), 0);
+  assert.equal(forced.kakao.length, 1);
+  assert.equal(weeklyMails(forced.mails).length, 1);
+  assert.ok(weeklyMails(forced.mails).every((mail) => !mail.text.includes('합성무순위단지') && !mail.html.includes('합성무순위단지')), JSON.stringify(weeklyMails(forced.mails).map((mail) => mail.text)));
+
+  // dry-run의 lotto=·check_needed=·등급 건수는 이번 실행의 판정만 센다. 긴급 알림 후보에는 든다.
+  const dry = harness({ store: fakeStore(new Map([['5-5', storedRemainder()]])), fetch: apiFetch({ rows: [] }) });
+  assert.equal(await run({ argv: ['--dry-run'], env: dry.env, deps: dry.deps }), 0);
+  const line = dry.logs.find((entry) => entry.startsWith('dry-run lotto='));
+  assert.ok(line.startsWith('dry-run lotto=0 check_needed=0 grade_lotto=0 '), line);
+  assert.ok(line.includes(' urgent_candidates=1 '), line);
 });

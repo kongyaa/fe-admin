@@ -224,9 +224,12 @@ export function shouldSendWeekly(today, lastMonday, force = false) {
   return weekday >= 1 && weekday <= 3 && lastMonday !== weekRange(today).monday;
 }
 
+// 청약홈 빈 응답 때 저장된 값으로 더한 기록(carried, carriedRecords)은 긴급 알림 전용이라 싣지 않는다. 날짜가 저장된 대표 날짜뿐이고
+// 이번 실행에서 판정하지 않은 값이다. 빈 응답이 의심되면 주간 메일은 어차피 미루지만(weekly_deferred), 수요일이나 force-weekly로 보낼 때도 같다.
 export function selectWeekly(records, monday, sunday, alertRegions) {
   const items = [];
   for (const record of records) {
+    if (record.carried) continue;
     if (!alertRegions.includes(record.notice.region)) continue;
     const weekStages = record.notice.stages
       .filter((stage) => stage.start <= sunday && (stage.end ?? stage.start) >= monday)
@@ -1028,8 +1031,11 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
   }
 
   if (flags.dryRun) {
-    const lotto = records.filter((record) => record.status === STATUS.LOTTO).length;
-    const checkNeeded = records.filter((record) => record.status === STATUS.CHECK).length;
+    // lotto·check_needed는 이번 실행의 판정만 센다(등급 건수처럼). 청약홈 빈 응답 때 저장된 값으로 더한 기록(carried)은 긴급 알림 전용이라
+    // 여기서 빼고, urgent_candidates에만 든다(일반 실행에서 알림이 가므로).
+    const judged = records.filter((record) => !record.carried);
+    const lotto = judged.filter((record) => record.status === STATUS.LOTTO).length;
+    const checkNeeded = judged.filter((record) => record.status === STATUS.CHECK).length;
     const urgent = selectUrgent(records, today, config.alertRegions, { requireTrack: Boolean(profile) });
     // Notion을 읽지 못한 dry-run은 후보를 알 수 없어 건수를 남기지 않는다.
     const interest = dryRunRows
