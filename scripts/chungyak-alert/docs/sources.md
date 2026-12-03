@@ -49,7 +49,7 @@ LH 분양 공고(예: 신혼희망타운 잔여세대 추가입주자모집)는 
 - 청약홈 `Authorization` 헤더의 값 형식. 스웨거는 헤더 이름만 명시한다. 코드는 `Infuser <키>`를 쓴다 (`src/sources/applyhome.js`의 `authorizationHeader`).
 - 청약홈 모집공고일 조건의 날짜 형식. 스웨거 설명대로 APT, 무순위, 도시형은 `YYYY-MM-DD`, 임의공급, 공공지원민간임대는 `YYYYMMDD`로 보낸다. APT는 필드 설명이 비어 있어 서비스 설명의 예시를 따랐다.
 - 실거래가 XML 태그명 (`src/sources/molit.js`의 `parseMolitXml`). 항목은 있는데 값을 하나도 못 읽으면 `molit_parse` 오류로 알린다. `floor`, `dealingGbn`, `dealYear`, `dealMonth`, `dealDay`, `jibun`, `landLeaseholdGbn`은 공식 화면에 명세가 없고, 상세 자료(`RTMSDataSvcAptTradeDev`)의 실응답을 옮긴 외부 자료로만 봤다. 이 배치가 쓰는 기본 자료(`RTMSDataSvcAptTrade`)에 같은 태그가 있는지, 특히 `aptSeq`가 있는지 확인되지 않았다. 없으면 법정동, 지번, 단지명으로 묶고, 빠진 건수는 로그의 `trade_tags`로 알 수 있다.
-- 분양권전매 응답 태그. 공식 페이지는 요청 변수와 `header`, `body`만 보여 준다. 코드는 매매 자료와 같은 태그를 가정한다. 분양권과 입주권 구분은 `ownershipGbn` 또는 `구분`으로 읽고 값에 `입`이 있으면 뺀다(외부 라이브러리 문서의 구분 값이 `입`이다). 태그가 다르면 입주권이 섞일 수 있고 로그의 `presale_tags noOwnership`으로 알 수 있다. 값을 하나도 못 읽으면 `presale_parse`로 로그에 남고 오류 메일은 가지 않는다. 거래금액이 프리미엄을 포함한 총액인지도 실응답으로 확인한다.
+- 분양권전매 응답 태그. 공식 페이지는 요청 변수와 `header`, `body`만 보여 준다. 코드는 매매 자료와 같은 태그를 가정한다. 분양권과 입주권 구분은 `ownershipGbn` 또는 `구분`으로 읽는다. 실응답에서 `ownershipGbn`은 입주권 행에만 `입`이 오고 분양권 행은 비어 있다(감사 실행으로 확인). 2026-12-04부터 입주권 행은 버리지 않고 `ipju`로 표시해 같은 단지 시세에만 쓰고 비교 단지에서는 뺀다(SETUP.md 9장 `시세 정확도 개선`). 건수는 로그의 `presale_tags ipju`로 본다. 태그가 다르면 입주권이 분양권으로 섞여 비교 단지에 들어갈 수 있고 `presale_tags noOwnership`으로 알 수 있다. 값을 하나도 못 읽으면 `presale_parse`로 로그에 남고 오류 메일은 가지 않는다. 거래금액이 프리미엄을 포함한 총액인지도 실응답으로 확인한다.
 - 공동주택 응답. 아래 `공동주택 API 공식 명세`는 명세를 읽은 것이고 실호출은 하지 않았다. 첫 실제 실행에서 다음을 확인한다.
   - `getSigunguAptList4`, `getAphusDtlInfoV5`가 명세대로 응답하는지. 승인 전이면 로그의 `aptlist_`, `aptinfo_`로 드러난다.
   - 응답 필드가 스웨거와 같은지와 응답을 `response`로 감싸는지. 코드는 둘 다 받는다. 로그의 `apt_tags`로 빠진 값을 볼 수 있다.
@@ -130,6 +130,13 @@ lh_value_shapes ACP_DTTM=[<모양>]x<건수>,... PZWR_ANC_DT=... CTRT_ST_DT=... 
 - `ACP_DTTM`의 실제 형식(시각 포함 여부, 범위 구분), `SIL_AMT`의 단위(원인지 만원인지, 최고가인지 평균가인지), `RSDN_DDO_AR` 형식, `HS_SBSC_ACP_TRG_CD_NM`의 이름들. 첫 실행의 `lh_value_shapes`로 본다.
 - `…Nm` 짝 블록이 정말 열 이름표인지.
 - 단지가 여럿인 공고에서 `dsSbd`와 `dsList01`의 `BZDT_NM`이 같은 값인지.
+
+## 같은 단지 창 확대와 시세 상향 검사의 추가 조회 (2026-12-04)
+
+- 같은 단지 표본이 모자란 주택형이 있는 공고만 기본 창(`lotto.tradeMonths`, 6개월) 밖의 달을 더 부른다(`src/window-reader.js`). 시군구 코드 하나에 12개월 창은 매매(`RTMSDataSvcAptTrade`)·분양권(`RTMSDataSvcSilvTrade`) 각 6개월(12건), 24개월 창은 각 12개월 더(24건)다. 시세 상향 검사만 할 때(비교 단지 경로, 창을 넓히지 않은 공고)는 분양권 6개월(6건)이다.
+- 달마다 1건으로 센다. 1,000건이 넘는 달은 페이지 수만큼 더 부른다. 실행 안에서 이미 부른 코드·달은 다시 부르지 않는다.
+- 실행당 `market.sameComplex.windowMaxCalls`(300건)와 `windowBudgetMs`(150초) 안에서만 부르고, 첫 장애 뒤에는 그 실행에서 더 부르지 않는다(`soft=same_window_*`). 평소 실행(판정 공고 약 13건, 시군구 코드 1~3개)이면 최악에도 상한 안이다. 감사처럼 공고가 많으면 상한에서 멈추고 나머지 공고는 기본 창으로만 판정한다.
+- 기본 창 조회기와 따로 만든 조회기를 써서 추가 조회의 장애가 기본 판정 조회를 멈추지 않는다. 같은 `DATA_GO_KR_KEY`의 일일 트래픽을 함께 쓴다.
 
 ## 공동주택 API 공식 명세
 

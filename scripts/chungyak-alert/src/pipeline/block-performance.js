@@ -305,7 +305,10 @@ function decideCompetition({
 export async function blockPerformance(target, {
   config, today, getModels, molit, presale, competition, hasKey = true, errors = [],
 }) {
-  const { lotto, market } = config;
+  const { lotto } = config;
+  // 지도의 분양 성과는 알림 배치의 근거 약함 게이트(market.evidenceGate)를 쓰지 않는다. 신도시 블록은 같은 동 거래가 없어 늘 시군구로 재므로
+  // 게이트를 켜면 거의 모든 블록의 숫자가 사라진다. 게이트는 청약 등급(src/grade.js) 판단용이다.
+  const market = { ...config.market, evidenceGate: { enabled: false } };
   const { notice, history } = target;
   const result = {
     noticeKey: notice?.key ?? null,

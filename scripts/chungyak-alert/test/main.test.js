@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { dedupeNotices, parseFlags, run, selectUrgent, selectWeekly, shouldSendWeekly } from '../src/main.js';
+import { carriedRecords, carriedStages, dedupeNotices, parseFlags, run, selectUrgent, selectWeekly, shouldSendWeekly } from '../src/main.js';
 import { refreshKakaoToken, runRefresh } from '../src/kakao-refresh.js';
 import { buildErrorMail, buildWeeklyMail, createGmailSender } from '../src/notify-gmail.js';
 import { buildKakaoText, sendKakaoMemo } from '../src/notify-kakao.js';
@@ -235,7 +235,7 @@ test('error mail escapes kinds and Notion properties skip empty values', () => {
       '접수 종료일': { date: null },
     },
   });
-  assert.deepEqual(parsed, { id: 'p', key: '1-1', lotto: '로또', grade: '로또청약', urgentDate: THU, end: null, start: null, interest: false, name: '', typeLabel: null, region: null, source: null, link: null, walkMinutes: null, receptionStatus: null, modelPrices: null, judgedArea: null, margin: null, special: null, rank1: null, rank2: null, recommendTrack: null, recommendDate: null, recommendEnd: null });
+  assert.deepEqual(parsed, { id: 'p', key: '1-1', lotto: '로또', grade: '로또청약', weakEvidenceAlert: false, urgentDate: THU, end: null, start: null, interest: false, name: '', typeLabel: null, region: null, source: null, link: null, walkMinutes: null, receptionStatus: null, modelPrices: null, judgedArea: null, margin: null, marginRate: null, special: null, rank1: null, rank2: null, recommendTrack: null, recommendDate: null, recommendEnd: null });
 });
 
 function notionFake(children = []) {
@@ -432,6 +432,22 @@ test('run sends one Kakao and stamps; a same-day rerun does not resend', async (
   assert.equal(await run({ env: rerun.env, deps: rerun.deps }), 0);
   assert.equal(rerun.kakao.length, 0);
   assert.equal(rerun.store.state.stamps.length, 0);
+});
+
+test('a row that got a weak-evidence alert this morning and is 로또 in the evening gets one [로또 청약] alert', async () => {
+  // 이 파일의 재공급 공고는 가격 확인을 꺼 늘 로또다. 저장된 행은 오늘 근거 약함 알림을 보낸 판정 보류 행이다(합성 값).
+  const morning = new Map([['7-7', { id: 'page-7-7', key: '7-7', lotto: '판별 불가', grade: '판정 보류', weakEvidenceAlert: true, urgentDate: THU, end: THU }]]);
+  const h = harness({ store: fakeStore(morning) });
+  assert.equal(await run({ env: h.env, deps: h.deps }), 0);
+  assert.equal(h.kakao.length, 1);
+  assert.ok(h.kakao[0].text.startsWith('[로또 청약] 재공급 단지'), h.kakao[0].text);
+  assert.deepEqual(h.store.state.stamps, [{ id: 'page-7-7', date: THU }]);
+  assert.equal(h.store.state.upserts[0].evaluation.status, '로또');
+  // 그 뒤 같은 날 실행은 저장된 행이 로또라 다시 보내지 않는다.
+  const evening = new Map([['7-7', { id: 'page-7-7', key: '7-7', lotto: '로또', grade: '로또청약', weakEvidenceAlert: false, urgentDate: THU, end: THU }]]);
+  const later = harness({ store: fakeStore(evening) });
+  await run({ env: later.env, deps: later.deps });
+  assert.equal(later.kakao.length, 0);
 });
 
 test('Kakao failure falls back to mail with the same content and still stamps', async () => {
@@ -842,6 +858,30 @@ test('undetermined evaluation keeps an existing 로또 and alerts', async () => 
   assert.equal(h.store.state.upserts[0].evaluation.status, '로또');
   assert.equal(h.kakao.length, 1);
   assert.ok(h.mails.some((mail) => mail.text.includes('molit_http_500')));
+
+  // 저장된 근거 약함·큰 마진 알림 표시도 조회 실패로 유지하되, 지금 설정의 기준으로 다시 본다(합성 값).
+  const weakRow = (extra = {}) => new Map([['7-7', { id: 'x', key: '7-7', lotto: '판별 불가', weakEvidenceAlert: true, margin: 30000, marginRate: 0.3, urgentDate: null, end: THU, ...extra }]]);
+  const withWeak = (setting) => ({ ...runConfig, lotto: { ...runConfig.lotto, weakEvidenceAlert: { ...runConfig.lotto.weakEvidenceAlert, ...setting } } });
+  const runWeak = async (rows, config = runConfig) => {
+    const w = harness({ fetch: fetchApt, store: fakeStore(rows) });
+    w.deps.config = config;
+    await run({ env: w.env, deps: w.deps });
+    return w;
+  };
+  const kept = await runWeak(weakRow());
+  assert.equal(kept.store.state.upserts[0].evaluation.status, '확인 필요');
+  assert.equal(kept.store.state.upserts[0].evaluation.weakEvidenceAlert, true);
+  assert.equal(kept.kakao.length, 1);
+  assert.ok(kept.kakao[0].text.startsWith('[로또 후보·근거 약함]'), kept.kakao[0].text);
+  // 저장된 마진·마진율이 없으면 표시만 본다.
+  assert.equal((await runWeak(weakRow({ margin: null, marginRate: null }))).kakao.length, 1);
+  // 알림을 끈 설정에서는 저장된 표시로 알리지 않는다.
+  const off = await runWeak(weakRow(), withWeak({ enabled: false }));
+  assert.equal(off.kakao.length, 0);
+  assert.notEqual(off.store.state.upserts[0].evaluation.weakEvidenceAlert, true);
+  // 기준을 저장된 안전 마진(3억)이나 마진율(30%)보다 올렸으면 알리지 않는다.
+  assert.equal((await runWeak(weakRow(), withWeak({ minMarginManwon: 40000 }))).kakao.length, 0);
+  assert.equal((await runWeak(weakRow(), withWeak({ minMarginRate: 0.4 }))).kakao.length, 0);
 });
 
 test('dry-run writes and sends nothing and needs only the data key', async () => {
@@ -1363,4 +1403,124 @@ test('weekly selection carries the grade and its detail, derives a grade from a 
   // 패스는 메일(buildWeeklyMail)이 싣지 않고 건수만 적는다. 등급을 모르는 항목은 거기서 판정 보류에 둔다.
   const mail = buildWeeklyMail({ items, monday: '2026-11-02', sunday: '2026-11-08' });
   assert.ok(mail.html.includes('<h3>판정 보류 2건</h3>') && mail.html.includes('패스 1건은 싣지 않았습니다.'));
+});
+
+test('an applyhome kind that stays empty while open stored rows exist defers the weekly mail, archives nothing and is counted', async () => {
+  // 오류 없이 빈 수집은 저장된 행을 정리하는 근거가 아니다. 접수 중인 청약홈 APT 행이 있는데 APT가 비면 수집이 빈 것으로 본다.
+  const pages = weeklyPages();
+  pages.set('open', { id: 'open', key: 'open', source: '청약홈', typeLabel: 'APT', lotto: null, urgentDate: null, end: '2026-12-01' });
+  const store = fakeStore(pages);
+  const asked = [];
+  const base = apiFetch({ rows: [] });
+  const h = harness({ store, nowIso: MON_NOW, fetch: async (url) => { if (String(url).includes('getAPTLttotPblancDetail')) asked.push(1); return base(url); } });
+  assert.equal(await run({ env: h.env, deps: h.deps }), 0);
+  // 처음 1번과 짧은 재시도 2번(config.applyhome.emptyRetryMs)
+  assert.equal(asked.length, 3);
+  assert.equal(weeklyMails(h.mails).length, 0);
+  assert.deepEqual(store.state.archived, []);
+  assert.deepEqual(store.state.upserts, []);
+  const line = h.logs.find((entry) => entry.startsWith('collected='));
+  assert.ok(line.includes('collect_empty_apt=1'), line);
+  assert.ok(line.includes('collect_empty_remainder=1'), line);
+  assert.ok(line.includes('collect_empty_suspect=1'), line);
+  assert.ok(line.includes('grade_hold_low_confidence=0'), line);
+  assert.ok(h.logs.some((entry) => entry.startsWith('valuation same_path=0 ')), h.logs.join('\n'));
+  assert.ok(h.logs.some((entry) => entry.startsWith('errors=') && entry.includes('weekly_deferred')), h.logs.join('\n'));
+  // 같은 날 저장 행이 없는 종류만 비면(새 DB) 미루지 않는다.
+  const fresh = harness({ store: fakeStore(weeklyPages()), nowIso: MON_NOW, fetch: apiFetch({ rows: [] }) });
+  await run({ env: fresh.env, deps: fresh.deps });
+  assert.equal(weeklyMails(fresh.mails).length, 1);
+});
+
+// 무순위 종류가 오류 없이 비었을 때 저장된 행(합성 값). 오늘 접수가 시작되는 로또 행이다.
+const storedRemainder = (extra = {}) => ({
+  id: 'page-5-5', key: '5-5', source: '청약홈', typeLabel: '무순위', region: '서울', name: '합성무순위단지', link: 'https://www.applyhome.co.kr/r',
+  lotto: '로또', grade: '로또청약', weakEvidenceAlert: false, urgentDate: null, start: THU, end: '2026-11-06', ...extra,
+});
+
+test('a suspect-empty applyhome kind still sends the start-day alert of a stored 로또 row once, from stored values, without writing the row', async () => {
+  const PROFILE = JSON.stringify({ residenceSido: '서울', residenceYears: 3, specialTracks: [] });
+  const store = fakeStore(new Map([['5-5', storedRemainder()]]));
+  // 모든 종류가 비어 무순위도 빈다. 프로필이 있어도(requireTrack) 추천을 모르는 기록은 막지 않는다.
+  const h = harness({ store, fetch: apiFetch({ rows: [] }), env: { CHUNGYAK_PROFILE: PROFILE } });
+  assert.equal(await run({ env: h.env, deps: h.deps }), 0);
+  assert.equal(h.kakao.length, 1);
+  assert.ok(h.kakao[0].text.startsWith(`[로또 청약] 합성무순위단지\n무순위 접수 오늘 시작 ${THU}~2026-11-06`), h.kakao[0].text);
+  assert.ok(h.kakao[0].text.includes('청약홈 수집이 비어 저장된 판별로 알림'), h.kakao[0].text);
+  assert.equal(h.kakao[0].url, 'https://www.applyhome.co.kr/r');
+  assert.deepEqual(store.state.stamps, [{ id: 'page-5-5', date: THU }]);
+  // 다시 판정하거나 저장하지 않는다.
+  assert.deepEqual(store.state.upserts, []);
+  const line = h.logs.find((entry) => entry.startsWith('collected='));
+  assert.ok(line.includes('collect_empty_remainder=1') && line.includes('collect_empty_suspect=1') && line.includes('collect_empty_carried=1') && line.includes('urgent=1'), line);
+
+  // 같은 날 다시 돌면 발송일이 있어 보내지 않는다.
+  const again = harness({ store: fakeStore(new Map([['5-5', storedRemainder({ urgentDate: THU })]])), fetch: apiFetch({ rows: [] }) });
+  await run({ env: again.env, deps: again.deps });
+  assert.equal(again.kakao.length, 0);
+
+  // 근거 약함 알림 표시가 있는 행은 그 머리말로 보낸다.
+  const weak = harness({ store: fakeStore(new Map([['5-5', storedRemainder({ lotto: '판별 불가', grade: '판정 보류', weakEvidenceAlert: true, margin: 30000, marginRate: 0.3 })]])), fetch: apiFetch({ rows: [] }) });
+  await run({ env: weak.env, deps: weak.deps });
+  assert.equal(weak.kakao.length, 1);
+  assert.ok(weak.kakao[0].text.startsWith('[로또 후보·근거 약함] 합성무순위단지\n무순위 접수 오늘 시작'), weak.kakao[0].text);
+
+  // 접수가 끝난 행, 로또가 아닌 행, 다른 소스의 행은 알리지 않는다.
+  for (const extra of [{ start: '2026-11-01', end: '2026-11-04' }, { lotto: '아님', grade: '패스' }, { source: 'LH' }]) {
+    const other = harness({ store: fakeStore(new Map([['5-5', storedRemainder(extra)]])), fetch: apiFetch({ rows: [] }) });
+    await run({ env: other.env, deps: other.deps });
+    assert.equal(other.kakao.length, 0, JSON.stringify(extra));
+  }
+});
+
+test('a kind that was collected is unchanged: a stored row missing from it gets no carried alert', async () => {
+  // 무순위 수집에 다른 공고(재공급 단지)가 있어 빈 종류가 아니다. 수집되지 않은 저장 행은 예전처럼 다루지 않는다.
+  const store = fakeStore(new Map([['5-5', storedRemainder()]]));
+  const h = harness({ store, fetch: apiFetch({ rows: [resupplyRow('2026-11-20')] }) });
+  assert.equal(await run({ env: h.env, deps: h.deps }), 0);
+  assert.equal(h.kakao.length, 0);
+  assert.deepEqual(store.state.stamps, []);
+  assert.deepEqual(store.state.upserts.map((item) => item.key), ['7-7']);
+  const line = h.logs.find((entry) => entry.startsWith('collected='));
+  assert.ok(line.includes('collect_empty_remainder=0') && line.includes('collect_empty_carried=0'), line);
+});
+
+test('carriedStages builds stages from stored dates with the collector stage names', () => {
+  assert.deepEqual(carriedStages({ typeLabel: '무순위', start: THU, end: '2026-11-06' }), [{ name: '무순위 접수', start: THU, end: '2026-11-06' }]);
+  assert.deepEqual(carriedStages({ typeLabel: '불법행위 재공급', start: THU, end: null }), [{ name: '재공급 접수', start: THU, end: null }]);
+  assert.deepEqual(carriedStages({ typeLabel: '임의공급', start: THU, end: '2026-11-01' }), [{ name: '임의 접수', start: THU, end: null }]);
+  // APT는 특별공급·1순위·2순위 이름을 쓰고, 같은 날 시작하는 본 접수는 겹쳐 두지 않는다. 추천 접수일도 단계가 된다.
+  assert.deepEqual(carriedStages({ typeLabel: 'APT', start: THU, end: '2026-11-10', special: THU, rank1: '2026-11-06', rank2: '2026-11-07', recommendDate: '2026-11-09', recommendTrack: '특별(신혼부부)', recommendEnd: '2026-11-09' }), [
+    { name: '특별공급', start: THU, end: null },
+    { name: '1순위', start: '2026-11-06', end: null },
+    { name: '2순위', start: '2026-11-07', end: null },
+    { name: '특별(신혼부부)', start: '2026-11-09', end: '2026-11-09' },
+  ]);
+  // 단계 이름을 모르면 `접수`다. 날짜가 없으면 단계도 없다.
+  assert.deepEqual(carriedStages({ typeLabel: 'APT', start: THU, end: THU }), [{ name: '접수', start: THU, end: THU }]);
+  assert.deepEqual(carriedStages({ typeLabel: '무순위' }), []);
+});
+
+test('carried records are alert-only: no weekly mail line and no dry-run lotto or grade counts', async () => {
+  // carriedRecords로 만든 기록은 주간 메일 항목에 들지 않는다.
+  const rows = [storedRemainder(), storedRemainder({ key: '6-6', id: 'page-6-6', lotto: '판별 불가', grade: '판정 보류', weakEvidenceAlert: true })];
+  const carried = carriedRecords(rows, ['remainder'], THU, new Set(), runConfig);
+  assert.deepEqual(carried.map((record) => [record.status, record.carried]), [['로또', true], ['확인 필요', true]]);
+  assert.deepEqual(selectWeekly(carried, '2026-11-02', '2026-11-08', runConfig.alertRegions), []);
+  // 같은 기록이 carried가 아니면 실린다(비교용).
+  assert.equal(selectWeekly(carried.map((record) => ({ ...record, carried: false })), '2026-11-02', '2026-11-08', runConfig.alertRegions).length, 2);
+
+  // 수집이 빈 날 force-weekly로 주간 메일을 보내도 저장된 값으로 더한 행은 싣지 않고, 긴급 알림은 간다.
+  const forced = harness({ store: fakeStore(new Map([['5-5', storedRemainder()]])), fetch: apiFetch({ rows: [] }) });
+  assert.equal(await run({ argv: ['--force-weekly'], env: forced.env, deps: forced.deps }), 0);
+  assert.equal(forced.kakao.length, 1);
+  assert.equal(weeklyMails(forced.mails).length, 1);
+  assert.ok(weeklyMails(forced.mails).every((mail) => !mail.text.includes('합성무순위단지') && !mail.html.includes('합성무순위단지')), JSON.stringify(weeklyMails(forced.mails).map((mail) => mail.text)));
+
+  // dry-run의 lotto=·check_needed=·등급 건수는 이번 실행의 판정만 센다. 긴급 알림 후보에는 든다.
+  const dry = harness({ store: fakeStore(new Map([['5-5', storedRemainder()]])), fetch: apiFetch({ rows: [] }) });
+  assert.equal(await run({ argv: ['--dry-run'], env: dry.env, deps: dry.deps }), 0);
+  const line = dry.logs.find((entry) => entry.startsWith('dry-run lotto='));
+  assert.ok(line.startsWith('dry-run lotto=0 check_needed=0 grade_lotto=0 '), line);
+  assert.ok(line.includes(' urgent_candidates=1 '), line);
 });

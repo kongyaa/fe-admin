@@ -197,9 +197,15 @@ function unitsOf(rows, context) {
 
 const nearArea = (rows, area, lotto) => rows.filter((row) => Math.abs(row.area - area) <= lotto.areaToleranceM2);
 
+// 입주권 행(src/sources/molit.js의 ipju)은 같은 단지 시세에만 쓴다. 비교 단지는 다른 단지의 시세로 공고 단지를 재므로,
+// 조합원 권리 가격인 입주권이 섞이면 단지 사이 비교가 흔들린다(감사에서 다른 공고 3건의 마진이 흔들렸다).
+const withoutIpju = (rows) => rows.filter((row) => !row.ipju);
+
 // 면적이 비슷한 거래를 단지 단위로 묶는다. 단지마다 값 하나만 남겨 큰 단지가 결과를 좌우하지 못하게 한다.
-export function groupComplexes(rows, area, context) {
+// 비교 단지 경로 전용이라 입주권 행은 여기서 뺀다.
+export function groupComplexes(allRows, area, context) {
   const { market, lotto, today } = context;
+  const rows = withoutIpju(allRows);
   const keyOf = complexKeyFn(rows);
   const groups = new Map();
   for (const row of nearArea(rows, area, lotto)) {
@@ -301,7 +307,8 @@ export function localityFormat(text) {
   return 'other';
 }
 
-function sameComplexRows(rows, subject, area, { market, lotto }) {
+// 공고 단지의 같은 단지 거래. 매매, 분양권, 입주권을 모두 합치는 곳은 여기뿐이다.
+export function sameComplexRows(rows, subject, area, { market, lotto }) {
   const place = subjectLocality(subject);
   const nameRule = {
     minLength: market.sameComplex.minNameLength,
@@ -388,7 +395,9 @@ export function comparableConfidence({ samples, comparables, spread, looError, s
   return presaleOk ? level : lowerOneLevel(level);
 }
 
-function estimateFromSameComplex(model, rows, { market, presaleOk }, context) {
+// 같은 단지 표본으로 정한 시세. windowStep은 조회 창을 넓힌 단계(0은 기본 창 lotto.tradeMonths)이고 단계마다 신뢰도를 한 단계 내린다.
+// 오래된 거래가 섞일수록 지금 시세와 멀어질 수 있어서다. 24개월 창(2단계)은 상에서 시작해도 하가 된다.
+function estimateFromSameComplex(model, rows, { market, presaleOk, windowMonths, windowStep = 0 }, context) {
   const kept = unitsOf(rows, context);
   if (kept.length < market.sameComplex.minSamples) return null;
   const spread = spreadOf(kept.map((item) => item.value));
@@ -398,15 +407,36 @@ function estimateFromSameComplex(model, rows, { market, presaleOk }, context) {
   const saleOnly = kept.filter((item) => !item.row.presale).length;
   let confidence = level;
   if (!presaleOk) confidence = saleOnly >= market.sameComplex.minSamples ? CONFIDENCE.MID : lowerOneLevel(level);
+  for (let step = 0; step < windowStep; step += 1) confidence = lowerOneLevel(confidence);
   return {
     ...candidateTotals(model, market, weightedQuantile(kept, 0.5), weightedQuantile(kept, 0.25)),
     confidence,
     basis: {
       kind: 'same',
       samples: kept.length,
-      presaleSamples: kept.filter((item) => item.row.presale).length,
+      saleSamples: saleOnly,
+      // 분양권(입주권 제외)과 입주권을 따로 센다.
+      presaleSamples: kept.filter((item) => item.row.presale && !item.row.ipju).length,
+      ipjuSamples: kept.filter((item) => item.row.ipju).length,
+      windowMonths,
+      windowStep,
     },
   };
+}
+
+// 같은 단지 창을 넓힐 설정. market.sameComplex.windowMonths가 기본 창보다 긴 개월 수의 오름차순 목록일 때만 쓴다. 틀리면 넓히지 않는다.
+export function sameComplexWindows(market, lotto) {
+  const months = market.sameComplex?.windowMonths;
+  if (!Array.isArray(months)) return [];
+  const valid = months.every((value, index) => Number.isInteger(value) && value > lotto.tradeMonths && (index === 0 || value > months[index - 1]));
+  return valid ? months : [];
+}
+
+// 같은 단지 표본이 주택형별 최소 표본 수(market.sameComplex.minSamples) 미만인 주택형. 이 주택형이 있을 때만 창을 넓힌다.
+export function sameComplexShortModels({ models, rows, subject, lotto, market, today }) {
+  const context = { market, lotto, today };
+  return models.filter((model) => model.area > 0 && model.price > 0
+    && unitsOf(sameComplexRows(rows, subject, model.area, context), context).length < market.sameComplex.minSamples);
 }
 
 const hasWalk = (complex) => Number.isFinite(complex.walkMinutes);
@@ -462,25 +492,67 @@ export function selectComparables(complexes, subject, { market, lotto }) {
     ]
     : [['법정동', place.dong ? within((other) => other.dong === place.dong) : []], ['시군구', complexes]];
   const firstPool = scopes[0][1];
-  for (const [ageStep, maxAge] of steps.entries()) {
+  const attempt = (ageStep, maxAge, scope, pool) => {
     const anyAge = maxAge === null;
+    const eligible = anyAge
+      ? pool
+      : pool.filter((complex) => complex.ageYears !== null && Math.abs(complex.ageYears - subject.ageYears) <= maxAge);
+    if (total(eligible) < lotto.minSamples) return null;
+    if (!anyAge && eligible.length < minComplexes) return null;
+    const picked = [...eligible].sort((a, b) => b.samples - a.samples).slice(0, maxComparables);
+    // 가장 좁은 범위에 거래가 충분했는데 연식 때문에 넓혔으면 한 단계 내린다.
+    const scopePenalty = scope !== scopes[0][0] && total(firstPool) >= lotto.minSamples;
+    const townWide = Boolean(place.town) && scope === '시군구';
+    // widened는 가장 좁은 범위가 아니라 넓힌 범위에서 비교 단지를 골랐다는 뜻이다. 연식 때문이든 거래가 모자라서든 같다.
+    // 가장 좁은 범위를 실제로 볼 수 있었을 때만 넓힌 것이다. 법정동을 읽지 못한 동 주소는 처음부터 시군구라 넓힌 것이 아니다.
+    const widened = scope !== scopes[0][0] && Boolean(place.town || place.dong);
+    return { scope, picked, ageStep, lastAgeStep: steps.length - 1, maxAge, scopePenalty, townWide, widened };
+  };
+  // 기본(scopeFirst 꺼짐)은 연식 단계가 바깥이다. 켜면 가까운 범위를 연식보다 먼저 본다(같은 법정동의 구축 → 시군구의 신축).
+  // 기본값을 두는 까닭은 docs/SETUP.md 9장에 적는다.
+  if (market.comparables.scopeFirst === true) {
     for (const [scope, pool] of scopes) {
-      const eligible = anyAge
-        ? pool
-        : pool.filter((complex) => complex.ageYears !== null && Math.abs(complex.ageYears - subject.ageYears) <= maxAge);
-      if (total(eligible) < lotto.minSamples) continue;
-      if (!anyAge && eligible.length < minComplexes) continue;
-      const picked = [...eligible].sort((a, b) => b.samples - a.samples).slice(0, maxComparables);
-      // 가장 좁은 범위에 거래가 충분했는데 연식 때문에 넓혔으면 한 단계 내린다.
-      const scopePenalty = scope !== scopes[0][0] && total(firstPool) >= lotto.minSamples;
-      const townWide = Boolean(place.town) && scope === '시군구';
-      // widened는 가장 좁은 범위가 아니라 넓힌 범위에서 비교 단지를 골랐다는 뜻이다. 연식 때문이든 거래가 모자라서든 같다.
-      // 가장 좁은 범위를 실제로 볼 수 있었을 때만 넓힌 것이다. 법정동을 읽지 못한 동 주소는 처음부터 시군구라 넓힌 것이 아니다.
-      const widened = scope !== scopes[0][0] && Boolean(place.town || place.dong);
-      return { scope, picked, ageStep, lastAgeStep: steps.length - 1, maxAge, scopePenalty, townWide, widened };
+      for (const [ageStep, maxAge] of steps.entries()) {
+        const found = attempt(ageStep, maxAge, scope, pool);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+  for (const [ageStep, maxAge] of steps.entries()) {
+    for (const [scope, pool] of scopes) {
+      const found = attempt(ageStep, maxAge, scope, pool);
+      if (found) return found;
     }
   }
   return null;
+}
+
+// 고른 비교 단지 중 공고 단지와 같은 법정동(읍·면 주소는 같은 읍·면이나 리)에 있는 단지 수. 공고 위치를 모르면 null이다.
+export function localComplexCount(complexes, subject) {
+  const place = subjectLocality(subject);
+  if (!place.dong && !place.town) return null;
+  return complexes.filter((complex) => {
+    const other = parseLocality(complex.umd);
+    if (place.dong) return other.dong === place.dong;
+    return other.town === place.town || (Boolean(place.village) && other.village === place.village);
+  }).length;
+}
+
+// 근거 약함 게이트(market.evidenceGate). 비교 단지 경로에서 아래 중 하나라도 맞으면 실효 신뢰도를 하로 캡한다. 같은 단지 경로는 보지 않는다.
+// - localShare: 쓴 비교 단지 중 공고 법정동·읍면 소속 비율이 minLocalShare 미만(noLocality: 공고 주소의 법정동·읍면을 읽지 못함)
+// - scope: 고른 범위가 scopes(기본 시군구)에 있음
+// - age: 연식 단계가 maxAgeYears(15년)를 넘음(연식 무관 포함)
+// 설정이 없거나 enabled가 false면 보지 않는다.
+export function evidenceGateOf({ scoped, used, subject }, gate) {
+  const local = localComplexCount(used, subject);
+  const info = { reasons: [], local, total: used.length };
+  if (!gate || gate.enabled === false) return info;
+  if (local === null) info.reasons.push('noLocality');
+  else if (Number.isFinite(gate.minLocalShare) && used.length > 0 && local / used.length < gate.minLocalShare) info.reasons.push('localShare');
+  if (Array.isArray(gate.scopes) && gate.scopes.includes(scoped.scope)) info.reasons.push('scope');
+  if (Number.isFinite(gate.maxAgeYears) && (scoped.maxAge === null || scoped.maxAge > gate.maxAgeYears)) info.reasons.push('age');
+  return info;
 }
 
 // 보정 뒤 단지들의 중위값에서 크게 벗어난 단지를 뺀다. 짝수 개면 가운데 두 값의 평균을 중심으로 쓴다.
@@ -493,6 +565,11 @@ export function dropComplexOutliers(adjusted, comparables) {
   if (removed === 0 || removed > Math.floor(adjusted.length * comparables.outlierMaxShare)) return adjusted;
   return kept.length >= comparables.outlierMinRemaining ? kept : adjusted;
 }
+
+const meanAgeOf = (complexes) => {
+  const ages = complexes.map((complex) => complex.ageYears).filter(Number.isFinite);
+  return ages.length > 0 ? Math.round(ages.reduce((sum, age) => sum + age, 0) / ages.length) : null;
+};
 
 function estimateFromComparables(model, rows, subject, inputs, context) {
   const { market } = context;
@@ -546,11 +623,14 @@ function estimateFromComparables(model, rows, subject, inputs, context) {
     discountExceeded: safe.exceeded,
     forceLow: scoped.townWide,
   };
-  const confidence = comparableConfidence(confidenceInputs, market.confidence);
+  // 근거 약함 게이트. 걸리면 표시 신뢰도와 실효 신뢰도(조회 실패 전 값)를 모두 하로 둔다.
+  const gate = evidenceGateOf({ scoped, used: adjusted, subject }, market.evidenceGate);
+  const capped = gate.reasons.length > 0;
+  const confidence = capped ? CONFIDENCE.LOW : comparableConfidence(confidenceInputs, market.confidence);
   // 분양권·역 정보 조회 실패만 없었을 때의 신뢰도. 달라지면 조회 실패로 내려간 것이다.
   // 비교 단지가 적거나 퍼짐이 크거나 범위를 넓힌 것 같은 자료 문제는 그대로 둔다.
   const lookupFailed = !inputs.presaleOk || (stationLookupFailed && stationState === STATION.NO_DATA);
-  const withoutFailure = lookupFailed
+  const withoutFailure = lookupFailed && !capped
     ? comparableConfidence({ ...confidenceInputs, presaleOk: true, stationState: stationLookupFailed && stationState === STATION.NO_DATA ? STATION.USED : stationState }, market.confidence)
     : confidence;
   return {
@@ -565,6 +645,13 @@ function estimateFromComparables(model, rows, subject, inputs, context) {
       kind: 'comparables',
       scope: scoped.scope,
       maxAge: scoped.maxAge,
+      ageStep: scoped.ageStep,
+      // 근거 약함 게이트에 걸린 까닭(없으면 빈 목록)과 쓴 비교 단지 중 공고 법정동·읍면 소속 단지 수(local/total, 위치를 모르면 local null)
+      gate: gate.reasons,
+      local: gate.local,
+      total: gate.total,
+      // 비교 단지의 평균 연식(년, 아는 단지만). 시세 출처 줄에 신축·구축을 적는다.
+      meanAge: meanAgeOf(adjusted),
       townWide: scoped.townWide,
       widened: scoped.widened,
       crossWard: Boolean(inputs.crossWard),
@@ -612,13 +699,14 @@ export function matchApartment(complex, directory, market) {
 }
 
 // 역 정보를 조회할 단지 목록. 실제 비교에 쓸 단지만 고르고, 같은 단지 거래로 값이 정해지는 주택형은 뺀다.
-export function lookupCandidates({ models, rows, subject, lotto, market, today }) {
+export function lookupCandidates({ models, rows, subject, windows = [], lotto, market, today }) {
   const context = { market, lotto, today };
   const seen = new Map();
   for (const model of models) {
     if (!(model.area > 0) || !(model.price > 0)) continue;
-    const same = sameComplexRows(rows, subject, model.area, context);
-    if (unitsOf(same, context).length >= market.sameComplex.minSamples) continue;
+    // 기본 창의 같은 단지 추정만 비교 단지를 쓰지 않는다. 넓힌 창의 같은 단지 추정은 비교 단지 추정과 겨루므로(chooseCandidate) 조회한다.
+    const same = sameComplexCandidate(model, rows, subject, windows, { market, lotto, presaleOk: true }, context);
+    if (same && !(same.basis.windowStep > 0)) continue;
     const scoped = selectComparables(groupComplexes(rows, model.area, context), subject, context);
     for (const complex of scoped?.picked ?? []) {
       const known = seen.get(complex.key);
@@ -665,7 +753,49 @@ export const qualifiesAsLotto = (candidate, lotto) => effectiveConfidence(candid
 // 신뢰도 중 이상이면서 로또 조건을 모두 넘는 주택형 중 마진이 가장 큰 것을 돌려준다. 없으면 전체에서 마진이 가장 큰 것이다.
 // preferConfident이면 그 사이에 신뢰도 중 이상 주택형 중 마진이 가장 큰 것을 둔다. 신뢰도 하인 주택형의 마진이 더 커도
 // 근거가 더 단단한 중 이상 주택형을 가리지 않게 한다.
-export function estimateBestMargin({ models, rows, subject, stations = new Map(), stationLookupFailed = false, presaleOk = true, crossWard = false, preferConfident = false, lotto, market, today }) {
+// windows는 같은 단지 표본이 모자랄 때 넓혀 볼 조회 창이다. [{ months, rows, presaleOk }]를 짧은 창부터 준다(rows는 그 창으로 거른 전체 거래).
+// 주택형마다 기본 창(rows)의 같은 단지 표본이 market.sameComplex.minSamples 미만이면 다음 창을 보고, 창을 넓힐 때마다 신뢰도를 한 단계 내린다.
+// 비교 단지 경로는 늘 기본 창(rows)으로만 계산한다. 넓힌 창에서 찾은 같은 단지 추정은 비교 단지 추정과 겨룬다(chooseCandidate).
+function sameComplexCandidate(model, rows, subject, windows, { market, lotto, presaleOk }, context) {
+  const base = estimateFromSameComplex(model, sameComplexRows(rows, subject, model.area, context), { market, presaleOk, windowMonths: lotto.tradeMonths }, context);
+  if (base) return base;
+  for (const [index, window] of windows.entries()) {
+    const windowContext = { ...context, lotto: { ...lotto, tradeMonths: window.months } };
+    const same = sameComplexRows(window.rows, subject, model.area, windowContext);
+    const found = estimateFromSameComplex(model, same, { market, presaleOk: window.presaleOk ?? presaleOk, windowMonths: window.months, windowStep: index + 1 }, windowContext);
+    if (found) return found;
+  }
+  return null;
+}
+
+const CONFIDENCE_RANK = { [CONFIDENCE.LOW]: 0, [CONFIDENCE.MID]: 1, [CONFIDENCE.HIGH]: 2 };
+const confidenceRank = (candidate) => CONFIDENCE_RANK[effectiveConfidence(candidate)] ?? -1;
+
+// 주택형 하나의 추정을 같은 단지 경로와 비교 단지 경로 중에서 고른다.
+// - 기본 창(lotto.tradeMonths)의 같은 단지 추정은 예전처럼 그대로 쓴다.
+// - 넓힌 창(12·24개월)에서만 찾은 같은 단지 추정은 오래된 거래라 지금 시세와 멀 수 있다. 비교 단지 추정도 계산해 실효 신뢰도
+//   (조회 실패로만 내려간 값은 되돌린 값)가 높은 쪽을 쓰고, 같으면 같은 단지를 쓴다. 오래된 같은 단지 거래 몇 건이 최근 비교 단지의
+//   중 신뢰도 추정을 덮어 로또가 알림 없이 아님으로 바뀌던 것을 막는다.
+// 두 경로를 겨뤘으면 고른 쪽의 basis.contest에 이긴 경로와 두 신뢰도를 적는다. 판정에 쓰는 경로(basis.kind)는 이긴 쪽이라
+// 시세 출처 줄과 경로 건수(same_path, comparables_path)가 실제로 쓴 경로와 같다.
+function chooseCandidate(model, rows, subject, windows, inputs, context) {
+  const { market, lotto } = context;
+  const same = sameComplexCandidate(model, rows, subject, windows, { market, lotto, presaleOk: inputs.presaleOk }, context);
+  if (same && !(same.basis.windowStep > 0)) return same;
+  const comparables = estimateFromComparables(model, rows, subject, inputs, context);
+  if (!same || !comparables) return same ?? comparables;
+  const winner = confidenceRank(comparables) > confidenceRank(same) ? comparables : same;
+  const contest = {
+    winner: winner.basis.kind,
+    same: effectiveConfidence(same),
+    comparables: effectiveConfidence(comparables),
+    windowMonths: same.basis.windowMonths,
+    windowStep: same.basis.windowStep,
+  };
+  return { ...winner, basis: { ...winner.basis, contest } };
+}
+
+export function estimateBestMargin({ models, rows, subject, stations = new Map(), stationLookupFailed = false, presaleOk = true, crossWard = false, preferConfident = false, windows = [], lotto, market, today }) {
   const context = { market, lotto, today };
   const inputs = { stations, stationLookupFailed, presaleOk, crossWard };
   let best = null;
@@ -673,9 +803,7 @@ export function estimateBestMargin({ models, rows, subject, stations = new Map()
   let bestQualifying = null;
   for (const model of models) {
     if (!(model.area > 0) || !(model.price > 0)) continue;
-    const same = sameComplexRows(rows, subject, model.area, context);
-    const candidate = estimateFromSameComplex(model, same, { market, presaleOk }, context)
-      ?? estimateFromComparables(model, rows, subject, inputs, context);
+    const candidate = chooseCandidate(model, rows, subject, windows, inputs, context);
     if (!candidate) continue;
     if (!best || candidate.margin > best.margin) best = candidate;
     if (effectiveConfidence(candidate) !== CONFIDENCE.LOW && (!bestConfident || candidate.margin > bestConfident.margin)) bestConfident = candidate;
@@ -683,9 +811,37 @@ export function estimateBestMargin({ models, rows, subject, stations = new Map()
   }
   if (bestQualifying) return bestQualifying;
   if (!preferConfident) return best;
+  // 의도한 동작이다. 로또 조건을 넘는 주택형이 없으면 신뢰도 중 이상 주택형을 신뢰도 하 주택형보다 먼저 본다. 그래서 중 주택형의 작은 마진이
+  // 하 주택형의 큰 마진을 가려 근거 약함·큰 마진 알림(lotto.weakEvidenceAlert)이 가지 않을 수 있다. 같은 공고에 더 단단한 추정이 있으면
+  // 그쪽을 믿는다는 선택이고, 근거가 약한 큰 마진은 그런 추정이 없을 때만 알린다.
   // 신뢰도 중 이상 주택형의 마진이 0 이하인데 다른(신뢰도 하) 주택형의 마진이 양수면 그쪽을 본다. 마진이 양수인 하 추정은 아님이 아니라 확인 필요다.
   if (bestConfident && (bestConfident.margin > 0 || !(best.margin > 0))) return bestConfident;
   return best;
+}
+
+// 시세 상향 가능성(market.upsideCheck) 설정. months는 기본 창보다 긴 정수, minSamples는 1 이상 정수, minRatio는 1보다 큰 수여야 쓴다.
+export function upsideSettings(market, lotto) {
+  const setting = market.upsideCheck;
+  if (!isPlainObject(setting) || setting.enabled === false) return null;
+  const { months, minSamples, minRatio } = setting;
+  if (!Number.isInteger(months) || months < lotto.tradeMonths || !Number.isInteger(minSamples) || minSamples < 1 || !(Number.isFinite(minRatio) && minRatio > 1)) return null;
+  return { months, minSamples, minRatio };
+}
+
+// 시세 상향 가능성. 같은 시군구의 최근 months개월 분양권·입주권 거래 중 면적이 비슷한(lotto.areaToleranceM2) 것의 ㎡당 중위가가
+// 추정 ㎡당가의 minRatio(1.3)배 이상이면 flagged다. 비교 단지(구축 위주)가 신축 시세를 못 따라가 시세를 낮게 잡은 경우를 잡으려는 상식 검사다.
+// 같은 단지 경로는 자기 단지 거래(분양권·입주권 포함)를 이미 썼으므로 보지 않는다(null). rows는 그 창으로 거른 시군구 거래다.
+// 결과: { flagged, ratio, samples, unit } 또는 null(볼 수 없음). 표본이 minSamples 미만이면 flagged false, ratio null이다.
+export function upsideCheck({ rows, best, lotto, market }) {
+  const setting = upsideSettings(market, lotto);
+  if (!setting || !best || best.basis?.kind !== 'comparables' || !(best.area > 0) || !(best.estimate > 0)) return null;
+  const units = rows
+    .filter((row) => row.presale && row.area > 0 && row.amount > 0 && Math.abs(row.area - best.area) <= lotto.areaToleranceM2)
+    .map((row) => row.amount / row.area);
+  if (units.length < setting.minSamples) return { flagged: false, ratio: null, samples: units.length, unit: null };
+  const unit = median(units);
+  const ratio = unit / (best.estimate / best.area);
+  return { flagged: ratio >= setting.minRatio, ratio, samples: units.length, unit: Math.round(unit) };
 }
 
 // 구로 나뉜 시의 주소에 구가 없으면 시군구 코드가 여럿이다(src/sgg-codes.js의 resolveAddress). 코드마다 조회해 거래를 합친다.

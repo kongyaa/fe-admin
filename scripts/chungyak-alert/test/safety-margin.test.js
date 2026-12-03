@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { STATUS, averagePriceOf, evaluateLotto, keepPreviousLotto } from '../src/lotto.js';
-import { run } from '../src/main.js';
+import { run, selectUrgent } from '../src/main.js';
 import { buildKakaoText } from '../src/notify-kakao.js';
 import { buildProperties, createNotionStore, parseExistingPage } from '../src/notion-store.js';
 import { normalizeDetail, ENDPOINTS } from '../src/sources/applyhome.js';
@@ -44,24 +44,28 @@ test('MOLIT parsing reads the new tags and tolerates their absence', () => {
   assert.equal(parseMolitXml(xml([tradeTags({ extra: '<landLeaseholdGbn>Y</landLeaseholdGbn>' })])).rows[0].landLease, true);
 });
 
-test('presale parsing excludes 입주권, marks rows and keeps the all-dropped guard', async () => {
+test('presale parsing keeps 입주권 rows marked ipju, marks rows and keeps the all-dropped guard', async () => {
   const parsed = parsePresaleXml(xml([
     tradeTags({ extra: '<ownershipGbn>분</ownershipGbn>' }),
     tradeTags({ name: '입주권단지', extra: '<ownershipGbn>입</ownershipGbn>' }),
     tradeTags({ name: '해제', extra: '<ownershipGbn>분</ownershipGbn><cdealType>O</cdealType>' }),
     tradeTags({ name: '구분없음' }),
   ]));
-  assert.deepEqual(parsed.rows.map((row) => row.aptName), ['비교단지', '구분없음']);
+  assert.deepEqual(parsed.rows.map((row) => row.aptName), ['비교단지', '입주권단지', '구분없음']);
   assert.ok(parsed.rows.every((row) => row.presale));
-  assert.equal(parsed.excluded, 1);
+  // 입주권 행만 ipju로 표시한다. 비교 단지 경로는 이 표시로 입주권을 뺀다(src/market-estimate.js의 groupComplexes).
+  assert.deepEqual(parsed.rows.map((row) => row.ipju === true), [false, true, false]);
+  assert.equal(parsed.excluded, 0);
   assert.equal(parsed.cancelled, 1);
 
   const month = (body) => fetchPresaleMonth({ key: 'k', lawdCode: '1', dealYm: '2', sleep: noSleep, fetch: async () => new Response(body) });
   await assert.rejects(month(xml(['<other>1</other>'])), { kind: 'presale_parse' });
   await assert.rejects(month('<OpenAPI_ServiceResponse/>'), { kind: 'presale_parse' });
   await assert.rejects(month(xml([], '30')), { kind: 'presale_result_30' });
-  // 입주권만 있는 달은 태그 문제가 아니다.
-  assert.deepEqual(await month(xml([tradeTags({ extra: '<ownershipGbn>입</ownershipGbn>' })])), []);
+  // 입주권만 있는 달도 행이 나온다(태그 문제가 아니다).
+  const ipjuOnly = await month(xml([tradeTags({ extra: '<ownershipGbn>입</ownershipGbn>' })]));
+  assert.equal(ipjuOnly.length, 1);
+  assert.equal(ipjuOnly[0].ipju, true);
   // 매매 쪽 가드도 그대로다.
   await assert.rejects(fetchMonth({ key: 'k', lawdCode: '1', dealYm: '2', sleep: noSleep, fetch: async () => new Response(xml(['<other>1</other>'])) }), { kind: 'molit_parse' });
 });
@@ -685,8 +689,10 @@ test('a 로또 needs at least 중 confidence; a 하 estimate with a big margin i
   assert.equal(weak.confidence, '하');
   assert.ok(weak.margin >= config.lotto.minMarginManwon);
   assert.equal(weak.status, STATUS.CHECK);
-  assert.ok(weak.reason.startsWith('시세 근거가 약함(신뢰도 하); 안전 마진'), weak.reason);
-  assert.ok(weak.shortReason.startsWith('시세 근거가 약함(신뢰도 하); 안전 마진'));
+  // 마진이 근거 약함 알림 기준(1억, 20%)을 넘어 알림 대상 표시가 붙는다. 카카오톡용 짧은 근거는 마진을 앞에 둔다.
+  assert.equal(weak.weakEvidenceAlert, true);
+  assert.ok(weak.reason.startsWith('시세 근거가 약함(신뢰도 하); 근거 약함·큰 마진 알림 대상; 안전 마진'), weak.reason);
+  assert.ok(weak.shortReason.startsWith('안전 마진') && weak.shortReason.endsWith('; 시세 근거가 약함(신뢰도 하)'), weak.shortReason);
   const firm = await evaluate(apt(), { trades: two });
   assert.equal(firm.confidence, '중');
   assert.equal(firm.status, STATUS.LOTTO);
@@ -1488,8 +1494,8 @@ test('lotto_demoted counts rows that were 로또 and now compute 아님 or 대�
   assert.ok((await count({ store: fakeStore(wasLotto()), trades: lowPrice })).includes('lotto_demoted=1'));
   assert.ok((await count({ store: fakeStore(wasLotto()), rows: [aptRow({ HOUSE_NM: '토지임대부 단지' })] })).includes('lotto_demoted=1'));
   assert.ok((await count({ store: fakeStore(wasLotto()), trades: highPrice, kakaoSent: 1 })).includes('lotto_demoted=0'));
-  // 신뢰도 하는 마진이 커도(확인 필요) 작아도(아님) 이전 로또를 유지하지 않고 알림도 없다.
-  assert.ok((await count({ store: fakeStore(wasLotto()), trades: weakHigh })).includes('lotto_demoted=1'));
+  // 신뢰도 하는 마진이 커도(확인 필요) 작아도(아님) 이전 로또를 유지하지 않는다. 마진이 크면 로또 알림이 아니라 근거 약함 알림 한 건이 간다.
+  assert.ok((await count({ store: fakeStore(wasLotto()), trades: weakHigh, kakaoSent: 1 })).includes('lotto_demoted=1'));
   assert.ok((await count({ store: fakeStore(wasLotto()), trades: weakLow })).includes('lotto_demoted=1'));
   assert.ok((await count({ store: fakeStore(wasLotto({ lotto: '아님' })), trades: lowPrice })).includes('lotto_demoted=0'));
   assert.ok((await count({ store: fakeStore(), trades: lowPrice })).includes('lotto_demoted=0'));
@@ -1512,11 +1518,12 @@ test('a 하 estimate no longer keeps a previous 로또: it becomes 아님 or 확
   assert.equal(weak.kakao.length, 0);
   assert.ok(summaryLine(weak).includes('lotto_demoted=1'));
 
-  // 마진이 큰 하 추정은 확인 필요다. 알림은 없고 건수만 남는다.
+  // 마진이 큰 하 추정은 확인 필요다. 로또 알림은 없고, 근거 약함·큰 마진 알림만 간다.
   const bigMargin = harness({ store: fakeStore(wasLotto), fetch: worldFetch({ trades: [tradeTags({ name: '가단지', jibun: '100', amount: '300,000' })] }).fetch });
   assert.equal(await run({ env: bigMargin.env, deps: bigMargin.deps }), 0);
   assert.equal(bigMargin.store.state.upserts[0].evaluation.status, '확인 필요');
-  assert.equal(bigMargin.kakao.length, 0);
+  assert.equal(bigMargin.kakao.length, 1);
+  assert.ok(bigMargin.kakao[0].text.startsWith('[로또 후보·근거 약함] '), bigMargin.kakao[0].text);
   assert.ok(summaryLine(bigMargin).includes('lotto_demoted=1 check_needed=1'));
 
   // 이전 기록이 로또가 아니면 그대로 아님이다.
@@ -1601,20 +1608,84 @@ test('a notice with a 하 large type and a 중 small type that qualifies is 로�
   assert.equal(result.status, STATUS.LOTTO);
   assert.ok(result.reason.startsWith('안전 마진'), result.reason);
   assert.ok(result.reason.includes('059A'));
-  // 아무 주택형도 기준을 넘지 못하면 하인 주택형의 안내가 그대로 나온다.
+  // 아무 주택형도 기준을 넘지 못하면 하인 주택형의 안내가 그대로 나온다. 마진이 커서 근거 약함 알림 대상이다.
   const none = await evaluate(apt(), { trades: large, models: [{ houseType: '084A', area: 84, price: 100000 }] });
   assert.equal(none.status, STATUS.CHECK);
-  assert.ok(none.reason.startsWith('시세 근거가 약함(신뢰도 하); 안전 마진'), none.reason);
+  assert.ok(none.reason.startsWith('시세 근거가 약함(신뢰도 하); 근거 약함·큰 마진 알림 대상; 안전 마진'), none.reason);
 });
 
-test('a weak estimate does not create a 로또 for a new row in a full run, it is 확인 필요', async () => {
+test('a weak estimate does not create a 로또 for a new row in a full run, it is 확인 필요 with a weak-evidence alert', async () => {
   const oneComplex = [tradeTags({ name: '가단지', jibun: '100', amount: '300,000' })];
   const h = harness({ fetch: worldFetch({ trades: oneComplex }).fetch });
   assert.equal(await run({ env: h.env, deps: h.deps }), 0);
   const value = h.store.state.upserts[0].evaluation;
   assert.equal(value.status, '확인 필요');
+  assert.equal(value.grade, '판정 보류');
   assert.equal(value.confidence, '하');
+  // 마진이 아주 커서 로또 알림이 아니라 근거 약함 알림이 간다.
+  assert.equal(h.kakao.length, 1);
+  assert.ok(h.kakao[0].text.startsWith('[로또 후보·근거 약함] '), h.kakao[0].text);
+  assert.ok(summaryLine(h).includes(' urgent=1 weak_evidence_alert=1 '), summaryLine(h));
+});
+
+// ---- 근거 약함·큰 마진 알림의 일반 실행(합성 값) ----
+
+const weakBigTrades = [tradeTags({ name: '가단지', jibun: '100', amount: '300,000' })];
+
+test('a weak-evidence alert is sent once with its own header and takes the place of an interest alert', async () => {
+  // 관심을 체크한 행이라 오늘 관심 알림도 갈 공고다. 근거 약함 알림을 보냈으면 관심 알림은 다시 보내지 않는다.
+  const stored = new Map([['7-7', { id: 'x', key: '7-7', lotto: null, interest: true, start: THU, end: THU, urgentDate: null }]]);
+  const h = harness({ store: fakeStore(stored), fetch: worldFetch({ trades: weakBigTrades }).fetch });
+  assert.equal(await run({ env: h.env, deps: h.deps }), 0);
+  assert.equal(h.kakao.length, 1);
+  assert.ok(h.kakao[0].text.startsWith('[로또 후보·근거 약함] 비밀공고단지\n'), h.kakao[0].text);
+  assert.ok(h.kakao[0].text.includes('\n시세 근거 약함(판정 보류), 시세 직접 확인\n'), h.kakao[0].text);
+  assert.deepEqual(h.store.state.stamps, [{ id: 'page-7-7', date: THU }]);
+  assert.ok(summaryLine(h).includes(' urgent=1 weak_evidence_alert=1 interest=0 '), summaryLine(h));
+  // 로그에는 건수만 남고 공고 이름은 없다.
+  assert.ok(!h.logs.join('\n').includes('비밀공고단지'));
+});
+
+test('a stored weak-evidence row that is carried without re-evaluation still alerts on its start day', async () => {
+  // 저장된 접수 종료일이 지나 다시 판정하지 않는 행(일정이 늦춰졌는데 저장 값이 예전 날짜인 경우). 등급 열은 판정 보류라 판별 불가로 읽히고,
+  // 판별 근거의 표시로 읽은 weakEvidenceAlert가 확인 필요와 알림 대상을 되살린다.
+  const carried = (extra) => new Map([['7-7', { id: 'x', key: '7-7', lotto: STATUS.UNDETERMINED, urgentDate: null, end: '2026-11-04', ...extra }]]);
+  const h = harness({ store: fakeStore(carried({ weakEvidenceAlert: true })), fetch: worldFetch({ trades: weakBigTrades }).fetch });
+  assert.equal(await run({ env: h.env, deps: h.deps }), 0);
+  assert.deepEqual(h.store.state.upserts, []);
+  assert.equal(h.kakao.length, 1);
+  assert.ok(h.kakao[0].text.startsWith('[로또 후보·근거 약함] '), h.kakao[0].text);
+  assert.deepEqual(h.store.state.stamps, [{ id: 'x', date: THU }]);
+  // 표시 없는 판정 보류 행은 알리지 않는다.
+  const plain = harness({ store: fakeStore(carried({ weakEvidenceAlert: false })), fetch: worldFetch({ trades: weakBigTrades }).fetch });
+  assert.equal(await run({ env: plain.env, deps: plain.deps }), 0);
+  assert.equal(plain.kakao.length, 0);
+});
+
+test('a lookup failure keeps a stored weak-evidence alert, as it keeps a stored 로또', async () => {
+  const molitDown = (base) => async (url, init) => (String(url).includes('RTMSDataSvcAptTrade') ? new Response('down', { status: 500 }) : base(url, init));
+  const stored = (extra) => new Map([['7-7', { id: 'x', key: '7-7', lotto: STATUS.UNDETERMINED, urgentDate: null, end: THU, ...extra }]]);
+  const h = harness({ store: fakeStore(stored({ weakEvidenceAlert: true })), fetch: molitDown(worldFetch({ trades: weakBigTrades }).fetch) });
+  await run({ env: h.env, deps: h.deps });
+  const [{ evaluation, properties }] = h.store.state.upserts;
+  assert.equal(evaluation.status, STATUS.CHECK);
+  assert.equal(evaluation.weakEvidenceAlert, true);
+  assert.equal(properties['청약 등급'].select.name, '판정 보류');
+  assert.ok(evaluation.reason.startsWith('이전 판별 유지(근거 약함·큰 마진 알림 대상) (이번 실행: '), evaluation.reason);
+  assert.equal(h.kakao.length, 1);
+  assert.ok(h.kakao[0].text.startsWith('[로또 후보·근거 약함] '), h.kakao[0].text);
+  // 표시 없는 행은 유지할 것이 없어 판별 불가 그대로다.
+  const plain = harness({ store: fakeStore(stored({})), fetch: molitDown(worldFetch({ trades: weakBigTrades }).fetch) });
+  await run({ env: plain.env, deps: plain.deps });
+  assert.equal(plain.store.state.upserts[0].evaluation.status, STATUS.UNDETERMINED);
+  assert.equal(plain.kakao.length, 0);
+});
+
+test('dry-run counts weak-evidence alert candidates inside urgent_candidates and sends nothing', async () => {
+  const h = harness({ fetch: worldFetch({ trades: weakBigTrades }).fetch, argv: ['--dry-run'] });
+  assert.equal(await run({ argv: h.argv, env: h.env, deps: h.deps }), 0);
   assert.equal(h.kakao.length, 0);
+  assert.ok(h.logs.some((line) => line.startsWith('dry-run lotto=0 check_needed=1 ') && line.includes(' urgent_candidates=1 weak_alert_candidates=1')), h.logs.join('|'));
 });
 
 test('dry-run applies the same lookup-failure protection as a normal run', async () => {
@@ -2077,7 +2148,7 @@ test('dry-run sends and archives nothing and logs only the candidate count', asy
   assert.ok(h.logs.includes('dry-run unapplicable_archive_candidates=1'), h.logs.join('|'));
   assert.ok(summaryOf(h).includes(' unapplicable_skipped=1 unapplicable_region=0 unapplicable_ended=1 unapplicable_archived=0 unapplicable_kept_interest=1'), summaryOf(h));
   // 뺀 8-8은 로또 후보가 아니고, 관심으로 남긴 9-9는 로또이지만 추천 전형이 없어 긴급 알림 후보가 아니다.
-  assert.ok(h.logs.includes('dry-run lotto=2 check_needed=0 grade_lotto=2 grade_consider=0 grade_no_margin=0 grade_pass=0 grade_hold=0 urgent_candidates=1 interest_candidates=0'), h.logs.join('|'));
+  assert.ok(h.logs.includes('dry-run lotto=2 check_needed=0 grade_lotto=2 grade_consider=0 grade_no_margin=0 grade_pass=0 grade_hold=0 urgent_candidates=1 weak_alert_candidates=0 interest_candidates=0'), h.logs.join('|'));
   // 로그에는 공고 이름이 없다.
   assert.ok(!h.logs.join('\n').includes('끝난공고단지'));
 });
@@ -2238,7 +2309,7 @@ test('without a profile the stored recommended date is used, and without one the
 test('the molit client reports tag tallies without names', async () => {
   const client = createMolitClient({ key: 'k', sleep: noSleep, fetch: async () => new Response(xml(['<dealAmount>1</dealAmount><excluUseAr>84</excluUseAr>', tradeTags()])) });
   await client.getTrades('11680', ['202610']);
-  assert.deepEqual(client.stats(), { rows: 2, noFloor: 1, noDate: 1, noDealing: 1, noJibun: 1, noSeq: 2, noOwnership: 0, umdFormats: { town: 0, village: 0, dong: 1, other: 1 } });
+  assert.deepEqual(client.stats(), { rows: 2, noFloor: 1, noDate: 1, noDealing: 1, noJibun: 1, noSeq: 2, noOwnership: 0, ipju: 0, umdFormats: { town: 0, village: 0, dong: 1, other: 1 } });
 });
 
 test('the workflow keeps the Kakao key only for the token refresh step', () => {
@@ -2290,11 +2361,13 @@ test('a trigger notice with a 하 estimate from a wide scope is 확인 필요 an
   const farTrades = [tradeTags({ name: '합성먼단지', umd: '다산동', jibun: '9', amount: '132,300' })];
   const h = harness({ fetch: worldFetch({ rows: [row], trades: farTrades }).fetch });
   assert.equal(await run({ env: h.env, deps: h.deps }), 0);
-  assert.equal(h.kakao.length, 0);
+  // 마진(2.8억, 27.5%)이 근거 약함 알림 기준(1억, 20%)을 넘어 로또 알림이 아니라 근거 약함 알림이 간다.
+  assert.equal(h.kakao.length, 1);
+  assert.ok(h.kakao[0].text.startsWith('[로또 후보·근거 약함] '), h.kakao[0].text);
   const [{ evaluation }] = h.store.state.upserts;
   assert.equal(evaluation.status, '확인 필요');
   assert.equal(evaluation.confidence, '하');
-  assert.ok(evaluation.reason.startsWith('분양가상한제 적용 해당이나 시세 근거가 약함(신뢰도 하, 비교 범위 확대(같은 읍·면 단지 없어 시군구)); '), evaluation.reason);
+  assert.ok(evaluation.reason.startsWith('분양가상한제 적용 해당이나 시세 근거가 약함(신뢰도 하, 비교 범위 확대(같은 읍·면 단지 없어 시군구)); 근거 약함·큰 마진 알림 대상; '), evaluation.reason);
   assert.ok(summaryLine(h).includes(' check_needed=1 '), summaryLine(h));
 });
 
@@ -2312,7 +2385,7 @@ test('dry-run logs the 확인 필요 count with the candidate counts and sends n
   h.deps.store = undefined;
   assert.equal(await run({ argv: h.argv, env: { DATA_GO_KR_KEY: DATA_SECRET }, deps: h.deps }), 0);
   assert.equal(h.kakao.length, 0);
-  assert.ok(h.logs.includes('dry-run lotto=0 check_needed=1 grade_lotto=0 grade_consider=0 grade_no_margin=1 grade_pass=0 grade_hold=0 urgent_candidates=0'), h.logs.join('|'));
+  assert.ok(h.logs.includes('dry-run lotto=0 check_needed=1 grade_lotto=0 grade_consider=0 grade_no_margin=1 grade_pass=0 grade_hold=0 urgent_candidates=0 weak_alert_candidates=0'), h.logs.join('|'));
   assert.ok(!h.logs.join('\n').includes('비밀공고단지'));
 });
 
@@ -2361,7 +2434,7 @@ test('dry-run counts a stored 로또 that became 확인 필요 as demoted, from 
   const h = harness({ store: fakeStore(wasLotto), fetch: worldFetch({ rows: [checkRow()], trades: confidentTrades('105,500') }).fetch, argv: ['--dry-run'] });
   assert.equal(await run({ argv: h.argv, env: h.env, deps: h.deps }), 0);
   assert.ok(summaryLine(h).includes(' lotto_demoted=1 check_needed=1 '), summaryLine(h));
-  assert.ok(h.logs.includes('dry-run lotto=0 check_needed=1 grade_lotto=0 grade_consider=0 grade_no_margin=1 grade_pass=0 grade_hold=0 urgent_candidates=0 interest_candidates=0'), h.logs.join('|'));
+  assert.ok(h.logs.includes('dry-run lotto=0 check_needed=1 grade_lotto=0 grade_consider=0 grade_no_margin=1 grade_pass=0 grade_hold=0 urgent_candidates=0 weak_alert_candidates=0 interest_candidates=0'), h.logs.join('|'));
   assert.equal(h.kakao.length, 0);
   assert.deepEqual(h.store.state.upserts, []);
 });
@@ -2792,4 +2865,145 @@ test('a carried 로또 row (ended per the stored date, but its notice starts a s
   // 고려로 저장된 행은 알림이 가지 않는다.
   const notLotto = await through('청약 등급', '고려');
   assert.equal(notLotto.h.kakao.length, 0);
+});
+
+// ---- 같은 단지 창 한도에 걸린 연속 실행: Notion 왕복(buildProperties → parseExistingPage)으로 잇는다(합성 값) ----
+
+// 같은 단지 창 추가 조회 한도를 1건으로 줄인 설정. 공고 단지(비밀공고단지)의 거래가 없어 넓혀야 하므로 실행마다 한도에 걸린다.
+const cappedConfig = { ...config, market: { ...config.market, sameComplex: { ...config.market.sameComplex, windowMaxCalls: 1 } } };
+const WED_NOW = '2026-11-03T22:30:00Z';
+// buildProperties가 보낸 값을 Notion이 돌려주는 모양으로 바꾼다(글은 plain_text로 읽힌다).
+const asReturned = (value) => {
+  if (value?.rich_text) return { rich_text: value.rich_text.map((part) => ({ plain_text: part.text.content })) };
+  if (value?.title) return { title: value.title.map((part) => ({ plain_text: part.text.content })) };
+  return value;
+};
+// pages(고유 키 → Notion 속성)를 실행 사이에 들고 가는 가짜 저장소. 쓰기는 Notion PATCH처럼 보낸 속성만 바꾸고, 읽기는 parseExistingPage다.
+function roundTripStore(pages, { failUpsert = false } = {}) {
+  const base = fakeStore();
+  const write = (key, properties) => pages.set(key, { ...(pages.get(key) ?? {}), ...Object.fromEntries(Object.entries(properties).map(([name, value]) => [name, asReturned(value)])) });
+  return {
+    ...base,
+    loadExisting: async () => new Map([...pages].map(([key, properties]) => [key, parseExistingPage({ id: `page-${key}`, properties })])),
+    upsert: async (item, value, previous, day) => {
+      if (failUpsert) throw new AppError('notion_http_500');
+      const properties = buildProperties(item, value, day, undefined, previous);
+      base.state.upserts.push({ key: item.key, evaluation: value, properties });
+      write(item.key, properties);
+      return `page-${item.key}`;
+    },
+    stampUrgent: async (id, date) => {
+      base.state.stamps.push({ id, date });
+      write(id.replace(/^page-/, ''), { '긴급 알림 발송일': { date: { start: date } } });
+    },
+  };
+}
+// 저장된 행 하나(공고 7-7). evaluation을 buildProperties로 쓴 값이고, extra는 그 위에 덮는 Notion 속성이다.
+const storedPages = (evaluation, extra = {}) => {
+  const notice = { key: '7-7', name: '비밀공고단지', region: '서울', typeLabel: 'APT', source: '청약홈', url: 'https://www.applyhome.co.kr/a', overallStart: THU, overallEnd: THU, stages: [{ name: '특별공급', start: THU, end: THU }] };
+  const pages = new Map();
+  pages.set('7-7', Object.fromEntries(Object.entries({ ...buildProperties(notice, evaluation, '2026-11-01'), ...extra }).map(([name, value]) => [name, asReturned(value)])));
+  return pages;
+};
+const storedLotto = { status: STATUS.LOTTO, grade: '로또청약', reason: '합성 로또 근거', estimate: 160000, margin: 30000, marginRate: 0.3, confidence: '중', judgedArea: 84 };
+const storedWeak = { status: STATUS.CHECK, grade: '판정 보류', reason: '시세 근거가 약함(신뢰도 하); 근거 약함·큰 마진 알림 대상; 합성 근거', estimate: 160000, margin: 30000, marginRate: 0.3, confidence: '하', judgedArea: 84 };
+const oneAt = (amount) => [tradeTags({ name: '가단지', jibun: '100', amount })];
+const fourAt = (amount) => ['가', '나', '다', '라'].map((name, index) => tradeTags({ name: `${name}단지`, jibun: String(100 + index), amount }));
+const cappedRun = async (pages, trades, now) => {
+  const h = harness({ store: roundTripStore(pages), fetch: worldFetch({ trades }).fetch, now });
+  h.deps.config = cappedConfig;
+  assert.equal(await run({ env: h.env, deps: h.deps }), 0);
+  assert.ok(marketLine(h).includes('same_window_capped'), marketLine(h));
+  return h;
+};
+const storedOf = (pages) => parseExistingPage({ id: 'page-7-7', properties: pages.get('7-7') });
+
+test('two capped runs: a stored 로또 that is 아님 on base comparables is dropped, one that is 확인 필요 is kept both times', async () => {
+  // 단지 4곳(신뢰도 중)의 기본 창 추정이 마진 음수(아님)다. 시세로 정한 근거라 넓힌 창을 못 읽었어도 저장된 로또를 내린다.
+  const dropped = storedPages(storedLotto);
+  const firstNot = await cappedRun(dropped, fourAt('84,000'), WED_NOW);
+  assert.equal(firstNot.store.state.upserts[0].evaluation.status, STATUS.NOT);
+  assert.equal(firstNot.store.state.upserts[0].evaluation.windowIncomplete, true);
+  assert.ok(summaryLine(firstNot).includes('lotto_demoted=1'), summaryLine(firstNot));
+  assert.notEqual(storedOf(dropped).lotto, STATUS.LOTTO);
+  const secondNot = await cappedRun(dropped, fourAt('84,000'), THU_NOW);
+  assert.equal(secondNot.store.state.upserts[0].evaluation.status, STATUS.NOT);
+  assert.equal(secondNot.kakao.length, 0);
+
+  // 단지 1곳(신뢰도 하)의 기본 창 추정은 확인 필요(마진 0.5억)다. 넓힌 창을 못 읽은 실행이라 두 번 모두 저장된 로또를 유지한다.
+  const kept = storedPages(storedLotto);
+  const first = await cappedRun(kept, oneAt('110,000'), WED_NOW);
+  const [{ evaluation, properties }] = first.store.state.upserts;
+  assert.equal(evaluation.status, STATUS.LOTTO);
+  assert.equal(evaluation.keptPrevious, true);
+  assert.ok(evaluation.reason.startsWith('이전 판별 유지 (이번 실행: '), evaluation.reason);
+  // 이번 실행의 시세 값은 보내지 않아 저장된 값이 남는다.
+  for (const name of ['안전 마진', '마진율', '추정 시세', '시세 신뢰도', '판단 주택형(㎡)', '최고 분양가']) assert.equal(Object.hasOwn(properties, name), false, name);
+  assert.ok(summaryLine(first).includes('lotto_demoted=0'), summaryLine(first));
+  assert.deepEqual([storedOf(kept).lotto, storedOf(kept).margin, storedOf(kept).marginRate], [STATUS.LOTTO, 30000, 0.3]);
+  // 다음 날(접수 시작일) 실행도 한도에 걸려 유지하고 알린다. 알림의 근거는 저장된 마진이고 이번 실행의 0.5억이 아니다.
+  const second = await cappedRun(kept, oneAt('110,000'), THU_NOW);
+  assert.equal(second.store.state.upserts[0].evaluation.status, STATUS.LOTTO);
+  assert.equal(second.kakao.length, 1);
+  assert.ok(second.kakao[0].text.startsWith('[로또 청약] 비밀공고단지\n'), second.kakao[0].text);
+  assert.ok(second.kakao[0].text.includes('저장된 안전 마진 3.0억, 마진율 30%(분양가 대비); 이전 판별 유지 (이번 실행: 같은 단지 넓힌 창 못 읽음)'), second.kakao[0].text);
+  assert.ok(!second.kakao[0].text.includes('0.5억'), second.kakao[0].text);
+  assert.deepEqual([storedOf(kept).margin, storedOf(kept).marginRate], [30000, 0.3]);
+});
+
+test('a weak-evidence row stored at 3억 / 30% stays eligible through two lookup-failed runs', async () => {
+  // 넓힌 창을 못 읽은 실행의 기본 창 추정은 0.5억·5%(근거 약함 기준 미달)다. 이 값이 저장된 마진을 덮으면 다음 실행의 재확인(storedWeakAlert)이
+  // 알림 대상을 끊는다. 유지한 판정은 시세 값을 쓰지 않으므로 둘째 실행에서도 알림 대상이다.
+  const pages = storedPages(storedWeak);
+  assert.equal(storedOf(pages).weakEvidenceAlert, true);
+  const first = await cappedRun(pages, oneAt('110,000'), WED_NOW);
+  const [{ evaluation, properties }] = first.store.state.upserts;
+  assert.equal(evaluation.status, STATUS.CHECK);
+  assert.equal(evaluation.weakEvidenceAlert, true);
+  assert.equal(evaluation.keptPrevious, true);
+  assert.equal(properties['청약 등급'].select.name, '판정 보류');
+  assert.equal(Object.hasOwn(properties, '안전 마진'), false);
+  assert.equal(Object.hasOwn(properties, '마진율'), false);
+  const between = storedOf(pages);
+  assert.deepEqual([between.weakEvidenceAlert, between.margin, between.marginRate], [true, 30000, 0.3]);
+
+  const second = await cappedRun(pages, oneAt('110,000'), THU_NOW);
+  assert.equal(second.store.state.upserts[0].evaluation.weakEvidenceAlert, true);
+  assert.equal(second.kakao.length, 1);
+  assert.ok(second.kakao[0].text.startsWith('[로또 후보·근거 약함] 비밀공고단지\n'), second.kakao[0].text);
+  assert.ok(second.kakao[0].text.includes('저장된 안전 마진 3.0억, 마진율 30%(분양가 대비)'), second.kakao[0].text);
+  assert.ok(!second.kakao[0].text.includes('0.5억'), second.kakao[0].text);
+  assert.deepEqual(second.store.state.stamps, [{ id: 'page-7-7', date: THU }]);
+});
+
+test('a same-day weak → 로또 upgrade alerts once from a round-tripped row; only a failed upsert lets the next run repeat it', async () => {
+  // 오전 실행이 근거 약함 알림을 보내고 발송일을 적은 행. 저장된 판별 근거의 표시로 읽힌다.
+  const morning = () => storedPages(storedWeak, { '긴급 알림 발송일': { date: { start: THU } } });
+  const pages = morning();
+  assert.deepEqual([storedOf(pages).weakEvidenceAlert, storedOf(pages).urgentDate], [true, THU]);
+  // 저녁 실행은 단지 4곳(신뢰도 중)으로 로또다. 발송일이 오늘이어도 [로또 청약]을 한 번 보낸다.
+  const evening = harness({ store: roundTripStore(pages), fetch: worldFetch().fetch });
+  assert.equal(await run({ env: evening.env, deps: evening.deps }), 0);
+  assert.equal(evening.store.state.upserts[0].evaluation.status, STATUS.LOTTO);
+  assert.equal(evening.kakao.length, 1);
+  assert.ok(evening.kakao[0].text.startsWith('[로또 청약] 비밀공고단지\n'), evening.kakao[0].text);
+  // upsert가 행을 로또로 써 표시가 지워졌으므로 같은 날 다음 실행은 보내지 않는다.
+  assert.deepEqual([storedOf(pages).lotto, storedOf(pages).weakEvidenceAlert], [STATUS.LOTTO, false]);
+  const later = harness({ store: roundTripStore(pages), fetch: worldFetch().fetch });
+  assert.equal(await run({ env: later.env, deps: later.deps }), 0);
+  assert.equal(later.kakao.length, 0);
+
+  // 한 실행 안에서는 같은 공고에 한 번만 예외를 둔다.
+  const stored = storedOf(morning());
+  const record = { notice: { key: stored.key, region: stored.region, stages: [{ name: '특별공급', start: THU, end: THU }] }, status: STATUS.LOTTO, weakUpgrade: stored.weakEvidenceAlert, urgentDate: stored.urgentDate };
+  assert.equal(selectUrgent([record, { ...record }], THU, config.alertRegions).length, 1);
+
+  // upsert가 실패하면 표시가 남아 같은 날 다음 실행이 한 번 더 보낸다. 놓치는 것보다 낫다고 받아들인 동작이다.
+  const failed = morning();
+  for (const attempt of [1, 2]) {
+    const h = harness({ store: roundTripStore(failed, { failUpsert: true }), fetch: worldFetch().fetch });
+    await run({ env: h.env, deps: h.deps });
+    assert.equal(h.kakao.length, 1, `attempt ${attempt}`);
+    assert.equal(storedOf(failed).weakEvidenceAlert, true);
+  }
 });

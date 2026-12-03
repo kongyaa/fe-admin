@@ -187,20 +187,38 @@ export async function fetchOdcloudAll({ fetch, key, op, params = {}, sleep, fetc
   throw new AppError('applyhome_page_limit');
 }
 
-export async function collectApplyhome({ fetch, key, today, lookbackDays, sleep, endpoints = ENDPOINTS }) {
+// 재시도 대기 목록(밀리초). 배열의 길이가 재시도 횟수다. 형식이 틀리면 재시도하지 않는다.
+const retryDelays = (value) => (Array.isArray(value) && value.every((ms) => Number.isFinite(ms) && ms >= 0) ? value : []);
+
+// emptyRetry({ kinds, delaysMs })가 있으면 그 종류(apt, remainder, arbitrary 등)의 조회가 오류 없이 0건일 때 delaysMs만큼 쉬고 다시 읽는다.
+// 청약홈이 오류 없이 한 종류를 통째로 비워 돌려준 때가 있었다(감사 하네스에서 잔여세대 71건이 0건). 그래도 비면 emptyKinds에 담는다.
+// 빈 종류는 오류가 아니라 errors에는 넣지 않는다. 부르는 쪽(main)이 건수(collect_empty_*)를 남기고 주간 메일을 미룬다.
+export async function collectApplyhome({ fetch, key, today, lookbackDays, sleep, endpoints = ENDPOINTS, emptyRetry = null }) {
   const from = addDays(today, -lookbackDays);
   const notices = [];
   const errors = [];
+  const emptyKinds = [];
+  const retryKinds = new Set(Array.isArray(emptyRetry?.kinds) ? emptyRetry.kinds : []);
+  const delays = retryDelays(emptyRetry?.delaysMs);
   for (const endpoint of endpoints) {
     try {
       const value = endpoint.dateFormat === 'compact' ? from.replace(/-/g, '') : from;
-      const rows = await fetchOdcloudAll({
+      const read = () => fetchOdcloudAll({
         fetch,
         key,
         op: endpoint.op,
         params: { 'cond[RCRIT_PBLANC_DE::GTE]': value },
         sleep,
       });
+      let rows = await read();
+      if (retryKinds.has(endpoint.kind)) {
+        for (const delay of delays) {
+          if (rows.length > 0) break;
+          await sleep(delay);
+          rows = await read();
+        }
+        if (rows.length === 0) emptyKinds.push(endpoint.kind);
+      }
       for (const row of rows) {
         const notice = normalizeDetail(endpoint, row);
         // 서버 필터 형식이 어긋나도 결과가 같도록 클라이언트에서도 거른다.
@@ -210,7 +228,7 @@ export async function collectApplyhome({ fetch, key, today, lookbackDays, sleep,
       errors.push(safeError(error));
     }
   }
-  return { notices, errors, failedAll: errors.length === endpoints.length };
+  return { notices, errors, failedAll: errors.length === endpoints.length, emptyKinds };
 }
 
 // 주택형 행의 공고 관리번호가 있으면 요청한 공고의 것이어야 한다. 서버 필터가 어긋나도 다른 공고의 주택형이 섞이지 않게 한다.
@@ -233,14 +251,39 @@ export async function fetchModels(notice, { fetch, key, sleep, fetchOptions }) {
   return rows.filter(ownModel(notice)).map(normalizeModel);
 }
 
+const hasPricedModel = (models) => models.some((model) => model.area > 0 && model.price > 0);
+
 // 실행마다 하나씩 만든다. 첫 시간 초과나 네트워크 실패 뒤에는 잡 제한 시간을 아끼려고 호출하지 않는다.
 // fetchOptions는 이 조회기의 모든 호출에 쓴다. 판정용과 분양가 사실용은 조회기를 따로 만들어 장애 상태를 나눈다.
-export function createModelLookup({ fetch, key, sleep, fetchOptions }) {
+// emptyRetryMs(밀리초 목록)가 있으면 분양가가 있는 주택형이 하나도 없을 때 그만큼 쉬고 다시 읽는다(빈 응답이 이어진 때가 있었다).
+// 재시도 뒤에도 행이 하나도 없으면 applyhome_models_empty를 던진다. 행은 있지만 분양가가 없으면 그대로 돌려준다.
+// 빈 응답을 조회 실패로 볼지(저장된 값과 이전 로또를 둠) 자료 없음으로 볼지는 부르는 쪽이 저장된 분양가로 가른다(src/lotto.js의 evaluateLotto).
+// emptyBreaker(기본 3)번 연이어 비면 이번 실행의 나머지 조회는 쉬며 다시 읽지 않고 한 번만 읽는다. 그 뒤의 빈 응답은 error.breaker가 true이고
+// 장애로 본다(조회 실패). 철회된 공고마다 대기(2초+5초)와 호출 3번이 쌓이지 않게 한다. 빈 응답이 아닌 응답은 연속 횟수를 0으로 되돌린다.
+export function createModelLookup({ fetch, key, sleep, fetchOptions, emptyRetryMs = null, emptyBreaker = 3 }) {
   let outage = null;
+  const delays = retryDelays(emptyRetryMs);
+  const breakerAt = Number.isInteger(emptyBreaker) && emptyBreaker > 0 ? emptyBreaker : null;
+  let emptyStreak = 0;
+  let tripped = false;
   return async (notice) => {
     if (outage) throw outage;
     try {
-      return await fetchModels(notice, { fetch, key, sleep, fetchOptions });
+      let models = await fetchModels(notice, { fetch, key, sleep, fetchOptions });
+      if (emptyRetryMs === null) return models;
+      const breaker = tripped;
+      for (const delay of breaker ? [] : delays) {
+        if (hasPricedModel(models)) break;
+        await sleep(delay);
+        models = await fetchModels(notice, { fetch, key, sleep, fetchOptions });
+      }
+      if (models.length === 0) {
+        emptyStreak += 1;
+        if (breakerAt !== null && emptyStreak >= breakerAt) tripped = true;
+        throw Object.assign(new AppError('applyhome_models_empty'), { breaker });
+      }
+      emptyStreak = 0;
+      return models;
     } catch (error) {
       if (error.kind === 'applyhome_timeout' || error.kind === 'applyhome_network') outage = error;
       throw error;

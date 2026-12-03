@@ -597,12 +597,13 @@ test('a non-trigger APT picks the same type as a trigger, and a weak estimate no
   assert.equal(confident.confidence, '중');
   assert.equal(confident.margin, 4400);
 
-  // 신뢰도 하 추정만 있으면 마진이 커도 확인 필요이고, 저장된 로또는 유지하지 않는다.
+  // 신뢰도 하 추정만 있으면 마진이 커도 확인 필요이고, 저장된 로또는 유지하지 않는다. 마진이 커서 근거 약함 알림 대상이다.
   const weak = await evaluate(apt(), { data: trades(5, 2200) });
   assert.equal(weak.confidence, '하');
   assert.equal(weak.margin, 80000);
   assert.equal(weak.status, STATUS.CHECK);
-  assert.ok(weak.reason.startsWith('시세 근거가 약함(신뢰도 하); 안전 마진 8.0억'), weak.reason);
+  assert.equal(weak.weakEvidenceAlert, true);
+  assert.ok(weak.reason.startsWith('시세 근거가 약함(신뢰도 하); 근거 약함·큰 마진 알림 대상; 안전 마진 8.0억'), weak.reason);
   assert.equal(weak.checkNote, '시세 근거가 약함');
   assert.equal(keepPreviousLotto(weak, STATUS.LOTTO).status, STATUS.CHECK);
 });
@@ -922,13 +923,27 @@ test('no estimate: a price-checked trigger (including 불법행위 재공급) is
   assert.ok(unmapped.reason.endsWith('시세 추정 없음(시군구 코드 미매핑)'), unmapped.reason);
 });
 
-test('a genuine lotto (중, 2.16억, 37.8%, comparables from the whole 시군구) stays 로또', async () => {
-  // 하남 교산 A-2 사후 검증 사례를 합성 값으로 옮겼다. 교산동에는 거래가 없어 하남시 전체 단지로 쟀지만 신뢰도는 중이다.
+test('a lotto valued from comparables in the whole 시군구 (2.16억, 37.8%) is capped to 하 by the evidence gate, and stays 로또 only with the gate off', async () => {
+  // 하남 교산 A-2 사후 검증 사례를 합성 값으로 옮겼다. 교산동에는 거래가 없어 하남시 전체 단지로 쟀다.
+  // 근거 약함 게이트(market.evidenceGate): 시군구 범위이고 공고 동 소속 단지가 0/2라 신뢰도를 하로 묶는다. 마진은 그대로이고 판정은 확인 필요다.
   const price = 57100;
   const data = [...trades(5, 0, { umd: '풍산동', jibun: 'h1', amount: amountFor(price, 21600) }), ...trades(5, 0, { umd: '망월동', jibun: 'h2', amount: amountFor(price, 21600) })];
   const home = apt({ region: '경기', address: '경기도 하남시 교산동 1', flags: { priceCap: true, publicDistrict: true } });
+  const gated = await evaluate(home, { models: modelAt(price), data });
+  assert.equal(gated.confidence, '하');
+  assert.equal(gated.margin, 21600);
+  assert.equal(gated.status, STATUS.CHECK);
+  assert.ok(gated.reason.includes('근거 약함(공고 동 소속 비교 단지 1/3 미만, 시군구 범위)'), gated.reason);
+  assert.ok(gated.reason.includes('\n시세 출처: 대체(비교 단지) 시군구 2곳 10건'), gated.reason);
+  assert.equal(gated.evidence.gate.join(','), 'localShare,scope');
+  const ungated = (notice) => evaluateLotto(notice, {
+    config: { ...config, market: { ...config.market, evidenceGate: { ...config.market.evidenceGate, enabled: false } } },
+    today,
+    getModels: async () => modelAt(price),
+    getTrades: async () => data,
+  });
   for (const notice of [home, apt({ ...home, flags: { priceCap: false, publicDistrict: false } })]) {
-    const result = await evaluate(notice, { models: modelAt(price), data });
+    const result = await ungated(notice);
     assert.equal(result.confidence, '중');
     assert.equal(result.margin, 21600);
     assert.ok(Math.abs(result.marginRate - 0.378) < 0.001, String(result.marginRate));
@@ -975,7 +990,7 @@ test('a 하 estimate from a widened scope says so in the reason (읍·면 exampl
   assert.equal(town.confidence, '하');
   assert.equal(town.marginRate, 0.275);
   assert.equal(town.status, STATUS.CHECK);
-  assert.ok(town.reason.startsWith('수도권 무순위·잔여세대 해당이나 시세 근거가 약함(신뢰도 하, 비교 범위 확대(같은 읍·면 단지 없어 시군구)); 안전 마진 2.8억'), town.reason);
+  assert.ok(town.reason.startsWith('수도권 무순위·잔여세대 해당이나 시세 근거가 약함(신뢰도 하, 비교 범위 확대(같은 읍·면 단지 없어 시군구)); 근거 약함·큰 마진 알림 대상; 안전 마진 2.8억'), town.reason);
   assert.equal(town.checkNote, '수도권 무순위·잔여세대 해당이나 시세 근거가 약함(비교 범위 확대(같은 읍·면 단지 없어 시군구))');
   // 근거 문구에 기존 읍·면 설명도 그대로 있다.
   assert.ok(town.reason.includes('같은 읍·면 단지를 찾지 못해 신뢰도 하'));
@@ -1140,7 +1155,7 @@ test('a presale lookup failure lowers the shown confidence but not the decision 
   assert.equal(down.confidence, '하');
   assert.equal(down.marginRate, 0.15);
   assert.equal(down.status, STATUS.LOTTO);
-  assert.ok(down.reason.endsWith('; 분양권·역 정보 조회 실패로 신뢰도를 하로 낮췄으나 중 기준으로 판정'), down.reason);
+  assert.ok(down.reason.split('\n')[0].endsWith('; 분양권·역 정보 조회 실패로 신뢰도를 하로 낮췄으나 중 기준으로 판정'), down.reason);
   assert.ok(!down.shortReason.includes('조회 실패'));
   // 새 공고도, 저장된 로또도 같다. 저장된 로또는 유지가 아니라 이번 판정 그대로 로또다.
   assert.equal(keepPreviousLotto(down, STATUS.LOTTO).status, STATUS.LOTTO);
@@ -1163,7 +1178,7 @@ test('a station lookup failure lowers the shown confidence but not the decision 
   assert.equal(down.stationState, 'noData');
   assert.equal(down.confidence, '하');
   assert.equal(down.status, STATUS.LOTTO);
-  assert.ok(down.reason.endsWith('; 분양권·역 정보 조회 실패로 신뢰도를 하로 낮췄으나 중 기준으로 판정'), down.reason);
+  assert.ok(down.reason.split('\n')[0].endsWith('; 분양권·역 정보 조회 실패로 신뢰도를 하로 낮췄으나 중 기준으로 판정'), down.reason);
   assert.equal(keepPreviousLotto(down, STATUS.LOTTO).status, STATUS.LOTTO);
   // 역 정보 조회가 실패한 날에도 마진이 모자라면 확인 필요다.
   assert.equal((await run(confidentAt(700))).status, STATUS.CHECK);
@@ -1390,8 +1405,12 @@ test('a 성남 address whose 법정동 is in no 구 uses every 구 but lowers th
   // 법정동을 읽지 못한 주소(동이 없음)는 위치를 몰라 모든 구를 합치되 낮추지 않는다.
   const noDong = apt({ region: '경기', address: '경기도 성남시 일원', flags: { priceCap: true, publicDistrict: false } });
   const flat = await withCodes(noDong, onlyBundang);
-  assert.equal(flat.result.confidence, '중');
   assert.ok(!flat.result.reason.includes('구 없는 주소라'), flat.result.reason);
+  // 다만 근거 약함 게이트가 공고 법정동을 읽지 못한 비교 단지 추정을 하로 묶는다. 게이트를 끄면 중이다.
+  assert.equal(flat.result.confidence, '하');
+  assert.ok(flat.result.reason.includes('근거 약함(공고 법정동을 읽지 못함'), flat.result.reason);
+  const flatUngated = await withCodes(noDong, onlyBundang, { config: { ...config, market: { ...config.market, evidenceGate: { enabled: false } } } });
+  assert.equal(flatUngated.result.confidence, '중');
 });
 
 test('a 택지지구 name is not a 구: the address fans out to every 구 code', async () => {

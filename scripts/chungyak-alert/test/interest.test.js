@@ -606,7 +606,7 @@ test('dry-run reads through a store without its schema changes and leaves the re
   assert.ok(summaryLine(h).includes(' skipped=0 '));
   assert.ok(summaryLine(h).includes(' evaluated=1 '));
   // 7-7은 로또 알림 대상이라 관심 후보에서 빠진다.
-  assert.ok(dryRunLine(h).endsWith(' urgent_candidates=1 interest_candidates=1'));
+  assert.ok(dryRunLine(h).endsWith(' urgent_candidates=1 weak_alert_candidates=0 interest_candidates=1'));
 });
 
 test('test-send sends no interest alert and does not read Notion', async () => {

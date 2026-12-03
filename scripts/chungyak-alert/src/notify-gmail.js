@@ -23,12 +23,12 @@ export function createGmailSender({ user, password, to, createTransport = nodema
   };
 }
 
-// 주간 메일의 등급별 구역. 패스는 싣지 않고 건수만 적는다. 로또청약은 접수 시작일에 긴급 알림이 가고, 나머지는 메일과 Notion 표에만 남는다.
+// 주간 메일의 등급별 구역. 패스는 싣지 않고 건수만 적는다. 로또청약은 접수 시작일에 긴급 알림이 가고(판정 보류 중 근거 약함·큰 마진 알림 대상도), 나머지는 메일과 Notion 표에만 남는다.
 const SECTIONS = [
   { grade: GRADE.LOTTO, note: null },
   { grade: GRADE.CONSIDER, note: '시세보다 낮거나, 시세 수준이어도 입지·규모·브랜드가 받쳐 줍니다. 가격, 입지, 환금성, 대안을 함께 따져 보세요.' },
   { grade: GRADE.NO_MARGIN, note: '분양가가 대체로 시세 수준(마진율 -3% ~ +3%)이거나 약간 비쌉니다. 실거주로 접근하세요.' },
-  { grade: GRADE.HOLD, note: '근거 부족, 공고문과 시세 직접 확인. 긴급 알림은 보내지 않았습니다.' },
+  { grade: GRADE.HOLD, note: '근거 부족, 공고문과 시세 직접 확인. 긴급 알림은 "큰 마진·근거 약함" 표시 공고에만 접수 시작일에 보냅니다.' },
 ];
 
 // 구역마다 싣는 최대 공고 수. 넘으면 앞에서부터 싣고 나머지는 건수로 알린다. 로또청약은 자르지 않는다.
@@ -37,7 +37,10 @@ export const WEEKLY_SECTION_MAX = 20;
 // 등급이 없는 항목(예전 저장 값만 있는 행, 판정하지 않은 행)은 근거가 부족한 것으로 보고 판정 보류에 둔다.
 const gradeOfItem = (item) => item.grade ?? gradeFromStatus(item.status) ?? GRADE.HOLD;
 
-const detailOf = (item) => item.gradeDetail ?? '';
+// 근거 약함·큰 마진 알림 대상(판정 보류)의 표시. 근거 열 앞에 붙인다.
+export const WEAK_ALERT_TAG = '큰 마진·근거 약함';
+
+const detailOf = (item) => [item.weakEvidenceAlert ? WEAK_ALERT_TAG : null, item.gradeDetail].filter(Boolean).join('; ');
 
 // 상한에 걸려 일부만 싣는 구역은 제목에 전체 건수와 싣는 건수를 함께 적는다.
 const sectionHead = (section) => `${section.grade} ${section.all.length}건${section.omitted > 0 ? ` (앞 ${section.shown.length}건만 표시)` : ''}`;
