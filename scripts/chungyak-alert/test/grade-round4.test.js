@@ -52,6 +52,11 @@ test('blockTokens reads phase marks: N차, roman numerals and a trailing number'
   assert.equal(blockTokens('검단 센트럴 포레나 2'), 'p2');
   assert.equal(blockTokens('검단 센트럴 포레나'), '');
   assert.equal(blockTokens('합성 A-3블록 2차'), 'a3,p2');
+  // 공급 차수(괄호 안, 무순위·임의공급 뒤)는 단지 차수가 아니다.
+  assert.equal(blockTokens('고촌센트럴자이(9차)'), '');
+  assert.equal(blockTokens('합성센트럴 무순위 14차'), '');
+  assert.equal(blockTokens('합성센트럴 임의공급 2차'), '');
+  assert.equal(blockTokens('합성센트럴 2차 무순위(사후)(3차)'), 'p2');
   // 블록·단지 표시는 예전과 같다.
   assert.equal(blockTokens('파주운정3 A-12BL'), 'a12');
   assert.equal(blockTokens('합성단지2단지'), 'd2');

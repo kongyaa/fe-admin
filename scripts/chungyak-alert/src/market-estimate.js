@@ -328,7 +328,8 @@ export function localityFormat(text) {
 }
 
 // 단지명의 블록·단지·차수 표시(A51-1, A-12BL → a12, 3블록 → b3, 1단지 → d1, 2차·Ⅱ·끝의 숫자 → p2). 공백을 빼고 소문자로 본다.
-// 괄호 안도 보지만 끝의 숫자(차수)는 괄호 밖에서만 읽는다. 같은 이름의 다른 차수 단지('포레나'와 '포레나2차')를 같은 단지로 보지 않게 한다.
+// 블록·단지 표시는 괄호 안도 보지만 차수는 괄호 밖에서만 읽는다. 같은 이름의 다른 차수 단지('포레나'와 '포레나2차')를 같은 단지로 보지 않게 한다.
+const SUPPLY_ROUND = /(무순위|사후|잔여세대|잔여|임의공급|재공급|추가모집|추가)\d{1,2}차/g;
 export function blockTokens(name) {
   let text = compact(name).replace(DASHES, '-');
   const tokens = [];
@@ -340,12 +341,11 @@ export function blockTokens(name) {
     tokens.push(`${kind === '단지' ? 'd' : 'b'}${number}`);
     return ' ';
   });
-  text = text.replace(/(\d{1,2})차/g, (all, number) => {
-    tokens.push(`p${number}`);
-    return ' ';
-  });
-  const trailing = /[가-힣a-z](\d{1,2})$/.exec(text.replace(/\([^)]*\)|\[[^\]]*\]/g, '').trim());
-  if (trailing) tokens.push(`p${trailing[1]}`);
+  // 차수는 괄호 밖에서만 읽고, 공급 차수('(9차)', '무순위 14차', '임의공급2차')는 단지 차수가 아니라 뺀다.
+  const outside = text.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(SUPPLY_ROUND, ' ');
+  const phases = [...outside.matchAll(/(\d{1,2})차/g)].map((match) => `p${match[1]}`);
+  const trailing = /[가-힣a-z](\d{1,2})$/.exec(outside.replace(/(\d{1,2})차/g, ' ').trim());
+  tokens.push(...phases, ...(trailing ? [`p${trailing[1]}`] : []));
   return [...new Set(tokens)].sort().join(',');
 }
 
