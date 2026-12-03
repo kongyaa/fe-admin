@@ -1628,6 +1628,66 @@ test('a weak estimate does not create a 로또 for a new row in a full run, it i
   assert.ok(summaryLine(h).includes(' urgent=1 weak_evidence_alert=1 '), summaryLine(h));
 });
 
+// ---- 근거 약함·큰 마진 알림의 일반 실행(합성 값) ----
+
+const weakBigTrades = [tradeTags({ name: '가단지', jibun: '100', amount: '300,000' })];
+
+test('a weak-evidence alert is sent once with its own header and takes the place of an interest alert', async () => {
+  // 관심을 체크한 행이라 오늘 관심 알림도 갈 공고다. 근거 약함 알림을 보냈으면 관심 알림은 다시 보내지 않는다.
+  const stored = new Map([['7-7', { id: 'x', key: '7-7', lotto: null, interest: true, start: THU, end: THU, urgentDate: null }]]);
+  const h = harness({ store: fakeStore(stored), fetch: worldFetch({ trades: weakBigTrades }).fetch });
+  assert.equal(await run({ env: h.env, deps: h.deps }), 0);
+  assert.equal(h.kakao.length, 1);
+  assert.ok(h.kakao[0].text.startsWith('[로또 후보·근거 약함] 비밀공고단지\n'), h.kakao[0].text);
+  assert.ok(h.kakao[0].text.includes('\n시세 근거 약함(판정 보류), 시세 직접 확인\n'), h.kakao[0].text);
+  assert.deepEqual(h.store.state.stamps, [{ id: 'page-7-7', date: THU }]);
+  assert.ok(summaryLine(h).includes(' urgent=1 weak_evidence_alert=1 interest=0 '), summaryLine(h));
+  // 로그에는 건수만 남고 공고 이름은 없다.
+  assert.ok(!h.logs.join('\n').includes('비밀공고단지'));
+});
+
+test('a stored weak-evidence row that is carried without re-evaluation still alerts on its start day', async () => {
+  // 저장된 접수 종료일이 지나 다시 판정하지 않는 행(일정이 늦춰졌는데 저장 값이 예전 날짜인 경우). 등급 열은 판정 보류라 판별 불가로 읽히고,
+  // 판별 근거의 표시로 읽은 weakEvidenceAlert가 확인 필요와 알림 대상을 되살린다.
+  const carried = (extra) => new Map([['7-7', { id: 'x', key: '7-7', lotto: STATUS.UNDETERMINED, urgentDate: null, end: '2026-11-04', ...extra }]]);
+  const h = harness({ store: fakeStore(carried({ weakEvidenceAlert: true })), fetch: worldFetch({ trades: weakBigTrades }).fetch });
+  assert.equal(await run({ env: h.env, deps: h.deps }), 0);
+  assert.deepEqual(h.store.state.upserts, []);
+  assert.equal(h.kakao.length, 1);
+  assert.ok(h.kakao[0].text.startsWith('[로또 후보·근거 약함] '), h.kakao[0].text);
+  assert.deepEqual(h.store.state.stamps, [{ id: 'x', date: THU }]);
+  // 표시 없는 판정 보류 행은 알리지 않는다.
+  const plain = harness({ store: fakeStore(carried({ weakEvidenceAlert: false })), fetch: worldFetch({ trades: weakBigTrades }).fetch });
+  assert.equal(await run({ env: plain.env, deps: plain.deps }), 0);
+  assert.equal(plain.kakao.length, 0);
+});
+
+test('a lookup failure keeps a stored weak-evidence alert, as it keeps a stored 로또', async () => {
+  const molitDown = (base) => async (url, init) => (String(url).includes('RTMSDataSvcAptTrade') ? new Response('down', { status: 500 }) : base(url, init));
+  const stored = (extra) => new Map([['7-7', { id: 'x', key: '7-7', lotto: STATUS.UNDETERMINED, urgentDate: null, end: THU, ...extra }]]);
+  const h = harness({ store: fakeStore(stored({ weakEvidenceAlert: true })), fetch: molitDown(worldFetch({ trades: weakBigTrades }).fetch) });
+  await run({ env: h.env, deps: h.deps });
+  const [{ evaluation, properties }] = h.store.state.upserts;
+  assert.equal(evaluation.status, STATUS.CHECK);
+  assert.equal(evaluation.weakEvidenceAlert, true);
+  assert.equal(properties['청약 등급'].select.name, '판정 보류');
+  assert.ok(evaluation.reason.startsWith('이전 판별 유지(근거 약함·큰 마진 알림 대상) (이번 실행: '), evaluation.reason);
+  assert.equal(h.kakao.length, 1);
+  assert.ok(h.kakao[0].text.startsWith('[로또 후보·근거 약함] '), h.kakao[0].text);
+  // 표시 없는 행은 유지할 것이 없어 판별 불가 그대로다.
+  const plain = harness({ store: fakeStore(stored({})), fetch: molitDown(worldFetch({ trades: weakBigTrades }).fetch) });
+  await run({ env: plain.env, deps: plain.deps });
+  assert.equal(plain.store.state.upserts[0].evaluation.status, STATUS.UNDETERMINED);
+  assert.equal(plain.kakao.length, 0);
+});
+
+test('dry-run counts weak-evidence alert candidates inside urgent_candidates and sends nothing', async () => {
+  const h = harness({ fetch: worldFetch({ trades: weakBigTrades }).fetch, argv: ['--dry-run'] });
+  assert.equal(await run({ argv: h.argv, env: h.env, deps: h.deps }), 0);
+  assert.equal(h.kakao.length, 0);
+  assert.ok(h.logs.some((line) => line.startsWith('dry-run lotto=0 check_needed=1 ') && line.includes(' urgent_candidates=1 weak_alert_candidates=1')), h.logs.join('|'));
+});
+
 test('dry-run applies the same lookup-failure protection as a normal run', async () => {
   // 실거래 조회가 실패한 일반 공고는 판별 불가라 저장된 로또를 유지한다. 자료가 없는 판별 불가와 신뢰도 하 추정은 유지하지 않는다(위의 demoted 테스트).
   const oneComplex = [];
