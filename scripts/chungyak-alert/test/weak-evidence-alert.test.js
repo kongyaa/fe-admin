@@ -83,16 +83,16 @@ test('a same-day upgrade from a weak-evidence alert to 로또 sends one more ale
   assert.equal(isWeakAlert(weak), true);
   assert.equal(lotto.status, STATUS.LOTTO);
   // 오전에 근거 약함 알림을 보낸 행(발송일 오늘, 저장된 표시)이 저녁에 로또가 되면 [로또 청약]을 보낸다.
-  const [upgraded] = selectUrgent([{ ...lotto, urgentDate: today, previousWeakAlert: true }], today, regions);
+  const [upgraded] = selectUrgent([{ ...lotto, urgentDate: today, weakUpgrade: true }], today, regions);
   assert.equal(upgraded.status, STATUS.LOTTO);
   assert.equal(isWeakAlert(upgraded), false);
   assert.ok(buildKakaoText({ notice, stage: upgraded.stage, reason: upgraded.shortReason }).startsWith('[로또 청약] '));
   // 근거 약함 → 근거 약함, 로또 → 로또는 같은 날 다시 보내지 않는다.
-  assert.equal(selectUrgent([{ ...weak, urgentDate: today, previousWeakAlert: true }], today, regions).length, 0);
-  assert.equal(selectUrgent([{ ...lotto, urgentDate: today, previousWeakAlert: false }], today, regions).length, 0);
-  assert.equal(selectUrgent([{ ...weak, urgentDate: today, previousWeakAlert: false }], today, regions).length, 0);
+  assert.equal(selectUrgent([{ ...weak, urgentDate: today, weakUpgrade: true }], today, regions).length, 0);
+  assert.equal(selectUrgent([{ ...lotto, urgentDate: today, weakUpgrade: false }], today, regions).length, 0);
+  assert.equal(selectUrgent([{ ...weak, urgentDate: today, weakUpgrade: false }], today, regions).length, 0);
   // 다른 날 보낸 기록이면 예전처럼 오늘 단계로 고른다.
-  assert.equal(selectUrgent([{ ...lotto, urgentDate: '2026-11-04', previousWeakAlert: true }], today, regions).length, 1);
+  assert.equal(selectUrgent([{ ...lotto, urgentDate: '2026-11-04', weakUpgrade: true }], today, regions).length, 1);
 });
 
 test('the same selection rules apply: region, recommended track, stage starting today and already sent today', async () => {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { STATUS, averagePriceOf, evaluateLotto, keepPreviousLotto } from '../src/lotto.js';
-import { run } from '../src/main.js';
+import { run, selectUrgent } from '../src/main.js';
 import { buildKakaoText } from '../src/notify-kakao.js';
 import { buildProperties, createNotionStore, parseExistingPage } from '../src/notion-store.js';
 import { normalizeDetail, ENDPOINTS } from '../src/sources/applyhome.js';
@@ -2974,4 +2974,36 @@ test('a weak-evidence row stored at 3억 / 30% stays eligible through two lookup
   assert.ok(second.kakao[0].text.includes('저장된 안전 마진 3.0억, 마진율 30%(분양가 대비)'), second.kakao[0].text);
   assert.ok(!second.kakao[0].text.includes('0.5억'), second.kakao[0].text);
   assert.deepEqual(second.store.state.stamps, [{ id: 'page-7-7', date: THU }]);
+});
+
+test('a same-day weak → 로또 upgrade alerts once from a round-tripped row; only a failed upsert lets the next run repeat it', async () => {
+  // 오전 실행이 근거 약함 알림을 보내고 발송일을 적은 행. 저장된 판별 근거의 표시로 읽힌다.
+  const morning = () => storedPages(storedWeak, { '긴급 알림 발송일': { date: { start: THU } } });
+  const pages = morning();
+  assert.deepEqual([storedOf(pages).weakEvidenceAlert, storedOf(pages).urgentDate], [true, THU]);
+  // 저녁 실행은 단지 4곳(신뢰도 중)으로 로또다. 발송일이 오늘이어도 [로또 청약]을 한 번 보낸다.
+  const evening = harness({ store: roundTripStore(pages), fetch: worldFetch().fetch });
+  assert.equal(await run({ env: evening.env, deps: evening.deps }), 0);
+  assert.equal(evening.store.state.upserts[0].evaluation.status, STATUS.LOTTO);
+  assert.equal(evening.kakao.length, 1);
+  assert.ok(evening.kakao[0].text.startsWith('[로또 청약] 비밀공고단지\n'), evening.kakao[0].text);
+  // upsert가 행을 로또로 써 표시가 지워졌으므로 같은 날 다음 실행은 보내지 않는다.
+  assert.deepEqual([storedOf(pages).lotto, storedOf(pages).weakEvidenceAlert], [STATUS.LOTTO, false]);
+  const later = harness({ store: roundTripStore(pages), fetch: worldFetch().fetch });
+  assert.equal(await run({ env: later.env, deps: later.deps }), 0);
+  assert.equal(later.kakao.length, 0);
+
+  // 한 실행 안에서는 같은 공고에 한 번만 예외를 둔다.
+  const stored = storedOf(morning());
+  const record = { notice: { key: stored.key, region: stored.region, stages: [{ name: '특별공급', start: THU, end: THU }] }, status: STATUS.LOTTO, weakUpgrade: stored.weakEvidenceAlert, urgentDate: stored.urgentDate };
+  assert.equal(selectUrgent([record, { ...record }], THU, config.alertRegions).length, 1);
+
+  // upsert가 실패하면 표시가 남아 같은 날 다음 실행이 한 번 더 보낸다. 놓치는 것보다 낫다고 받아들인 동작이다.
+  const failed = morning();
+  for (const attempt of [1, 2]) {
+    const h = harness({ store: roundTripStore(failed, { failUpsert: true }), fetch: worldFetch().fetch });
+    await run({ env: h.env, deps: h.deps });
+    assert.equal(h.kakao.length, 1, `attempt ${attempt}`);
+    assert.equal(storedOf(failed).weakEvidenceAlert, true);
+  }
 });

@@ -128,19 +128,25 @@ export function splitLhScope(notices, rows, config) {
 // recommendation이 undefined이면(조회 실패로 이전 추천을 유지했거나, 단계 자료가 없어 모르거나, 이번에 판정하지 않음) 막지 않는다.
 // 프로필이 없으면 예전처럼 상태와 지역과 접수 시작일만 본다.
 // 확인 필요여도 근거 약함·큰 마진 알림 대상(weakEvidenceAlert)이면 같은 규칙으로 고른다. 알림 문구만 다르다(isWeakAlert).
-// 오늘 이미 보냈으면(urgentDate) 다시 보내지 않는다. 다만 저장된 행이 근거 약함 알림 행이었고(previousWeakAlert, 오전에 [로또 후보·근거 약함]을
-// 보냈을 수 있다) 이번 판정이 로또면 [로또 청약]을 한 번 더 보낸다. 보내면 행이 로또로 저장되므로 그날 세 번째 알림은 없다.
+// 오늘 이미 보냈으면(urgentDate) 다시 보내지 않는다. 다만 이번 실행의 판정이 로또이고 저장된 행에 근거 약함 알림 표시가 있었으면
+// (weakUpgrade, 오전에 [로또 후보·근거 약함]을 보냈을 수 있다) [로또 청약]을 한 번 더 보낸다. 이 예외는 실행당 공고마다 한 번이다.
+// 같은 날 세 번째 알림이 없는 것은 판정 루프의 upsert가 행을 로또로 써 표시를 지우기 때문이다(다음 실행의 weakUpgrade가 false).
+// 그 upsert가 실패하면 표시가 남아 같은 날 다음 실행이 [로또 청약]을 한 번 더 보낼 수 있다. 놓치는 것보다 낫다고 보고 받아들인다.
 // 근거 약함에서 근거 약함으로, 로또에서 무엇으로든은 예전처럼 막는다.
 export function selectUrgent(records, today, alertRegions, { requireTrack = false } = {}) {
   const selected = [];
+  const upgraded = new Set();
   for (const record of records) {
     if (record.status !== STATUS.LOTTO && !isWeakAlert(record)) continue;
     if (requireTrack && record.recommendation === null) continue;
     if (!alertRegions.includes(record.notice.region)) continue;
-    const upgrade = record.previousWeakAlert === true && record.status === STATUS.LOTTO;
-    if (record.urgentDate === today && !upgrade) continue;
+    const sentToday = record.urgentDate === today;
+    const upgrade = sentToday && record.weakUpgrade === true && record.status === STATUS.LOTTO && !upgraded.has(record.notice.key);
+    if (sentToday && !upgrade) continue;
     const stage = record.notice.stages.find((item) => item.start === today);
-    if (stage) selected.push({ ...record, stage });
+    if (!stage) continue;
+    if (upgrade) upgraded.add(record.notice.key);
+    selected.push({ ...record, stage });
   }
   return selected;
 }
@@ -841,8 +847,9 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
       // 카카오톡은 200자라 비교 단지 목록이 없는 짧은 근거를 쓴다. 메일 대체 발송도 같은 문구다.
       shortReason: evaluation?.shortReason ?? evaluation?.reason ?? null,
       urgentDate: previous?.urgentDate ?? null,
-      // 저장된 행이 근거 약함·큰 마진 알림 행이었는지(판별 근거의 표시). 같은 날 근거 약함 알림 뒤 로또가 되면 한 번 더 보내는 데 쓴다(selectUrgent).
-      previousWeakAlert: previous?.weakEvidenceAlert === true,
+      // 이번 실행에서 판정해 로또가 됐고(유지한 이전 판정이 아님) 저장된 행에 근거 약함·큰 마진 알림 표시(판별 근거)가 있었는지.
+      // 같은 날 근거 약함 알림 뒤 로또가 되면 한 번 더 보내는 데 쓴다(selectUrgent). 다시 판정하지 않은 기록은 늘 false다.
+      weakUpgrade: evaluation?.status === STATUS.LOTTO && evaluation.keptPrevious !== true && previous?.weakEvidenceAlert === true,
       pageId: previous?.id ?? null,
       // 추천 전형. 프로필이 없으면 undefined다. selectUrgent가 신청할 수 있는 전형이 있는지 본다.
       // 추천이 없는 까닭이 확인된 것이 아니라 단계 자료가 없어서면(trackUnknown) 모르는 값(undefined)으로 두어 알림을 막지 않는다.
