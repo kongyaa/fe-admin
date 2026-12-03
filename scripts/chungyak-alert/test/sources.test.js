@@ -417,7 +417,8 @@ test('LH pagination follows ALL_CNT', async () => {
 });
 
 test('SGG mapping is token exact', () => {
-  assert.equal(resolveAddress('인천광역시 서구 청라동 1').code, '28260');
+  // 폐지된 인천 서구는 옛 코드와 뒤를 잇는 서해구·검단구 코드를 함께 읽는다(코드가 여럿이라 code는 null).
+  assert.deepEqual(resolveAddress('인천광역시 서구 청라동 1').codes, ['28260', '28275', '28290']);
   assert.equal(resolveAddress('서울특별시 강서구 마곡동 1').code, '11500');
   assert.equal(resolveAddress('서울특별시 서해구 어딘가').code, null);
   assert.equal(resolveAddress('서울특별시 서구 어딘가').code, null);
@@ -494,7 +495,8 @@ test('a split city address with a 구 resolves to that 구 only, and other citie
   // 구가 없는 시, 서울·인천은 코드 하나다. 구 이름이 알려진 구가 아니면 시 코드로 뭉개지 않고 미매핑이다.
   assert.deepEqual(resolveAddress('경기도 하남시 교산동 1').codes, ['41450']);
   assert.deepEqual(resolveAddress('서울특별시 강남구 역삼동 1').codes, ['11680']);
-  assert.deepEqual(resolveAddress('인천광역시 서구 청라동 1').codes, ['28260']);
+  assert.deepEqual(resolveAddress('인천광역시 서구 청라동 1').codes, ['28260', '28275', '28290']);
+  assert.equal(resolveAddress('인천광역시 서구 청라동 1').fallbackCode, null);
   assert.deepEqual(resolveAddress('경기도 부천시 없는구 대장동 1').codes, []);
   assert.deepEqual(resolveAddress('경기도 부천시').codes, ['41192', '41194', '41196']);
   assert.deepEqual(resolveAddress('').codes, []);

@@ -17,7 +17,8 @@ const ungated = { ...config, market: { ...config.market, evidenceGate: { ...conf
 
 // 공고는 역삼동인데 비교 단지는 도곡동·개포동뿐이라 시군구로 넓힌다. 게이트가 켜져 있으면 신뢰도 하, 끄면 중이다.
 const sale = (count, extra) => Array.from({ length: count }, () => ({ amount: 2000 * 84, area: 84, buildYear: 2024, dealDate: '2026-10-15', ...extra }));
-const outside = [...sale(5, { aptName: '합성도곡', umd: '도곡동', jibun: '7' }), ...sale(5, { aptName: '합성개포', umd: '개포동', jibun: '8' })];
+// 역삼동 거래는 다른 평형 한 건뿐이다(공고 동이 거래 자료에 있어 동을 그대로 둔다, repairDong).
+const outside = [...sale(5, { aptName: '합성도곡', umd: '도곡동', jibun: '7' }), ...sale(5, { aptName: '합성개포', umd: '개포동', jibun: '8' }), { amount: 30000, area: 30, buildYear: 2024, dealDate: '2026-10-15', aptName: '합성역삼소형', umd: '역삼동', jibun: '9' }];
 const apt = (extra = {}) => ({
   key: '1-1', kind: 'apt', houseSecd: '01', region: '서울', name: '합성공고단지', address: '서울특별시 강남구 역삼동 1', flags: { priceCap: false, publicDistrict: false }, stages: [{ name: '1순위', start: today, end: today }], ...extra,
 });

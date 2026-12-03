@@ -2402,13 +2402,12 @@ test('a trigger notice with a 하 estimate from a wide scope is 확인 필요 an
   const farTrades = [tradeTags({ name: '합성먼단지', umd: '다산동', jibun: '9', amount: '132,300' })];
   const h = harness({ fetch: worldFetch({ rows: [row], trades: farTrades }).fetch });
   assert.equal(await run({ env: h.env, deps: h.deps }), 0);
-  // 마진(2.8억, 27.5%)이 근거 약함 알림 기준(1억, 20%)을 넘어 로또 알림이 아니라 근거 약함 알림이 간다.
-  assert.equal(h.kakao.length, 1);
-  assert.ok(h.kakao[0].text.startsWith('[로또 후보·근거 약함] '), h.kakao[0].text);
+  // 마진(2.8억, 27.5%)이 근거 약함 알림 기준(1억, 20%)을 넘지만 읍·면 공고를 시군구 전체로 잰 추정(townWide)이라 알림을 보내지 않는다.
+  assert.equal(h.kakao.length, 0);
   const [{ evaluation }] = h.store.state.upserts;
   assert.equal(evaluation.status, '확인 필요');
   assert.equal(evaluation.confidence, '하');
-  assert.ok(evaluation.reason.startsWith('분양가상한제 적용 해당이나 시세 근거가 약함(신뢰도 하, 비교 범위 확대(같은 읍·면 단지 없어 시군구)); 근거 약함·큰 마진 알림 대상; '), evaluation.reason);
+  assert.ok(evaluation.reason.startsWith('분양가상한제 적용 해당이나 시세 근거가 약함(신뢰도 하, 비교 범위 확대(같은 읍·면 단지 없어 시군구)); 안전 마진'), evaluation.reason);
   assert.ok(summaryLine(h).includes(' check_needed=1 '), summaryLine(h));
 });
 

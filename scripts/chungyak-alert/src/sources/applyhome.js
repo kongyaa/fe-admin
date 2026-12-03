@@ -114,6 +114,8 @@ export function normalizeDetail(endpoint, row) {
     address: row.HSSPLY_ADRES ?? '',
     // 이 공고의 공급 세대수(단지 전체 규모가 아님). 청약 등급의 규모·환금성에 쓴다.
     supplyUnits: supplyUnitsOf(row),
+    // 입주 예정월(MVN_PREARNGE_YM, 예: '202812'). 입주 전 공고의 같은 지번 옛 건물 매매를 같은 단지 시세에서 빼는 데 쓴다(src/market-estimate.js). 없으면 null이다.
+    moveIn: row.MVN_PREARNGE_YM ? String(row.MVN_PREARNGE_YM).trim() || null : null,
     announceDate: normalizeDate(row.RCRIT_PBLANC_DE),
     winnerDate: normalizeDate(row.PRZWNER_PRESNATN_DE),
     url: row.PBLANC_URL ?? null,
