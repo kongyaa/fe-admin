@@ -1,0 +1,42 @@
+name: chungyak-verify
+
+# 일회성 검증(버리는 브랜치). 시세 정확도 개선 전(audit-base, main 사본)과 후(이 브랜치 src)를 같은 자료로 비교한다.
+# 읽기 전용이다. 보내거나 저장하는 것이 없고 DATA_GO_KR_KEY 하나만 쓴다. 이 브랜치에 push하면 verify-runs.txt의 줄마다 돈다.
+on:
+  push:
+    branches: [backtest/valuation-verify]
+    paths: [scripts/chungyak-alert/verify-runs.txt]
+
+permissions:
+  contents: read
+
+env:
+  TZ: Asia/Seoul
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    defaults:
+      run:
+        working-directory: scripts/chungyak-alert
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - run: npm ci
+
+      - name: Verify (verify-runs.txt)
+        env:
+          DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
+        run: |
+          # 줄 형식: asOf|수집 기간(일)|공고명 일부(비우면 전체)|대상 상한(비우면 전체)
+          grep -v '^#' verify-runs.txt | grep -v '^$' | while IFS='|' read -r asof lookback name max; do
+            echo "##### asOf=$asof lookback=$lookback name=$name max=$max"
+            VERIFY_AS_OF="$asof" VERIFY_LOOKBACK="$lookback" VERIFY_NAME="$name" VERIFY_MAX="$max" node verify.js || echo "exit=$?"
+          done
