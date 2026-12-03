@@ -305,3 +305,44 @@ test('a new database still creates 로또 여부 and not 청약 등급', async (
   assert.equal(Object.hasOwn(created.body.properties, NEW), false);
   assert.deepEqual(created.body.properties[OLD].select.options.map((option) => option.name), ['로또', '아님', '판별 불가', '대상 외', '확인 필요']);
 });
+
+// select가 아닌 속성이나 아예 없는 열에 쓰면 모든 행이 400이다. 이 열만 빼고 저장하고 오류 메일로 알린다.
+for (const [label, extra] of [
+  ['neither column exists', {}],
+  ['로또 여부 is not a select and 청약 등급 is missing', { [OLD]: { type: 'rich_text', rich_text: {} } }],
+  ['청약 등급 is not a select and 로또 여부 is missing', { [NEW]: { type: 'number', number: {} } }],
+  ['both exist but neither is a select', { [OLD]: { type: 'rich_text', rich_text: {} }, [NEW]: { type: 'number', number: {} } }],
+]) {
+  test(`${label}: the lotto column is left out, nothing is rejected and notion_lotto_column_missing is reported`, async () => {
+    const properties = { ...BASE_SCHEMA, ...extra };
+    const fake = notionFake({ properties });
+    const store = realStore(fake);
+    await store.init();
+    assert.deepEqual(store.schemaIssues(), ['notion_lotto_column_missing']);
+    assert.deepEqual(store.schemaWarnings(), []);
+    await store.upsert(notice(), { status: '로또', reason: '사유' }, null, THU);
+    const written = rowWrites(fake)[0].body.properties;
+    assert.equal(Object.hasOwn(written, OLD), false);
+    assert.equal(Object.hasOwn(written, NEW), false);
+    assert.ok(Object.hasOwn(written, '판별 근거'));
+    assert.equal(schemaPatches(fake).length, 0);
+    assert.deepEqual(fake.rejected, []);
+
+    const fullRun = notionFake({ properties, pages: [storedPage('7-7', labeled(OLD, '로또'))] });
+    const h = harness(fullRun);
+    await run({ env: h.env, deps: h.deps });
+    assert.deepEqual(fullRun.rejected, []);
+    assert.equal(logLine(h, 'errors='), 'errors=notion_lotto_column_missing:1');
+    assert.ok(errorMail(h).text.includes('notion_lotto_column_missing'));
+    assert.ok(rowWrites(fullRun).length > 0);
+  });
+}
+
+test('a row whose chosen column is empty still shows the status stored under the other name', () => {
+  const row = (properties) => ({ id: 'p', properties });
+  assert.equal(parseExistingPage(row(labeled(NEW, '로또청약')), { lotto: OLD }).lotto, '로또');
+  assert.equal(parseExistingPage(row(labeled(OLD, '로또')), { lotto: NEW }).lotto, '로또');
+  assert.equal(parseExistingPage(row({}), { lotto: OLD }).lotto, null);
+  // 고른 열에 값이 있으면 그 값이 먼저다.
+  assert.equal(parseExistingPage(row({ ...labeled(OLD, '아님'), ...labeled(NEW, '로또청약') }), { lotto: OLD }).lotto, '아님');
+});

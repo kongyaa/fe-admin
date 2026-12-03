@@ -31,7 +31,7 @@ const P = {
   walkMinutes: '역 도보(분)',
   recommendTrack: '추천 전형',
   recommendDate: '추천 접수일',
-  // 기본 이름이다. 등급 기능이 `청약 등급`으로 바꾼 DB도 있어 실행 시작 때 둘 중 있는 쪽을 고른다(ensureLottoColumn).
+  // 기본 이름이다. 등급 기능이 `청약 등급`으로 바꾼 DB도 있어 실행 시작 때 둘 중 있는 쪽을 고른다(pickLottoColumn).
   lotto: '로또 여부',
   reason: '판별 근거',
   link: '공고 링크',
@@ -155,10 +155,11 @@ export function buildProperties(notice, evaluation, today, columns = DEFAULT_COL
 
 const finiteNumber = (value) => (Number.isFinite(value) ? value : null);
 
-// columns는 이번 실행에서 고른 이름이다. 이름을 아직 모르면(columns 없음, lotto가 null) 두 이름을 모두 읽는다.
+// columns는 이번 실행에서 고른 이름이다. 그 이름을 먼저 읽고, 비어 있거나 이름을 아직 모르면(columns 없음, lotto가 null) 두 이름을 차례로 읽는다.
 export function parseExistingPage(page, columns = null) {
   const props = page.properties ?? {};
-  const lottoNames = columns?.lotto ? [columns.lotto] : [P.lotto, LOTTO_ALIAS];
+  // 고른 열이 그 행에서 비어 있으면 다른 이름도 읽어, 이름이 바뀌기 전에 쓴 값(이력)이 가려지지 않게 한다.
+  const lottoNames = [columns?.lotto, P.lotto, LOTTO_ALIAS].filter(Boolean);
   const storedLotto = lottoNames.map((name) => props[name]?.select?.name).find(Boolean) ?? null;
   // 같은 이름의 다른 타입 속성은 빈 값으로 본다.
   const walk = props[P.walkMinutes]?.number;
@@ -324,7 +325,8 @@ export function createNotionStore({ key, parentPageId, config, sources, fetch, s
   }
 
   // 로또 여부 열. 기본 이름 `로또 여부`가 있으면 쓰고(둘 다 있어도 이쪽), 없고 `청약 등급`만 있으면 그 이름으로 저장·조회한다.
-  // 둘 다 없으면 지금처럼 `로또 여부`로 쓴다(열을 새로 만들지는 않는다. 새 DB는 DB_SCHEMA가 만든다).
+  // 선택(select) 속성인 이름이 하나도 없으면(둘 다 없음, 타입 불일치) null로 이 열만 빼고 저장하고 notion_lotto_column_missing을 남긴다.
+  // 없는 열이나 다른 타입 열에 쓰면 모든 행이 400이 되기 때문이다. 새로 만든 DB는 이 함수를 거치지 않고 DB_SCHEMA의 `로또 여부`를 쓴다.
   // 스키마를 읽지 못하면 이 함수까지 오지 않고 NO_COLUMNS로 이 열을 뺀다.
   function pickLottoColumn(properties) {
     const isSelect = (name) => properties[name]?.type === 'select';
@@ -332,7 +334,9 @@ export function createNotionStore({ key, parentPageId, config, sources, fetch, s
       if (isSelect(LOTTO_ALIAS)) schemaWarnings.push('notion_lotto_column_both');
       return P.lotto;
     }
-    return isSelect(LOTTO_ALIAS) ? LOTTO_ALIAS : P.lotto;
+    if (isSelect(LOTTO_ALIAS)) return LOTTO_ALIAS;
+    schemaIssues.push('notion_lotto_column_missing');
+    return null;
   }
 
   async function ensureWalkProperty(properties) {

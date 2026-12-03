@@ -80,3 +80,17 @@ test('the presale client reports a gateway failure once as a soft error and stop
   await client.getTrades('11680', ['202608']);
   assert.equal(state.calls, 2);
 });
+
+test('a client built without sleep (map build) retries gateway errors with the real timer instead of a TypeError', async () => {
+  const state = scripted([gateway('04'), ok()]);
+  const client = createMolitClient({ fetch: state.fetch, key: 'k', gatewayRetryMs: 1 });
+  assert.deepEqual(await client.getTrades('11680', ['202610']), []);
+  assert.equal(state.calls, 2);
+
+  const failing = scripted([gateway('04')]);
+  const failedClient = createMolitClient({ fetch: failing.fetch, key: 'k', gatewayRetryMs: 1 });
+  await assert.rejects(failedClient.getTrades('11680', ['202610']), { kind: 'molit_gateway_04' });
+  assert.equal(failing.calls, 3);
+  // fetchMonth를 직접 불러도 같다.
+  await assert.rejects(fetchMonth({ key: 'k', lawdCode: '1', dealYm: '2', fetch: scripted([gateway('04')]).fetch, gatewayRetryMs: 1 }), { kind: 'molit_gateway_04' });
+});

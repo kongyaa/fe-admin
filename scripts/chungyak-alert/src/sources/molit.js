@@ -113,7 +113,8 @@ export function parsePresaleXml(xml) {
   );
 }
 
-async function fetchPages({ fetch, key, lawdCode, dealYm, sleep, url, kind, retry = {}, parse, tagNames, gatewayRetries = GATEWAY_RETRIES }) {
+// sleep을 넘기지 않는 호출부(지도 빌드의 block-performance)에서도 게이트웨이 재시도가 TypeError가 되지 않게 기본값을 둔다.
+async function fetchPages({ fetch, key, lawdCode, dealYm, sleep = defaultSleep, url, kind, retry = {}, parse, tagNames, gatewayRetries = GATEWAY_RETRIES, gatewayRetryMs = GATEWAY_RETRY_MS }) {
   const rows = [];
   let seen = 0;
   for (let pageNo = 1; pageNo <= MAX_PAGES; pageNo += 1) {
@@ -135,7 +136,7 @@ async function fetchPages({ fetch, key, lawdCode, dealYm, sleep, url, kind, retr
       const reason = readTag(body, 'returnReasonCode').replace(/\W/g, '').slice(0, 10);
       if (!reason) throw new AppError(`${kind}_parse`);
       if (attempt >= gatewayRetries) throw new AppError(`${kind}_gateway_${reason}`);
-      await sleep(GATEWAY_RETRY_MS);
+      await sleep(gatewayRetryMs);
     }
     if (!/^0+$/.test(parsed.resultCode)) {
       throw new AppError(`${kind}_result_${parsed.resultCode.replace(/\W/g, '').slice(0, 10)}`);
@@ -183,7 +184,7 @@ function tallyTags(stats, rows) {
 
 const emptyStats = () => ({ rows: 0, noFloor: 0, noDate: 0, noDealing: 0, noJibun: 0, noSeq: 0, noOwnership: 0, umdFormats: { town: 0, village: 0, dong: 0, other: 0 } });
 
-export function createMolitClient({ fetch, key, sleep }) {
+export function createMolitClient({ fetch, key, sleep = defaultSleep, gatewayRetryMs }) {
   const cache = new Map();
   const stats = emptyStats();
   const tagNames = new Set();
@@ -195,7 +196,7 @@ export function createMolitClient({ fetch, key, sleep }) {
     if (outage) return Promise.reject(outage);
     const cacheKey = `${lawdCode}-${dealYm}`;
     if (!cache.has(cacheKey)) {
-      cache.set(cacheKey, fetchMonth({ fetch, key, lawdCode, dealYm, sleep, tagNames, ...(gatewayDown ? { gatewayRetries: 0 } : {}) }).then(
+      cache.set(cacheKey, fetchMonth({ fetch, key, lawdCode, dealYm, sleep, tagNames, gatewayRetryMs, ...(gatewayDown ? { gatewayRetries: 0 } : {}) }).then(
         (rows) => {
           tallyTags(stats, rows);
           return rows;
