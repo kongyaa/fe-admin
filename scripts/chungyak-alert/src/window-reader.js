@@ -1,3 +1,5 @@
+import { monthsForCode } from './sgg-codes.js';
+
 // 같은 단지 조회 창 확대(market.sameComplex.windowMonths)와 시세 상향 검사(market.upsideCheck)가 쓰는 추가 조회.
 // 기본 창(lotto.tradeMonths) 밖의 달만 부른다. 기본 창 조회기와 따로 만든 국토부 조회기(getTrades, getPresale)를 받아 장애 상태를 나눈다.
 // 추가 호출량: 시군구 코드 하나에 12개월 창은 매매·분양권 각 6개월(12건), 24개월 창은 각 12개월 더(24건)이고, 시세 상향 검사만 할 때는
@@ -64,18 +66,22 @@ export function createWindowReader({ getTrades, getPresale, maxCalls, budgetMs, 
   };
   return {
     // 코드마다 months의 매매(trades가 true일 때)와 분양권·입주권 행을 읽어 합친다. 부르지 못했거나(상한, 시간, 멈춤) 실패하면 null이다.
+    // 인천 개편 전후 코드는 그 코드가 쓰이던 달만 읽는다(src/sgg-codes.js의 monthsForCode).
     async read(codes, months, { trades = true } = {}) {
       if (months.length === 0) return [];
-      const keys = [...new Set(codes.flatMap((code) => months.flatMap((ym) => [...(trades ? [keyOf('t', code, ym)] : []), keyOf('p', code, ym)])))];
+      const plan = codes.map((code) => ({ code, months: monthsForCode(code, months) })).filter((item) => item.months.length > 0);
+      const keys = [...new Set(plan.flatMap(({ code, months: valid }) => valid.flatMap((ym) => [...(trades ? [keyOf('t', code, ym)] : []), keyOf('p', code, ym)])))];
       const missing = keys.filter((key) => !cache.has(key));
       if (missing.length > 0) {
         if (!reserve(missing)) return null;
-        if (!(await load(codes, months, trades))) return null;
+        for (const { code, months: valid } of plan) {
+          if (!(await load([code], valid, trades))) return null;
+        }
       }
       const rows = [];
-      for (const code of codes) {
-        if (trades) for (const ym of months) rows.push(...cache.get(keyOf('t', code, ym)));
-        for (const ym of months) rows.push(...cache.get(keyOf('p', code, ym)));
+      for (const { code, months: valid } of plan) {
+        if (trades) for (const ym of valid) rows.push(...cache.get(keyOf('t', code, ym)));
+        for (const ym of valid) rows.push(...cache.get(keyOf('p', code, ym)));
       }
       return rows;
     },

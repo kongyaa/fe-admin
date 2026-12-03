@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { GRADE, HOLD, HOLD_COUNT_NAMES, gradeNotice } from '../src/grade.js';
+import { GRADE, HOLD, HOLD_COUNT_NAMES, HOLD_LOW, gradeNotice } from '../src/grade.js';
 import { STATUS, evaluateLotto } from '../src/lotto.js';
 import {
   CONFIDENCE, adoptLocality, blockTokens, buildSubject, evidenceSufficient, mergeCodeRows, normalizeMoveIn, readTradesFor, repairDong,
   sameComplexRows, stressSettings, stressedMargin,
 } from '../src/market-estimate.js';
 import { rentalRule } from '../src/rental.js';
-import { resolveAddress } from '../src/sgg-codes.js';
+import { monthsForCode, resolveAddress } from '../src/sgg-codes.js';
 import { ENDPOINTS, normalizeDetail } from '../src/sources/applyhome.js';
 import { createWindowReader } from '../src/window-reader.js';
 
@@ -72,8 +72,15 @@ test('the abolished 인천 중구·동구·서구 read their own code plus the s
   assert.deepEqual(resolveAddress('인천광역시 동구 송림동 1').codes, ['28140', '28125']);
   assert.equal(resolveAddress('인천광역시 서구 청라동 1').fallbackCode, null);
   assert.equal(resolveAddress('인천광역시 서구 청라동 1').umd, '청라동');
-  // 새 구 주소는 코드 하나다.
-  assert.deepEqual(resolveAddress('인천광역시 서해구 청라동 1').codes, ['28275']);
+  // 새 구 주소는 새 코드와 이어받은 옛 코드를 함께 담는다(4차 보정). 옛 코드는 2026-07 전 달만, 새 코드는 2026-07부터 읽는다.
+  assert.deepEqual(resolveAddress('인천광역시 서해구 청라동 1').codes, ['28275', '28260']);
+  assert.deepEqual(resolveAddress('인천광역시 검단구 당하동 1').codes, ['28290', '28260']);
+  assert.deepEqual(resolveAddress('인천광역시 제물포구 송림동 1').codes, ['28125', '28110', '28140']);
+  assert.deepEqual(resolveAddress('인천광역시 영종구 운서동 1').codes, ['28155', '28110']);
+  assert.equal(resolveAddress('인천광역시 검단구 당하동 1').fallbackCode, null);
+  assert.deepEqual(monthsForCode('28260', ['202605', '202606', '202607', '202608']), ['202605', '202606']);
+  assert.deepEqual(monthsForCode('28290', ['202605', '202606', '202607', '202608']), ['202607', '202608']);
+  assert.deepEqual(monthsForCode('28177', ['202605', '202608']), ['202605', '202608']);
 });
 
 test('a 동 is read only from the jibun-address position, never from a building name or a road address', () => {
@@ -111,8 +118,12 @@ test('readTradesFor picks the codes that hold the repaired 법정동 and drops t
     28275: [trade('청라동'), trade('청라동', { floor: 12 })],
     28290: [trade('당하동')],
   };
-  const read = await readTradesFor(async (code) => byCode[code], { codes: ['28260', '28275', '28290'] }, ['202610'], { umd: '청라1동' });
+  const asked = {};
+  const getTrades = async (code, months) => { asked[code] = months; return byCode[code]; };
+  const read = await readTradesFor(getTrades, { codes: ['28260', '28275', '28290'] }, ['202610', '202606'], { umd: '청라1동' });
   assert.deepEqual(read.codes, ['28260', '28275']);
+  // 폐지된 서구 코드는 개편 전 달만, 새 코드는 개편 달부터만 읽는다.
+  assert.deepEqual(asked, { 28260: ['202606'], 28275: ['202610'], 28290: ['202610'] });
   assert.equal(read.crossWard, false);
   // 옛 코드와 새 코드에 같은 거래가 있으면 한 번만 센다. 층이 다르면 다른 거래다.
   assert.deepEqual(read.rows.map((row) => row.floor), [5, 9, 12]);
@@ -133,14 +144,46 @@ test('a 행정동 address finds its same-complex trades under the 법정동 name
   assert.ok(valuation.includes('umd_repaired'), valuation.join());
 });
 
-test('a 동 that appears in no trade row becomes unknown instead of conflicting', async () => {
+test('a 동 that appears in no trade row stays on the subject as unverified: the gate and comparables keep it, and the hold says 동네 거래 없음', async () => {
   const rows = [...sale(5, { aptName: '비교단지가', umd: '삼성동', jibun: '7' }), ...sale(5, { aptName: '비교단지나', umd: '대치동', jibun: '8' })];
   const { result, valuation } = await evaluateIn(apt(), rows);
-  assert.ok(valuation.includes('umd_dropped'), valuation.join());
+  assert.ok(valuation.includes('umd_unverified'), valuation.join());
   assert.equal(result.evidence.path, 'comparables');
-  assert.equal(result.evidence.local, null);
-  assert.ok(result.evidence.gate.includes('noLocality'), result.evidence.gate.join());
-  assert.equal(result.evidence.jibun, 'noPlace');
+  // 주소의 동(역삼동)을 그대로 써서 공고 동 소속 단지는 0곳이다(동을 모른다고 하지 않는다).
+  assert.equal(result.evidence.local, 0);
+  assert.ok(result.evidence.gate.includes('localShare'), result.evidence.gate.join());
+  assert.ok(!result.evidence.gate.includes('noLocality'), result.evidence.gate.join());
+  assert.equal(result.evidence.jibun, 'unverified');
+  const graded = gradeNotice({ evaluation: result, notice: apt(), config });
+  assert.equal(graded.holdSub, HOLD_LOW.NO_LOCAL_TRADES);
+  assert.ok(graded.gradeReason.includes('동네 거래 없음'), graded.gradeReason);
+  assert.ok(!graded.gradeReason.includes('지번 실패'), graded.gradeReason);
+});
+
+test('an unverified 동 still finds its own complex by an exact name in a neighbouring 동, never by part of the name', async () => {
+  const rows = [
+    ...sale(5, { aptName: '합성공고센트럴', umd: '삼성동', jibun: '1', unit: 2600 }),
+    ...sale(5, { aptName: '비교단지가', umd: '삼성동', jibun: '7' }),
+    ...sale(5, { aptName: '비교단지나', umd: '대치동', jibun: '8' }),
+  ];
+  const notice = apt({ name: '합성공고센트럴' });
+  const { result } = await evaluateIn(notice, rows);
+  assert.equal(result.evidence.path, 'same');
+  assert.equal(result.evidence.samples, 5);
+  const partial = rows.map((row) => (row.aptName === '합성공고센트럴' ? { ...row, aptName: '합성공고센트럴파크' } : row));
+  assert.equal((await evaluateIn(notice, partial)).result.evidence.path, 'comparables');
+});
+
+test('a first redevelopment in a 동 with no apartment trades gets its 같은 구 reference again', async () => {
+  // 공고 동(신설동)에는 아파트 거래가 없고, 같은 구 다른 동에 신축 두 곳이 있다. 예전에는 동을 모르는 것으로 바꿔 첫 재개발 판단을 하지 않았다.
+  const rows = [
+    ...sale(5, { aptName: '합성신축가', umd: '용두동', jibun: '7', buildYear: 2022, unit: 2600 }),
+    ...sale(5, { aptName: '합성신축나', umd: '청량리동', jibun: '8', buildYear: 2021, unit: 2700 }),
+  ];
+  const notice = apt({ address: '서울특별시 동대문구 신설동 1', name: '합성재개발단지', flags: { redevelopment: true, speculative: true } });
+  const { result } = await evaluateIn(notice, rows);
+  assert.equal(result.reference?.first, true);
+  assert.ok(Number.isFinite(result.reference.margin), JSON.stringify(result.reference));
 });
 
 // ---- 1. 위치 복구: 위치를 모를 때 이름 일치 ----
@@ -236,18 +279,22 @@ test('before move-in, sales of the old building at the same 지번 are not same-
 
 // ---- 3. 스트레스 검사 ----
 
-test('stressSettings reads market.stressTest (15%) with the 로또 bar, and a bad value turns it off', () => {
-  assert.deepEqual(stressSettings(market, lotto), { cut: 0.15, minMarginManwon: 10000 });
+test('stressSettings reads market.stressTest (15%) with the 로또 bar and the 중 noise limits, and a bad value turns it off', () => {
+  assert.deepEqual(stressSettings(market, lotto), { cut: 0.15, minMarginManwon: 10000, midSpread: 0.3, midLooError: 0.2, minComplexes: 4 });
+  assert.equal(stressSettings({ ...market, confidence: undefined }, lotto), null);
   assert.equal(stressSettings({ ...market, stressTest: { cut: 15 } }, lotto), null);
   assert.equal(stressSettings({ ...market, stressTest: { ...market.stressTest, enabled: false } }, lotto), null);
   assert.equal(stressSettings({ ...market, stressTest: undefined }, lotto), null);
   assert.equal(stressedMargin({ margin: 30000, safeValue: 100000 }, { cut: 0.15 }), 15000);
+  // 깎는 폭은 cut, 퍼짐의 절반, 서로 맞혀 본 오차 중 큰 값이다.
+  assert.equal(stressedMargin({ margin: 30000, safeValue: 100000, basis: { spread: 0.4, looError: 0.1 } }, { cut: 0.15 }), 10000);
+  assert.equal(stressedMargin({ margin: 30000, safeValue: 100000, basis: { spread: 0.2, looError: 0.18 } }, { cut: 0.15 }), 12000);
 });
 
-test('a clean low-confidence comparables estimate is sufficient only when the margin holds after a further 15% cut', () => {
+test('a clean, quiet low-confidence comparables estimate is sufficient only when the margin holds after the further cut', () => {
   const stress = stressSettings(market, lotto);
-  const clean = { kind: 'comparables', gate: [], scope: '법정동', local: 2, total: 2, townWide: false };
-  const candidate = (margin, basis = clean) => ({ margin, safeValue: 100000, confidence: CONFIDENCE.LOW, basis });
+  const clean = { kind: 'comparables', gate: [], scope: '법정동', local: 4, total: 4, townWide: false, measuredComplexes: 4, spread: 0.2, looError: 0.1 };
+  const candidate = (margin, basis = clean, extra = {}) => ({ margin, safeValue: 100000, confidence: CONFIDENCE.LOW, basis, ...extra });
   assert.equal(evidenceSufficient(candidate(30000), { stress }), true);
   assert.equal(evidenceSufficient(candidate(24000), { stress }), false);
   assert.equal(evidenceSufficient(candidate(30000)), false);
@@ -256,30 +303,56 @@ test('a clean low-confidence comparables estimate is sufficient only when the ma
   assert.equal(evidenceSufficient(candidate(30000, { ...clean, local: null }), { stress }), false);
   assert.equal(evidenceSufficient(candidate(30000, { ...clean, gate: ['age'] }), { stress }), false);
   assert.equal(evidenceSufficient(candidate(30000, { ...clean, townWide: true }), { stress }), false);
+  // 잡음이 큰 비교 단지(4차 보정): 할인 상한 초과, 퍼짐·오차가 중 기준 밖, 단지 4곳 미만, 오차를 모름은 검사하지 않는다.
+  assert.equal(evidenceSufficient(candidate(30000, clean, { discountExceeded: true }), { stress }), false);
+  assert.equal(evidenceSufficient(candidate(30000, { ...clean, spread: 0.31 }), { stress }), false);
+  assert.equal(evidenceSufficient(candidate(30000, { ...clean, looError: 0.21 }), { stress }), false);
+  assert.equal(evidenceSufficient(candidate(30000, { ...clean, measuredComplexes: 3 }), { stress }), false);
+  assert.equal(evidenceSufficient(candidate(30000, { ...clean, looError: null }), { stress }), false);
+  // 같은 단지 거래에서 가져온 위치, 거래 자료에 없는 동도 검사하지 않는다.
+  assert.equal(evidenceSufficient(candidate(30000, { ...clean, adopted: true }), { stress }), false);
+  assert.equal(evidenceSufficient(candidate(30000, { ...clean, umdUnverified: true }), { stress }), false);
+  // 잡음이 cut보다 크면 그만큼 깎는다. 오차 0.18이면 마진 2.7억은 18%를 깎아 0.9억이라 넘지 못한다.
+  assert.equal(evidenceSufficient(candidate(27000, { ...clean, looError: 0.18 }), { stress }), false);
+  assert.equal(evidenceSufficient(candidate(27000), { stress }), true);
   // 신뢰도 중 이상은 예전처럼 충분하다.
   assert.equal(evidenceSufficient({ ...candidate(100), confidence: CONFIDENCE.MID }, { stress }), true);
 });
 
-test('a widened same-complex estimate passes the stress test only when the place is known', () => {
+test('a widened same-complex estimate passes the stress test only at 12 months and only when the place is known from the address', () => {
   const stress = stressSettings(market, lotto);
-  const same = (margin, placeKnown = true) => ({ margin, safeValue: 100000, confidence: CONFIDENCE.LOW, basis: { kind: 'same', windowStep: 2, placeKnown } });
+  const same = (margin, placeKnown = true, windowStep = 1, extra = {}) => ({ margin, safeValue: 100000, confidence: CONFIDENCE.LOW, basis: { kind: 'same', windowStep, placeKnown, ...extra } });
   assert.equal(evidenceSufficient(same(30000), { stress }), true);
   assert.equal(evidenceSufficient(same(20000), { stress }), false);
   assert.equal(evidenceSufficient(same(30000, false), { stress }), false);
-  assert.equal(evidenceSufficient(same(-1000), { stress, widenedSame: true }), true);
+  // 24개월 창은 스트레스 검사를 하지 않는다.
+  assert.equal(evidenceSufficient(same(90000, true, 2), { stress }), false);
+  // 표본 퍼짐의 절반이 cut보다 크면 그만큼 깎는다.
+  assert.equal(evidenceSufficient(same(30000, true, 1, { spread: 0.5 }), { stress }), false);
+  assert.equal(evidenceSufficient(same(-1000, true, 2), { stress, widenedSame: true }), true);
 });
 
-test('a clean low-confidence comparables 로또 candidate becomes 로또 through the stress test; a 시군구-wide one stays 확인 필요', async () => {
-  // 역삼동 비교 단지 두 곳(㎡당 1500, 2600)이 크게 갈려 신뢰도 하다. 분양가 6억, 보수 시세 12.6억 → 마진 약 6.4억. 15%를 더 깎아도 1억을 넘는다.
+test('an unknown-place same-complex estimate from part of the name needs 중 confidence or an exact name, even in the base window', () => {
+  const same = (confidence, extra = {}) => ({ margin: 30000, safeValue: 100000, confidence, basis: { kind: 'same', windowStep: 0, placeKnown: false, ...extra } });
+  assert.equal(evidenceSufficient(same(CONFIDENCE.LOW)), false);
+  assert.equal(evidenceSufficient(same(CONFIDENCE.LOW, { nameExact: true })), true);
+  assert.equal(evidenceSufficient(same(CONFIDENCE.MID)), true);
+  // 불법행위 재공급의 넓힌 창 규칙도 이 조건을 넘지 못한다.
+  assert.equal(evidenceSufficient(same(CONFIDENCE.LOW, { windowStep: 2 }), { widenedSame: true }), false);
+});
+
+test('a noisy low-confidence comparables pair is no longer 로또 through the stress test (4차 보정); a 시군구-wide one stays 확인 필요', async () => {
+  // 역삼동 비교 단지 두 곳(㎡당 1500, 2600)이 크게 갈려 신뢰도 하다. 분양가 6억이면 15%를 더 깎아도 마진이 1억을 넘지만,
+  // 단지가 4곳 미만이고 퍼짐이 중 기준(0.3)을 넘어 스트레스 검사를 쓰지 않는다. 예전에는 이 잡음이 로또를 만들었다.
   const models = [{ houseType: '084A', area: 84, price: 60000 }];
   const pair = (umd) => [...sale(5, { aptName: '비교단지가', umd, jibun: '7', unit: 1500 }), ...sale(5, { aptName: '비교단지나', umd, jibun: '8', unit: 2600 })];
   const local = await evaluateIn(apt(), pair('역삼동'), { models });
   assert.equal(local.result.confidence, CONFIDENCE.LOW);
   assert.deepEqual(local.result.evidence.gate, []);
-  assert.equal(local.result.evidenceSufficient, true);
-  assert.equal(local.result.status, STATUS.LOTTO);
+  assert.equal(local.result.evidenceSufficient, false);
+  assert.equal(local.result.status, STATUS.CHECK);
   // 공고 동에 같은 평형 거래가 없어 시군구로 넓혔으면 검사하지 않는다.
-  const wide = await evaluateIn(apt(), [...pair('삼성동'), ...sale(1, { aptName: '역삼소형', umd: '역삼동', jibun: '9', area: 30 })], { models });
+  const wide = await evaluateIn(apt(), [...pair('삼성동')], { models });
   assert.equal(wide.result.evidenceSufficient, false);
   assert.equal(wide.result.status, STATUS.CHECK);
 });
@@ -330,7 +403,7 @@ test('the estimate records the mean comparable age and the same-complex rows it 
 // ---- 5. 근거 약함 알림 거르기 ----
 
 test('an 임의공급 with comparables only never gets a weak-evidence alert, however big the margin', async () => {
-  const rows = [...sale(5, { aptName: '합성도곡', umd: '도곡동', jibun: '7' }), ...sale(5, { aptName: '합성개포', umd: '개포동', jibun: '8' }), ...sale(1, { aptName: '역삼소형', umd: '역삼동', jibun: '9', area: 30 })];
+  const rows = [...sale(5, { aptName: '합성도곡', umd: '도곡동', jibun: '7' }), ...sale(5, { aptName: '합성개포', umd: '개포동', jibun: '8' })];
   const arbitrary = apt({ key: '3-3', kind: 'arbitrary', houseSecd: '', typeLabel: '임의공급', name: '합성공고단지 임의공급' });
   const { result } = await evaluateIn(arbitrary, rows);
   assert.equal(result.status, STATUS.CHECK);
@@ -341,9 +414,11 @@ test('an 임의공급 with comparables only never gets a weak-evidence alert, ho
 });
 
 test('an APT-labelled notice whose name says it is a rental is a rental; other sale labels still ignore the name', () => {
-  for (const name of ['합성 공공임대 임차인모집', '합성지구 10년 공공임대주택', '합성 분양전환 임대', '합성 임대주택 입주자모집']) {
+  for (const name of ['합성 공공임대 임차인모집', '합성 임대주택 입주자모집', '합성지구 10년 공공임대 입주자 모집(임차인)', '합성 분양전환 공공임대 임대 입주자 모집']) {
     assert.equal(rentalRule({ kind: 'apt', typeLabel: 'APT', name }, config), 'name_strong', name);
   }
+  // 공공임대·분양전환·임대주택만 있고 임대 표시(임차인, 임대 입주자, 임대주택 입주자모집)가 없으면 분양으로 둔다(4차 보정).
+  for (const name of ['합성지구 10년 공공임대주택', '합성 분양전환 임대']) assert.equal(rentalRule({ kind: 'apt', typeLabel: 'APT', name }, config), null, name);
   assert.equal(rentalRule({ kind: 'apt', typeLabel: 'APT', name: '합성 토지임대부 분양' }, config), null);
   assert.equal(rentalRule({ kind: 'remainder', typeLabel: '무순위', name: '공공임대 인근 무순위' }, config), null);
   assert.equal(rentalRule({ kind: 'apt', typeLabel: 'APT', name: '합성 공공임대' }, { ...config, rentalNameKeywords: [] }), null);

@@ -189,16 +189,20 @@ test('non-APT: 로또, 패스 (sufficient and not 로또, or repeated supply), �
   assert.ok(repeated.gradeReason.startsWith('반복 공급(3차)'), repeated.gradeReason);
 });
 
-test('임의공급: a 1억 margin from comparables only is 보류, not 로또 and not 패스', () => {
+test('임의공급: a 1억 margin from comparables only is 보류; below 1억 with 중 comparables it is 패스 (the recorded rule)', () => {
   const result = graded(evaluation({ margin: 15000, marginRate: 0.15, evidence: { path: 'comparables', samples: 20 } }), arbitrary());
   assert.equal(result.grade, GRADE.HOLD);
   assert.equal(result.holdCode, HOLD.ARBITRARY_COMPARABLES);
-  // 비교 단지 추정만이면 마진이 작거나 음수여도 보류다.
-  for (const margin of [5000, 0, -20000]) {
+  assert.equal(graded(evaluation({ margin: 10000, marginRate: 0.1, evidence: { path: 'comparables', samples: 20 } }), arbitrary()).holdCode, HOLD.ARBITRARY_COMPARABLES);
+  // 비교 단지 신뢰도 중 이상이고 1억 미만이면 패스다(2026-12-04 사용자 기준, 4차 보정에서 되돌림).
+  for (const margin of [9999, 5000, 0, -20000]) {
     const small = graded(evaluation({ margin, marginRate: margin / 100000, evidence: { path: 'comparables', samples: 20 } }), arbitrary());
-    assert.equal(small.grade, GRADE.HOLD, String(margin));
-    assert.equal(small.holdCode, HOLD.ARBITRARY_COMPARABLES);
+    assert.equal(small.grade, GRADE.PASS, String(margin));
   }
+  // 신뢰도 하이면 1억 미만이어도 근거 약함 보류다.
+  const weak = graded(evaluation({ margin: 5000, marginRate: 0.05, confidence: '하', effectiveConfidence: '하', evidenceSufficient: true, evidence: { path: 'comparables', samples: 20 } }), arbitrary());
+  assert.equal(weak.grade, GRADE.HOLD);
+  assert.equal(weak.holdCode, HOLD.LOW_CONFIDENCE);
   // 같은 단지 근거로 1억 미만이면 패스다.
   assert.equal(gradeOf(evaluation({ margin: 5000, marginRate: 0.05, evidence: { path: 'same', samples: 4, saleSamples: 4 } }), arbitrary()), GRADE.PASS);
   // 반복 공급(2차 이상) 패스는 비교 단지 추정이어도 그대로다.

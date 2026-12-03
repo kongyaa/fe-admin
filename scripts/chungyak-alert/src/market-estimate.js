@@ -1,6 +1,7 @@
 // 거래사례 비교 방식의 시세와 안전 마진 계산. 외부 호출과 파일 입출력이 없는 순수 함수만 둔다.
 // 금액은 만원, 단가는 만원/㎡다. 계수의 의미는 docs/SETUP.md의 10장을 참고한다.
 import { median } from './util.js';
+import { monthsForCode } from './sgg-codes.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DAYS_PER_MONTH = 30.4375;
@@ -10,7 +11,10 @@ const EPSILON = 1e-9;
 export const CONFIDENCE = { HIGH: '상', MID: '중', LOW: '하' };
 
 
-const compact = (value) => String(value ?? '').replace(/\s+/g, '').toLowerCase();
+// 로마 숫자(Ⅱ, ⅲ)는 아라비아 숫자로 바꾼다. 단지명 정규화가 기호를 지워 '포레나Ⅱ'가 '포레나'와 같아지지 않게 한다.
+const ROMAN = /[Ⅰ-Ⅻⅰ-ⅻ]/g;
+const romanToDigits = (text) => text.replace(ROMAN, (char) => String(char.charCodeAt(0) - (char.charCodeAt(0) >= 0x2170 ? 0x2170 : 0x2160) + 1));
+const compact = (value) => romanToDigits(String(value ?? '')).replace(/\s+/g, '').toLowerCase();
 
 // 찾은 제한 유형의 키워드를 돌려준다. 띄어 쓴 공고명과 신혼희망타운 유형 코드도 잡는다.
 export function restrictedType(notice, market) {
@@ -323,7 +327,8 @@ export function localityFormat(text) {
   return 'other';
 }
 
-// 단지명의 블록·단지 표시(A51-1, A-12BL → a12, 3블록 → b3, 1단지 → d1). 공백을 빼고 소문자로 본다. 괄호 안도 본다.
+// 단지명의 블록·단지·차수 표시(A51-1, A-12BL → a12, 3블록 → b3, 1단지 → d1, 2차·Ⅱ·끝의 숫자 → p2). 공백을 빼고 소문자로 본다.
+// 괄호 안도 보지만 끝의 숫자(차수)는 괄호 밖에서만 읽는다. 같은 이름의 다른 차수 단지('포레나'와 '포레나2차')를 같은 단지로 보지 않게 한다.
 export function blockTokens(name) {
   let text = compact(name).replace(DASHES, '-');
   const tokens = [];
@@ -331,7 +336,16 @@ export function blockTokens(name) {
     tokens.push(`${letters}${number}`);
     return ' ';
   });
-  for (const match of text.matchAll(/(\d{1,3})(단지|블록|bl)/g)) tokens.push(`${match[2] === '단지' ? 'd' : 'b'}${match[1]}`);
+  text = text.replace(/(\d{1,3})(단지|블록|bl)/g, (all, number, kind) => {
+    tokens.push(`${kind === '단지' ? 'd' : 'b'}${number}`);
+    return ' ';
+  });
+  text = text.replace(/(\d{1,2})차/g, (all, number) => {
+    tokens.push(`p${number}`);
+    return ' ';
+  });
+  const trailing = /[가-힣a-z](\d{1,2})$/.exec(text.replace(/\([^)]*\)|\[[^\]]*\]/g, '').trim());
+  if (trailing) tokens.push(`p${trailing[1]}`);
   return [...new Set(tokens)].sort().join(',');
 }
 
@@ -354,12 +368,14 @@ const oldBuildingMinAge = (market) => {
   return Number.isInteger(value) && value >= 2 ? value : OLD_BUILDING_MIN_AGE_YEARS;
 };
 
-// 입주 전 공고에서 같은 지번의 옛 건물 매매인지. 입주 예정월이 오늘 뒤이고, 건축년도가 입주 예정 연도보다 oldBuildingMinAgeYears(15년) 이상 앞선 매매다
-// (분양권·입주권은 남긴다). 무순위·재공급·임의공급의 입주 예정월은 이미 지은 단지에서도 당첨자 입주 달이라 오늘 뒤일 수 있다.
-// 그런 단지의 매매(입주 예정 연도보다 몇 해 앞서 지은 공고 단지 자신)는 옛 건물이 아니다.
+// 입주 전 공고에서 같은 지번의 옛 건물 매매인지(분양권·입주권은 남긴다). 입주 예정월이 오늘 뒤여야 한다.
+// - 처음 분양하는 공고(APT 등): 건축년도가 입주 예정 연도 - 1보다 앞선 매매. 아직 짓지 않은 단지라 그 자리의 그런 매매는 옛 건물이다.
+// - 무순위·재공급·임의공급(subject.repeatSale): 입주 예정월은 이미 지은 단지에서도 당첨자 입주 달이라 오늘 뒤일 수 있다. 그런 단지의 매매
+//   (입주 예정 연도보다 몇 해 앞서 지은 공고 단지 자신)는 옛 건물이 아니므로 oldBuildingMinAgeYears(15년) 이상 앞선 매매만 뺀다.
 const isPreCompletionSale = (row, subject) => {
   const year = moveInYearOf(subject);
   if (subject.beforeMoveIn !== true || year === null || row.presale || !Number.isFinite(row.buildYear)) return false;
+  if (subject.repeatSale !== true) return row.buildYear < year - 1;
   const minAge = Number.isInteger(subject.oldBuildingMinAge) ? subject.oldBuildingMinAge : OLD_BUILDING_MIN_AGE_YEARS;
   return row.buildYear <= year - minAge;
 };
@@ -381,7 +397,14 @@ export function sameComplexRows(rows, subject, area, { market, lotto }) {
   return nearArea(rows, area, lotto).filter((row) => {
     if (isPreCompletionSale(row, subject)) return false;
     const rowPlace = parseLocality(row.umd);
-    if (localityConflict(place, rowPlace)) return false;
+    // 거래 자료에 없는 공고 동(subject.umdUnverified)은 다른 동의 행이라고 빼지 않는다. 그런 행은 이름이 정확히 같고
+    // 고유 부분이 충분히 긴(minNameLength, minDistinctiveLength) 이름이며 블록·차수 표시가 같을 때만 받는다. 이름 일부 일치는 같은 곳을 아는 행에만 쓴다.
+    if (localityConflict(place, rowPlace)) {
+      if (subject.umdUnverified !== true) return false;
+      const name = normalizeComplexName(subject.name);
+      return name.length >= nameRule.minLength && distinctiveLength(name, nameRule.brand) >= nameRule.minDistinctive
+        && blockTokens(row.aptName) === blockTokens(subject.name) && sameName(subject.name, row.aptName, { ...nameRule, allowSubstring: false });
+    }
     if (subject.jibun && row.jibun && subject.jibun === row.jibun && sameFinestPlace(place, rowPlace)) return true;
     if (!known) {
       if (blockTokens(row.aptName) !== blocks) return false;
@@ -488,7 +511,7 @@ export function comparableConfidence({ samples, comparables, spread, looError, s
 
 // 같은 단지 표본으로 정한 시세. windowStep은 조회 창을 넓힌 단계(0은 기본 창 lotto.tradeMonths)이고 단계마다 신뢰도를 한 단계 내린다.
 // 오래된 거래가 섞일수록 지금 시세와 멀어질 수 있어서다. 24개월 창(2단계)은 상에서 시작해도 하가 된다.
-function estimateFromSameComplex(model, rows, { market, presaleOk, windowMonths, windowStep = 0, placeKnown = true }, context) {
+function estimateFromSameComplex(model, rows, { market, presaleOk, windowMonths, windowStep = 0, placeKnown = true, subjectName = null }, context) {
   const kept = unitsOf(rows, context);
   if (kept.length < market.sameComplex.minSamples) return null;
   const spread = spreadOf(kept.map((item) => item.value));
@@ -511,8 +534,13 @@ function estimateFromSameComplex(model, rows, { market, presaleOk, windowMonths,
       ipjuSamples: kept.filter((item) => item.row.ipju).length,
       windowMonths,
       windowStep,
-      // 공고 위치(법정동·읍면)를 아는지. 넓힌 창의 스트레스 검사(evidenceSufficient)는 위치를 알 때만 쓴다.
+      // 공고 위치(법정동·읍면)를 주소로 아는지. 같은 단지 거래에서 가져온 위치(adopted)와 거래 자료에 없는 동(umdUnverified)은 모르는 것이다.
+      // 넓힌 창의 스트레스 검사(evidenceSufficient)는 위치를 알 때만 쓴다.
       placeKnown,
+      // 쓴 거래의 단지명이 모두 공고 단지명과 정규화해 같은지. 위치를 모르는 공고의 이름 일부 일치 추정은 신뢰도 중 이상이거나 이 값이 참일 때만 근거 충분이다.
+      nameExact: subjectName !== null && kept.every((item) => normalizeComplexName(item.row.aptName) === normalizeComplexName(subjectName)),
+      // 표본 퍼짐(사분위 범위/중위값). 스트레스 검사의 깎는 폭(stressCutOf)에 쓴다.
+      spread,
     },
   };
 }
@@ -748,6 +776,12 @@ function estimateFromComparables(model, rows, subject, inputs, context) {
       townWide: scoped.townWide,
       widened: scoped.widened,
       crossWard: Boolean(inputs.crossWard),
+      // 스트레스 검사(evidenceSufficient)가 보는 값: 이상치를 빼기 전 단지 수, 퍼짐, 서로 맞혀 본 오차, 공고 위치를 같은 단지 거래에서 가져왔는지, 거래 자료에 없는 동인지.
+      measuredComplexes: all.length,
+      spread,
+      looError,
+      adopted: subject.adopted === true,
+      umdUnverified: subject.umdUnverified === true,
       // 근거의 금액은 공고 주택형 면적 기준이다. 작은 주택형의 ㎡당 가격을 84㎡로 늘리면 실제보다 비싸 보인다.
       area: model.area,
       outliers,
@@ -819,13 +853,16 @@ export function normalizeMoveIn(value) {
 }
 
 // moveIn은 입주 예정월, today는 판정일(YYYY-MM-DD, YYYYMMDD도 읽는다)이다. 둘 다 'YYYY-MM'으로 맞춘 뒤 입주 예정월이 판정일의 달보다 뒤면 입주 전(beforeMoveIn)이다.
-export function buildSubject({ name, builder, umd, village = null, jibun, walkMinutes = null, moveIn = null, today = null, market }) {
+// repeatSale은 무순위·재공급·임의공급(이미 지었을 수 있는 단지)인지, umdUnverified는 주소의 동이 거래 자료에 없어 확인하지 못했는지다.
+export function buildSubject({ name, builder, umd, village = null, jibun, walkMinutes = null, moveIn = null, today = null, repeatSale = false, umdUnverified = false, market }) {
   const moveInYm = normalizeMoveIn(moveIn);
   const todayYm = today ? normalizeMoveIn(today) : null;
   return {
     name,
     builder,
     umd: umd ?? null,
+    ...(umdUnverified && umd ? { umdUnverified: true } : {}),
+    repeatSale: repeatSale === true,
     village,
     jibun: jibun ?? null,
     moveIn: moveInYm,
@@ -864,34 +901,59 @@ export const effectiveConfidence = (candidate) => candidate.confidenceBeforeLook
 // 같은 단지 경로는 기본 창(windowStep 0)에서 추정이 났으면(같은 단지 표본이 market.sameComplex.minSamples 이상) 충분하다.
 // 넓힌 창(12·24개월)에서만 찾은 추정은 실효 신뢰도가 중 이상일 때만 충분하다. 오래된 거래 몇 건이 근거 충분으로 패스·로또를 만들지 않게 한다.
 // 예외: rule.widenedSame(불법행위 재공급)은 넓힌 창 추정도 충분하다(표본 resupplyMinSamples 2건 이상, 24개월까지).
-// 스트레스 검사(rule.stress, market.stressTest): 신뢰도가 하여도 보수 시세를 cut(15%) 더 깎은 뒤의 안전 마진이 minMarginManwon(로또 기준 1억) 이상이면 충분하다.
-// - 비교 단지 경로: 근거 약함 게이트에 걸린 까닭이 없고(공고 동 소속 비율 충족, 연식 기준 안), 범위가 시군구가 아니며, 공고 위치를 알 때만.
-// - 같은 단지 넓힌 창 경로(불법행위 재공급이 아닌 유형): 공고 위치를 알 때만.
+// 위치를 모르는 공고(주소에 동이 없어 같은 단지 거래에서 위치를 가져왔거나, 거래 자료에 없는 동)의 같은 단지 추정은 쓴 거래의 단지명이
+// 모두 공고 단지명과 정확히 같거나(basis.nameExact) 실효 신뢰도가 중 이상일 때만 충분하다. 이름 일부 일치만으로는 다른 단지일 수 있다.
+// 스트레스 검사(rule.stress, market.stressTest): 신뢰도가 하여도 보수 시세를 더 깎은 뒤의 안전 마진이 minMarginManwon(로또 기준 1억) 이상이면 충분하다.
+// 깎는 폭은 cut(15%), 퍼짐의 절반, 서로 맞혀 본 오차 중 큰 값이다(stressCutOf).
+// - 비교 단지 경로: 근거 약함 게이트에 걸린 까닭이 없고(공고 동 소속 비율 충족, 연식 기준 안), 범위가 시군구가 아니며, 공고 위치를 주소로 알고
+//   (같은 단지 거래에서 가져온 위치·거래 자료에 없는 동은 아님), 할인 상한을 넘지 않았고, 단지가 minComplexesForLoo(4곳) 이상이며,
+//   퍼짐과 서로 맞혀 본 오차가 신뢰도 중 기준(market.confidence.mid) 안일 때만(cleanComparables).
+// - 같은 단지 넓힌 창 경로(불법행위 재공급이 아닌 유형): 공고 위치를 주소로 알고 12개월 창(windowStep 1)일 때만. 24개월 창은 검사하지 않는다.
 export const evidenceSufficient = (candidate, rule = {}) => {
   const confidence = effectiveConfidence(candidate);
   const confident = Boolean(confidence) && confidence !== CONFIDENCE.LOW;
   const basis = candidate?.basis;
-  if (basis?.kind === 'comparables') return confident || (cleanComparables(basis) && stressHolds(candidate, rule.stress));
+  if (basis?.kind === 'comparables') return confident || (cleanComparables(candidate, rule.stress) && stressHolds(candidate, rule.stress));
   if (basis?.kind !== 'same') return confident;
+  if (basis.placeKnown === false && basis.nameExact !== true && !confident) return false;
   if (!(basis.windowStep > 0) || rule.widenedSame === true || confident) return true;
-  return basis.placeKnown === true && stressHolds(candidate, rule.stress);
+  return basis.placeKnown === true && basis.windowStep === 1 && stressHolds(candidate, rule.stress);
 };
 
-// 비교 단지 경로의 근거가 위치로 깨끗한지. 게이트 까닭 없음, 시군구 범위 아님, 읍·면을 시군구로 넓히지 않음, 공고 위치 앎.
-const cleanComparables = (basis) => Array.isArray(basis.gate) && basis.gate.length === 0
-  && basis.scope !== '시군구' && !basis.townWide && basis.local !== null && basis.local !== undefined;
+// 비교 단지 경로가 스트레스 검사를 쓸 수 있는지. 위치로 깨끗하고(게이트 까닭 없음, 시군구 범위 아님, 읍·면을 시군구로 넓히지 않음,
+// 공고 위치를 주소로 앎) 잡음이 작아야 한다(할인 상한 안, 단지 수, 퍼짐·오차가 중 기준 안). 값을 모르면 쓰지 않는다.
+const cleanComparables = (candidate, stress) => {
+  const basis = candidate.basis;
+  if (!stress || candidate.discountExceeded === true) return false;
+  if (!(Array.isArray(basis.gate) && basis.gate.length === 0)) return false;
+  if (basis.scope === '시군구' || basis.townWide || basis.local === null || basis.local === undefined) return false;
+  if (basis.adopted === true || basis.umdUnverified === true) return false;
+  if (!(Number.isFinite(basis.measuredComplexes) && basis.measuredComplexes >= stress.minComplexes)) return false;
+  return Number.isFinite(basis.spread) && basis.spread <= stress.midSpread && Number.isFinite(basis.looError) && basis.looError <= stress.midLooError;
+};
 
-// 스트레스 설정. cut은 0 이상 1 미만, minMarginManwon은 0 이상이어야 쓴다.
+// 스트레스 설정. cut은 0 이상 1 미만, minMarginManwon은 0 이상이어야 쓴다. 비교 단지 경로의 잡음 기준(신뢰도 중의 퍼짐·오차,
+// 서로 맞혀 볼 최소 단지 수)이 없거나 틀리면 쓰지 않는다.
 export function stressSettings(market, lotto) {
   const setting = market?.stressTest;
   if (!isPlainObject(setting) || setting.enabled === false) return null;
   if (!(Number.isFinite(setting.cut) && setting.cut >= 0 && setting.cut < 1) || !validLottoConfig(lotto)) return null;
-  return { cut: setting.cut, minMarginManwon: lotto.minMarginManwon };
+  const mid = market.confidence?.mid;
+  const minComplexes = market.safeValue?.minComplexesForLoo;
+  if (!Number.isFinite(mid?.spread) || !Number.isFinite(mid?.looError) || !Number.isInteger(minComplexes)) return null;
+  return { cut: setting.cut, minMarginManwon: lotto.minMarginManwon, midSpread: mid.spread, midLooError: mid.looError, minComplexes };
 }
 
-// 보수 시세를 cut만큼 더 깎은 안전 마진. 스트레스 설정이 없거나 값을 모르면 null이다.
+// 더 깎을 폭. 설정의 cut(15%)과 측정한 잡음(퍼짐의 절반, 서로 맞혀 본 오차) 중 큰 값이다. 잡음을 모르면 cut이다.
+export const stressCutOf = (candidate, stress) => Math.max(
+  stress.cut,
+  Number.isFinite(candidate?.basis?.spread) ? candidate.basis.spread / 2 : 0,
+  Number.isFinite(candidate?.basis?.looError) ? candidate.basis.looError : 0,
+);
+
+// 보수 시세를 stressCutOf만큼 더 깎은 안전 마진. 스트레스 설정이 없거나 값을 모르면 null이다.
 export const stressedMargin = (candidate, stress) => (stress && Number.isFinite(candidate?.margin) && Number.isFinite(candidate?.safeValue)
-  ? candidate.margin - Math.round(candidate.safeValue * stress.cut)
+  ? candidate.margin - Math.round(candidate.safeValue * stressCutOf(candidate, stress))
   : null);
 
 const stressHolds = (candidate, stress) => {
@@ -914,13 +976,15 @@ export const qualifiesAsLotto = (candidate, lotto, rule = {}) => lottoEvidence(c
 // 주택형마다 기본 창(rows)의 같은 단지 표본이 market.sameComplex.minSamples 미만이면 다음 창을 보고, 창을 넓힐 때마다 신뢰도를 한 단계 내린다.
 // 비교 단지 경로는 늘 기본 창(rows)으로만 계산한다. 넓힌 창에서 찾은 같은 단지 추정은 비교 단지 추정과 겨룬다(chooseCandidate).
 function sameComplexCandidate(model, rows, subject, windows, { market, lotto, presaleOk }, context) {
-  const placeKnown = Boolean(finestPlace(subjectLocality(subject)));
-  const base = estimateFromSameComplex(model, sameComplexRows(rows, subject, model.area, context), { market, presaleOk, windowMonths: lotto.tradeMonths, placeKnown }, context);
+  // 같은 단지 거래에서 가져온 위치(adopted)와 거래 자료에 없는 동(umdUnverified)은 주소로 아는 위치가 아니다.
+  const placeKnown = Boolean(finestPlace(subjectLocality(subject))) && subject.adopted !== true && subject.umdUnverified !== true;
+  const subjectName = subject.name ?? null;
+  const base = estimateFromSameComplex(model, sameComplexRows(rows, subject, model.area, context), { market, presaleOk, windowMonths: lotto.tradeMonths, placeKnown, subjectName }, context);
   if (base) return base;
   for (const [index, window] of windows.entries()) {
     const windowContext = { ...context, lotto: { ...lotto, tradeMonths: window.months } };
     const same = sameComplexRows(window.rows, subject, model.area, windowContext);
-    const found = estimateFromSameComplex(model, same, { market, presaleOk: window.presaleOk ?? presaleOk, windowMonths: window.months, windowStep: index + 1, placeKnown }, windowContext);
+    const found = estimateFromSameComplex(model, same, { market, presaleOk: window.presaleOk ?? presaleOk, windowMonths: window.months, windowStep: index + 1, placeKnown, subjectName }, windowContext);
     if (found) return found;
   }
   return null;
@@ -1042,9 +1106,13 @@ export function firstRedevelopmentReference({ models, rows, subject, lotto, mark
 
 // 구로 나뉜 시의 주소에 구가 없으면 시군구 코드가 여럿이다(src/sgg-codes.js의 resolveAddress). 코드마다 조회해 거래를 합친다.
 // 한 코드라도 실패하면 예외를 그대로 올려 호출한 쪽의 조회 실패 처리로 넘긴다.
+// 인천 개편 전후 코드는 그 코드가 쓰이던 달만 읽는다(src/sgg-codes.js의 monthsForCode). 읽을 달이 없으면 부르지 않는다.
 export async function readTradesByCodes(getTrades, codes, months) {
   const rows = [];
-  for (const code of codes) rows.push(...(await getTrades(code, months)));
+  for (const code of codes) {
+    const valid = monthsForCode(code, months);
+    if (valid.length > 0) rows.push(...(await getTrades(code, valid)));
+  }
   return rows;
 }
 
@@ -1054,8 +1122,10 @@ export async function readPresaleByCodes(getPresale, codes, months) {
   const lists = [];
   let ok = true;
   for (const code of codes) {
+    const valid = monthsForCode(code, months);
+    if (valid.length === 0) continue;
     try {
-      const result = await getPresale(code, months);
+      const result = await getPresale(code, valid);
       lists.push(result.rows);
       ok = ok && result.ok;
     } catch {
@@ -1106,7 +1176,10 @@ function rowsHaveSubjectPlace(rows, subject) {
 // - 구 코드가 모두 비었고 구 없는 시 코드(fallbackCode)가 있으면 그 코드를 대신 읽는다. 구 코드와 함께 쓰지 않는다.
 export async function readTradesFor(getTrades, { codes, fallbackCode = null }, months, given = {}) {
   const byCode = [];
-  for (const code of codes) byCode.push({ code, rows: await getTrades(code, months) });
+  for (const code of codes) {
+    const valid = monthsForCode(code, months);
+    byCode.push({ code, rows: valid.length > 0 ? await getTrades(code, valid) : [] });
+  }
   const all = mergeCodeRows(byCode.map((item) => item.rows));
   // 행정동 주소(광명1동)는 법정동(광명동)으로 바꿔 구를 고른다. 바꿔도 없으면 원래 이름으로 보아 예전처럼 합친다.
   const subject = { ...given, umd: repairDong(given.umd, all) ?? given.umd };

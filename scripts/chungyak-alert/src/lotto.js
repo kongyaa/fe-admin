@@ -625,12 +625,15 @@ async function estimateNotice(notice, models, { config, today, getTrades, getPre
     const presale = await readPresaleByCodes(getPresale, read.codes, months);
     const raw = [...trades, ...presale.rows];
     const rows = cleanTrades(raw, { market, lotto, today });
-    // 공고 주소의 동이 거래 행에 없으면 행정동을 법정동으로 바꾸고(광명1동 → 광명동), 그래도 없으면 동을 모르는 것으로 둔다(src/market-estimate.js의 repairDong).
-    const place = repairDong(umd, raw);
-    if (place !== umd) onValuation(place ? 'umd_repaired' : 'umd_dropped');
+    // 공고 주소의 동이 거래 행에 없으면 행정동을 법정동으로 바꾼다(광명1동 → 광명동, src/market-estimate.js의 repairDong).
+    // 그래도 없으면 주소의 동을 그대로 두고 확인하지 못한 동(umdUnverified)으로 표시한다. 같은 단지 거래 찾기만 다른 동의 행을 빼지 않고,
+    // 근거 약함 게이트, 비교 단지, 첫 재개발 참고 마진은 주소의 동을 그대로 쓴다(아파트 거래가 없는 동의 첫 재개발).
+    const repaired = repairDong(umd, raw);
+    const place = repaired ?? umd;
+    const unverified = Boolean(umd) && repaired === null;
+    if (repaired !== umd) onValuation(repaired ? 'umd_repaired' : 'umd_unverified');
     const context = { market, lotto, today };
-    // 위치를 모르면 같은 단지 거래(새 거래 행의 이름 일치)의 동·지번을 공고 위치로 쓴다(adoptLocality). 기본 창에서 먼저, 넓힌 창에서 한 번 더 본다.
-    const given = adoptLocality(buildSubject({
+    const subjectOf = (umdUnverified) => buildSubject({
       name: notice.name,
       builder: notice.builder,
       umd: place,
@@ -639,14 +642,20 @@ async function estimateNotice(notice, models, { config, today, getTrades, getPre
       walkMinutes,
       moveIn: notice.moveIn ?? null,
       today,
+      repeatSale: isRepeatSale(notice),
+      umdUnverified,
       market,
-    }), rows, models, context);
+    });
+    // 위치를 모르면 같은 단지 거래(새 거래 행의 이름 일치)의 동·지번을 공고 위치로 쓴다(adoptLocality). 기본 창에서 먼저, 넓힌 창에서 한 번 더 본다.
+    const given = adoptLocality(subjectOf(unverified), rows, models, context);
     const wide = await readSameComplexWindows({
       windowReader, codes: read.codes, models, rows, raw, subject: given, presaleOk: presale.ok, lotto, market, today,
       onWindow: (windowMonths) => onValuation(`same_window_read_${windowMonths}`),
     });
     const widest = wide.windows.at(-1)?.rows ?? rows;
-    const subject = adoptLocality(given, widest, models, context);
+    // 넓힌 창의 거래에 주소의 동이 나오면 확인한 동이다.
+    const stillUnverified = unverified && repairDong(umd, wide.raw) !== umd;
+    const subject = adoptLocality(stillUnverified === unverified ? given : subjectOf(stillUnverified), widest, models, context);
     if (subject.adopted) onValuation('locality_adopted');
     const lookup = await resolveStations({ aptInfo, codes: read.codes, subject, models, rows, windows: wide.windows, lotto, market, today, onSoft });
     const best = estimateBestMargin({
@@ -674,7 +683,8 @@ async function estimateNotice(notice, models, { config, today, getTrades, getPre
     const refField = ref ? { reference: ref } : {};
     if (!best) return { best, undetermined: '실거래 표본 부족', ...incomplete, ...refField };
     const upside = await checkUpside({ best, windowReader, codes: read.codes, raw: wide.raw, covered: wide.covered, presaleOk: presale.ok, lotto, market, today });
-    const jibun = subject.adopted ? 'adopted' : !place && !village ? 'noPlace' : jibunState(notice.address, umd, village);
+    // unverified: 주소에 동이 분명히 있으나 그 동의 거래가 없어 확인하지 못함(등급 사유 '동네 거래 없음'). 지번 읽기 실패와 다르다.
+    const jibun = subject.adopted ? 'adopted' : subject.umdUnverified ? 'unverified' : !place && !village ? 'noPlace' : jibunState(notice.address, umd, village);
     // 비교 단지 경로인데 같은 단지 거래가 있었는지(표본 부족으로 같은 단지 경로가 되지 못함). 등급의 오래된 비교 단지 보류가 쓴다(src/grade.js).
     const sameRows = best.basis.kind === 'same' ? null : sameComplexRows(widest, subject, best.area, context).length;
     return { best, undetermined: null, upside, jibun, sameRows, ...incomplete, ...refField };
@@ -683,6 +693,11 @@ async function estimateNotice(notice, models, { config, today, getTrades, getPre
     return { best: null, undetermined: '실거래 조회 실패', failed: true };
   }
 }
+
+// 이미 지었을 수 있는 단지의 공고인지. 무순위·재공급·임의공급과, APT 라벨로 올라온 조합원 자격상실·제명 세대나 회차 붙은 재공급이다.
+// 입주 전 옛 건물 매매를 가르는 기준(src/market-estimate.js의 isPreCompletionSale)이 다르다. 처음 분양하는 APT는 입주 예정 연도 - 1보다 앞선 매매를 뺀다.
+const REPEAT_SALE_NAME = /자격\s*상실|제명|잔여\s*세대|\d+\s*회차/;
+export const isRepeatSale = (notice) => notice.kind === 'remainder' || notice.kind === 'arbitrary' || REPEAT_SALE_NAME.test(String(notice.name ?? ''));
 
 // 첫 재개발 참고 마진의 신축 기준(년). config.grade.newBuildMaxAgeYears, 없으면 10년.
 const newBuildMaxAge = (config) => (Number.isFinite(config.grade?.newBuildMaxAgeYears) ? config.grade.newBuildMaxAgeYears : 10);

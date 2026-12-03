@@ -59,21 +59,49 @@ const SUCCESSORS = {
   인천: { 중구: ['28125', '28155'], 동구: ['28125'], 서구: ['28275', '28290'] },
 };
 
-// 시도 없이 시군 이름으로 시작하거나 시군 이름이 낱말 앞에 붙은 주소("김포 풍무역세권…", "파주메디컬클러스터…")의 시군.
-// 시와 군만 본다(구 이름은 시도마다 겹친다). 이름 줄기(김포, 파주)가 2자 이상이고 낱말이 그 줄기로 시작하면 그 시군이다.
-// 앞 낱말부터 보고, 가장 긴 줄기를 고른다(남양주 > 양주). 결과는 { index, name }이고 없으면 null이다.
-function findCityToken(tokens, table) {
-  const keys = Object.keys(table).filter((key) => !key.includes(' ') && /(시|군)$/.test(key) && key.length >= 3);
-  for (const [index, token] of tokens.entries()) {
-    // 다른 시도 이름(광주광역시)은 시군 줄기로 읽지 않는다.
-    if (/(광역시|특별시|특별자치시|특별자치도)$/.test(token)) continue;
-    const hits = keys.filter((key) => token === key || token.startsWith(key.slice(0, -1)));
-    if (hits.length === 0) continue;
-    const name = hits.reduce((long, key) => (key.length > long.length ? key : long));
-    return { index, name };
-  }
-  return null;
+// 2026-07-01 새로 생긴 인천 구가 이어받은 폐지 구. 새 주소로 나온 공고도 개편 전 달의 거래를 옛 코드로 찾는다.
+const PREDECESSORS = {
+  인천: { 제물포구: ['28110', '28140'], 영종구: ['28110'], 서해구: ['28260'], 검단구: ['28260'] },
+};
+
+// 개편 기준 달(YYYYMM). 폐지 코드는 이 달 전의 거래만, 새 코드는 이 달부터의 거래만 읽는다(monthsForCode).
+export const INCHEON_REFORM_MONTH = '202607';
+const RETIRED_CODES = new Set(['28110', '28140', '28260']);
+const REFORM_NEW_CODES = new Set(['28125', '28155', '28275', '28290']);
+
+// 코드로 읽을 달. 인천 폐지 코드는 개편 전 달만, 새 코드는 개편 달부터만 남긴다. 다른 코드는 그대로다. months는 'YYYYMM' 목록이다.
+export function monthsForCode(code, months) {
+  if (RETIRED_CODES.has(code)) return months.filter((ym) => String(ym) < INCHEON_REFORM_MONTH);
+  if (REFORM_NEW_CODES.has(code)) return months.filter((ym) => String(ym) >= INCHEON_REFORM_MONTH);
+  return months;
 }
+
+const linkedCodes = (region, name) => SUCCESSORS[region]?.[name] ?? PREDECESSORS[region]?.[name] ?? null;
+
+// 시도 없이 시군 이름으로 시작하거나 시군 이름이 낱말 앞에 붙은 주소("김포 풍무역세권…", "파주메디컬클러스터…", "고양창릉 S-5")의 시군.
+// 시와 군만 본다(구 이름은 시도마다 겹친다). 구로 나뉜 시(수원, 성남, 안양, 안산, 고양, 용인 등)도 본다.
+// 첫 낱말(시도 뒤 첫 낱말)만 본다. 뒤 낱말은 동·도로명(시흥동, 하남대로)일 수 있어서다.
+// 이름 줄기(김포, 파주)가 2자 이상이고 낱말이 그 줄기로 시작하면 그 시군이다. 줄기 바로 뒤가 동·리·로·대로·길이면
+// 동이나 도로 이름(양평동, 이천로, 과천대로)이라 받지 않는다. 가장 긴 줄기를 고른다(남양주 > 양주). 결과는 { index, name }이고 없으면 null이다.
+function findCityToken(tokens, table, wards) {
+  const keys = [
+    ...Object.keys(table).filter((key) => !key.includes(' ') && /(시|군)$/.test(key) && key.length >= 3),
+    ...[...(wards?.keys() ?? [])].filter((key) => key.length >= 3),
+  ];
+  const token = tokens[0];
+  // 다른 시도 이름(광주광역시)은 시군 줄기로 읽지 않는다.
+  if (!token || /(광역시|특별시|특별자치시|특별자치도)$/.test(token)) return null;
+  const hits = [...new Set(keys)].filter((key) => {
+    if (token === key) return true;
+    const stem = key.slice(0, -1);
+    return token.startsWith(stem) && !NOT_CITY_TAIL.test(token.slice(stem.length));
+  });
+  if (hits.length === 0) return null;
+  return { index: 0, name: hits.reduce((long, key) => (key.length > long.length ? key : long)) };
+}
+
+// 시군 줄기 뒤에 오면 동·리·도로 이름인 말.
+const NOT_CITY_TAIL = /^(동|리|로|대로|길)/;
 
 // 구로 나뉜 시의 구 코드들. 표의 `시 구` 키에서 만든다(예: 부천시 → 원미구, 소사구, 오정구 코드).
 const childCodesOf = (table) => {
@@ -98,7 +126,8 @@ const WARDS = new Map(Object.entries(CODES).map(([name, table]) => [name, childC
 // fallbackCode는 구 코드를 모두 담았을 때의 구 없는 시 코드(있으면)다. 구 코드 조회가 모두 비었을 때만 호출한 쪽이 대신 쓴다. 구 코드와 함께 쓰지 않는다.
 // 공백 단위 토큰이 키와 정확히 같을 때만 매핑한다. 서구가 강서구에 걸리지 않는다.
 // 특례시(화성특례시)는 시로 읽는다. 시도로 시작하지 않아도 표의 시군 이름이 앞에 오거나 낱말 앞에 붙어 있으면 그 시군이다(findCityToken).
-// 폐지된 인천 중구·동구·서구는 옛 코드와 뒤를 잇는 코드를 모두 담는다(SUCCESSORS).
+// 폐지된 인천 중구·동구·서구는 옛 코드와 뒤를 잇는 코드를 모두 담는다(SUCCESSORS). 새 구(제물포·영종·서해·검단)는 새 코드와 옛 코드를 담는다(PREDECESSORS).
+// 옛 코드는 2026-07 전 달만, 새 코드는 2026-07부터의 달만 읽는다(monthsForCode).
 // 법정동·읍·면은 지번 주소 자리에서만 읽는다: 시군구 바로 뒤 낱말, 뒤에 지번(숫자, 산, 일원·일대·번지)이나 리가 오는 낱말, 괄호 안 첫 낱말.
 // 단지명·도로명 주소 속 낱말("e편한세상 강동 프레스티지원"의 강동)은 법정동으로 읽지 않는다.
 const UMD = /^[가-힣0-9]+(동|읍|면|가)$/;
@@ -111,11 +140,13 @@ function codesOf(rest, region, table) {
   // 구가 없으면 구 코드를 모두 본다. 시 아래에 모르는 구가 오면(아래 분기) 시 코드로 뭉개지 않고 미매핑으로 둔다.
   if (wards && !isWard(rest[1])) return { codes: wards, used: 1 };
   if (!(rest[0].endsWith('시') && isWard(rest[1])) && table[rest[0]]) {
-    const successors = SUCCESSORS[region]?.[rest[0]] ?? [];
-    return { codes: [table[rest[0]], ...successors], used: 1 };
+    return { codes: [table[rest[0]], ...(linkedCodes(region, rest[0]) ?? [])], used: 1 };
   }
   return { codes: [], used: 0 };
 }
+
+// 표에 있는 시(구로 나뉜 시 포함)인지. 이 시 아래에 모르는 구가 오면 다른 시군을 찾지 않고 미매핑으로 둔다.
+const isKnownCity = (name, region, table) => /시$/.test(name ?? '') && (WARDS.get(region).has(name) || Boolean(table[name]));
 
 function umdOf(tail, address) {
   const heads = new Set(parenHeads(address).map(normalizeToken));
@@ -135,8 +166,8 @@ export function resolveAddress(address, fallbackRegion = null) {
   if (!table || rest.length === 0) return { region, code: null, codes: [], fallbackCode: null, umd: null, village: null };
 
   let { codes, used } = codesOf(rest, region, table);
-  if (codes.length === 0) {
-    const city = findCityToken(rest, table);
+  if (codes.length === 0 && !isKnownCity(rest[0], region, table)) {
+    const city = findCityToken(rest, table, WARDS.get(region));
     if (city) {
       rest = [city.name, ...rest.slice(city.index + 1)];
       ({ codes, used } = codesOf(rest, region, table));
@@ -149,7 +180,7 @@ export function resolveAddress(address, fallbackRegion = null) {
   // 리는 읍·면 바로 뒤에 올 때만 받는다. 도로명 주소 뒤의 건물명((오남센트럴밸리) 등)을 리로 읽지 않게 한다.
   const next = umdIndex >= 0 ? tail[umdIndex + 1] ?? '' : '';
   const village = umd && /(읍|면)$/.test(umd) && /^[가-힣0-9]+리$/.test(next) ? next : null;
-  const wardSplit = codes.length > 1 && !SUCCESSORS[region]?.[rest[0]];
+  const wardSplit = codes.length > 1 && !linkedCodes(region, rest[0]);
   const fallbackCode = wardSplit ? table[rest[0]] ?? null : null;
   return { region, code: codes.length === 1 ? codes[0] : null, codes, fallbackCode, umd, village };
 }

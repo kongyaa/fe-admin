@@ -943,8 +943,8 @@ test('a lotto valued from comparables in the whole 시군구 (2.16억, 37.8%) is
   // 하남 교산 A-2 사후 검증 사례를 합성 값으로 옮겼다. 교산동에는 거래가 없어 하남시 전체 단지로 쟀다.
   // 근거 약함 게이트(market.evidenceGate): 시군구 범위이고 공고 동 소속 단지가 0/2라 신뢰도를 하로 묶는다. 마진은 그대로이고 판정은 확인 필요다.
   const price = 57100;
-  // 교산동 거래는 다른 평형 한 건뿐이다(공고 동이 거래 자료에 있어 동을 모르는 것으로 바꾸지 않는다, repairDong).
-  const data = [...trades(5, 0, { umd: '풍산동', jibun: 'h1', amount: amountFor(price, 21600) }), ...trades(5, 0, { umd: '망월동', jibun: 'h2', amount: amountFor(price, 21600) }), { amount: 30000, area: 30, umd: '교산동', jibun: 'g1', buildYear: 2026 }];
+  // 교산동에는 거래가 없다. 주소의 동은 확인하지 못한 동(umdUnverified)으로 남아 게이트가 그대로 쓴다(4차 보정, 예전의 교산동 더미 행은 뺐다).
+  const data = [...trades(5, 0, { umd: '풍산동', jibun: 'h1', amount: amountFor(price, 21600) }), ...trades(5, 0, { umd: '망월동', jibun: 'h2', amount: amountFor(price, 21600) })];
   const home = apt({ region: '경기', address: '경기도 하남시 교산동 1', flags: { priceCap: true, publicDistrict: true } });
   const gated = await evaluate(home, { models: modelAt(price), data });
   assert.equal(gated.confidence, '하');
@@ -1015,7 +1015,7 @@ test('a 하 estimate from a widened scope says so in the reason (읍·면 exampl
   assert.ok(town.reason.includes('같은 읍·면 단지를 찾지 못해 신뢰도 하'));
 
   // 동 주소가 같은 법정동 거래가 없어 시군구로 넓힌 경우도 범위를 적는다.
-  const dong = await evaluate(remainder(), { data: [...trades(5, 0, { umd: '삼성동', amount: 132300 }), { amount: 30000, area: 30, umd: '역삼동', jibun: 'y1', buildYear: 2026 }] });
+  const dong = await evaluate(remainder(), { data: [...trades(5, 0, { umd: '삼성동', amount: 132300 })] });
   assert.equal(dong.confidence, '하');
   assert.equal(dong.status, STATUS.CHECK);
   assert.ok(dong.reason.startsWith('수도권 무순위·잔여세대 해당이나 시세 근거가 약함(신뢰도 하, 비교 범위 확대(시군구)); '), dong.reason);
@@ -1230,7 +1230,7 @@ test('a 하 estimate without a parsable 법정동 is not described as a widened 
   assert.ok(noDong.reason.startsWith('수도권 무순위·잔여세대 해당이나 시세 근거가 약함(신뢰도 하); '), noDong.reason);
   assert.equal(noDong.checkNote, '수도권 무순위·잔여세대 해당이나 시세 근거가 약함');
   // 법정동을 읽었는데 그 동에 같은 평형 거래가 없어 넓힌 경우는 그대로 적는다.
-  const dong = await evaluate(remainder(), { data: [...trades(5, 0, { umd: '삼성동', amount: 132300 }), { amount: 30000, area: 30, umd: '역삼동', jibun: 'y1', buildYear: 2026 }] });
+  const dong = await evaluate(remainder(), { data: [...trades(5, 0, { umd: '삼성동', amount: 132300 })] });
   assert.ok(dong.reason.includes('비교 범위 확대(시군구)'), dong.reason);
 });
 
@@ -1329,11 +1329,11 @@ test('presale rows and the 단지 목록 of every 구 code are read for a 부천
   });
   assert.deepEqual([...new Set(presaleAsked)], ['41192', '41194', '41196']);
   assert.deepEqual(directoryAsked, ['41192', '41194', '41196']);
-  // 비교 단지에 역 정보가 없어 신뢰도 하(자료 문제)지만, 대장동 비교 단지만 쓴 깨끗한 근거이고 보수 시세를 15% 더 깎아도 마진이 1억을 넘어
-  // 근거 충분(스트레스 검사)이라 로또다. 조회한 구 코드를 확인하는 것이 이 테스트의 요점이다.
+  // 비교 단지에 역 정보가 없어 신뢰도 하(자료 문제)다. 대장동 비교 단지만 쓴 근거지만 단지가 서로 맞혀 볼 4곳에 못 미쳐
+  // 스트레스 검사를 쓰지 않으므로(4차 보정) 근거 약함이고 로또가 아니다. 조회한 구 코드를 확인하는 것이 이 테스트의 요점이다.
   assert.equal(result.confidence, '하');
-  assert.equal(result.evidenceSufficient, true);
-  assert.equal(result.status, STATUS.LOTTO);
+  assert.equal(result.evidenceSufficient, false);
+  assert.equal(result.status, STATUS.CHECK);
   // 한 구의 분양권 조회가 실패하면 신뢰도만 낮추고 추정은 한다. 조회 실패라 판정은 중 기준 그대로다.
   const down = await evaluateLotto(bucheon(), {
     config,
