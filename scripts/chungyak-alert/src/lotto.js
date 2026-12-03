@@ -69,6 +69,13 @@ function flagTrigger(notice, lotto) {
   return null;
 }
 
+// 로또 판별(시세 추정)을 거쳐 긴급 알림이 갈 수 있는 공고인지. 알림 지역이고 제한 유형이 아니며 APT이거나 조건형 후보다(evaluatePrice와 같은 갈래).
+// 판정 순서(src/main.js의 evaluationOrder)가 같은 단지 창 추가 조회를 이 공고들에 먼저 쓰게 하는 데 쓴다. 대상 외 경로는 분양가 사실 조회를 쓴다.
+export function alertPriceCheck(notice, config) {
+  if (!config.alertRegions.includes(notice.region) || restrictedType(notice, config.market)) return false;
+  return notice.kind === 'apt' || Boolean(flagTrigger(notice, config.lotto));
+}
+
 // 무순위(houseSecd 04) 공고명의 차수. 청약홈 API에는 차수 필드가 없어 공고명(HOUSE_NM)에서만 읽는다.
 // "무순위(사후)(14차)", "사후무순위 3차"처럼 무순위·사후·잔여 뒤의 숫자를 먼저 보고, 없으면 이름 끝 괄호의 차수를 본다.
 // 청약홈 무순위 공고명은 차수를 이름 끝 괄호에 둔다. 확인한 사례는 둘이다: 공고문 파일명 "단지명(14차) 무순위
@@ -505,16 +512,22 @@ function decideByMargin(best, lotto) {
 // 같은 단지 표본이 모자란 주택형이 있으면 조회 창을 market.sameComplex.windowMonths 순서로 넓힌다. 넓힌 창마다 { months, rows, presaleOk }를 돌려준다.
 // raw는 지금까지 읽은 전체 원본 행(정리 전)이고 covered는 읽은 개월 수다. 추가 조회는 windowReader가 상한과 첫 장애 중단을 맡는다.
 // 기본 창의 분양권 조회가 이번 실행에서 실패했으면(presaleOk false) 같은 API를 더 부르지 않고 넓히지 않는다.
+// incomplete는 넓혀야 할 창을 windowReader가 주지 못한 경우(상한, 시간, 장애)다. 이번 실행 사정으로 모르는 것이라 판정을 조회 실패처럼 다룬다.
+// 기본 창의 분양권 조회 실패(같은 API가 승인 전이면 매번 실패한다)와 창 설정이 없는 경우는 넓히지 않을 뿐 incomplete가 아니다.
 async function readSameComplexWindows({ windowReader, codes, models, rows, raw, subject, presaleOk, lotto, market, today, onWindow }) {
   const windows = [];
   let covered = lotto.tradeMonths;
   let all = raw;
-  if (!windowReader || !presaleOk) return { windows, raw: all, covered };
+  let incomplete = false;
+  if (!windowReader || !presaleOk) return { windows, raw: all, covered, incomplete };
   let short = sameComplexShortModels({ models, rows, subject, lotto, market, today });
   for (const months of sameComplexWindows(market, lotto)) {
     if (short.length === 0) break;
     const extra = await windowReader.read(codes, completeMonths(today, months).slice(covered));
-    if (!extra) break;
+    if (!extra) {
+      incomplete = true;
+      break;
+    }
     all = [...all, ...extra];
     covered = months;
     const windowLotto = { ...lotto, tradeMonths: months };
@@ -523,7 +536,7 @@ async function readSameComplexWindows({ windowReader, codes, models, rows, raw, 
     onWindow(months);
     short = sameComplexShortModels({ models: short, rows: windowRows, subject, lotto: windowLotto, market, today });
   }
-  return { windows, raw: all, covered };
+  return { windows, raw: all, covered, incomplete };
 }
 
 // 시세 상향 가능성. 비교 단지 경로일 때만 같은 시군구 market.upsideCheck.months개월 분양권·입주권을 본다. 창을 넓히며 이미 읽은 달은 다시 부르지 않는다.
@@ -585,9 +598,11 @@ async function estimateNotice(notice, models, { config, today, getTrades, getPre
       market,
       today,
     });
-    if (!best) return { best, undetermined: '실거래 표본 부족' };
+    // 넓혀야 할 같은 단지 창을 못 읽었으면(windowIncomplete) 기본 창 결과를 그대로 쓰되 이번 실행에서 다 보지 못한 것으로 표시한다.
+    const incomplete = wide.incomplete ? { windowIncomplete: true } : {};
+    if (!best) return { best, undetermined: '실거래 표본 부족', ...incomplete };
     const upside = await checkUpside({ best, windowReader, codes: read.codes, raw: wide.raw, covered: wide.covered, presaleOk: presale.ok, lotto, market, today });
-    return { best, undetermined: null, upside, jibun: jibunState(notice.address, umd, village) };
+    return { best, undetermined: null, upside, jibun: jibunState(notice.address, umd, village), ...incomplete };
   } catch (error) {
     onError(safeError(error));
     return { best: null, undetermined: '실거래 조회 실패', failed: true };
@@ -633,9 +648,16 @@ const priceFields = (best, estimated = {}) => ({
   ...(estimated.upside?.flagged ? { upside: { ratio: estimated.upside.ratio, samples: estimated.upside.samples, months: estimated.upside.months } } : {}),
 });
 
-// 판별 근거 끝에 시세 출처 줄과(있으면) 시세 상향 가능성 줄을 붙인다.
+// 넓혀야 할 같은 단지 창을 이번 실행에서 못 읽었을 때 판별 근거에 붙이는 줄.
+const WINDOW_INCOMPLETE_LINE = '같은 단지 넓힌 창: 이번 실행의 조회 한도·장애로 못 읽어 기본 창으로 판정(다음 실행에서 다시 봄)';
+
+// 판별 근거 끝에 시세 출처 줄과(있으면) 시세 상향 가능성 줄, 넓힌 창을 못 읽었다는 줄을 붙인다.
 const withSourceLines = (reason, best, estimated, market) => {
-  const lines = [sourceLine(best, market), ...(estimated.upside?.flagged ? [upsideLine(estimated.upside, best.area)] : [])];
+  const lines = [
+    sourceLine(best, market),
+    ...(estimated.upside?.flagged ? [upsideLine(estimated.upside, best.area)] : []),
+    ...(estimated.windowIncomplete ? [WINDOW_INCOMPLETE_LINE] : []),
+  ];
   return [reason, ...lines].filter(Boolean).join('\n');
 };
 
@@ -787,10 +809,14 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
     // 신뢰도 중 이상 주택형을 먼저 본다. 조건형이든 일반 공고든 같은 기준이다.
     estimated = await estimateNotice(notice, models, { config, today, getTrades, getPresale, aptInfo, windowReader, walkMinutes, preferConfident: true, onError, onSoft, onValuation });
     ({ best, undetermined } = estimated);
-    lookupFailed = Boolean(estimated.failed);
+    // 넓혀야 할 같은 단지 창을 이번 실행의 한도·장애로 못 읽었으면(windowIncomplete) 기본 창 결과를 그대로 쓰고 조회 실패처럼 표시한다.
+    // 저장된 로또나 근거 약함 알림이 이번 실행의 예산 부족만으로 바뀌지 않게 keepPreviousLotto가 본다.
+    lookupFailed = Boolean(estimated.failed) || Boolean(estimated.windowIncomplete);
+    if (!best && estimated.windowIncomplete) undetermined = `${undetermined}, 같은 단지 넓힌 창 못 읽음`;
   }
 
-  const price = { ...(best ? priceFields(best, estimated) : { topPrice }), ...priceFacts(models) };
+  const incomplete = estimated.windowIncomplete ? { windowIncomplete: true, lookupFailed: true } : {};
+  const price = { ...(best ? priceFields(best, estimated) : { topPrice }), ...priceFacts(models), ...incomplete };
   const sourced = (reason) => (best ? withSourceLines(reason, best, estimated, market) : reason);
 
   // LH는 비교 단지가 없는 신도시 블록이 많아, 추정이 없으면 다른 분양가상한제 공고와 달리 확인 필요가 아니라 판별 불가다.
@@ -811,9 +837,12 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
 // 시세로 정한 판정은 유지하지 않는다. 신뢰도 하 추정이 만든 아님·확인 필요, 신뢰도 중 이상 추정의 아님·확인 필요,
 // 무순위 반복 공급으로 정한 아님이 모두 그렇다. 약한 추정이 이전 로또를 붙들어 로또가 아닌 공고에 긴급 알림이 가던 것을 없앤다.
 // 이전 판정이 근거 약함·큰 마진 알림 대상이었으면(previousWeakAlert, 저장된 판별 근거로 읽음) 같은 까닭으로 그 표시를 유지한다. 상태는 확인 필요이고 로또로 올리지 않는다.
+// 넓혀야 할 같은 단지 창을 이번 실행의 한도·장애로 못 읽은 판정(windowIncomplete)은 기본 창만 본 것이라 아님이어도 다 본 판정이 아니다.
+// 이때는 아님도 유지 대상이다. 넓힌 창을 읽은 실행이 시세로 정하면 그 판정을 따른다.
 export function keepPreviousLotto(evaluation, previousStatus, { previousWeakAlert = false } = {}) {
   if (previousStatus !== STATUS.LOTTO && !previousWeakAlert) return evaluation;
-  const unknown = evaluation.lookupFailed === true && (evaluation.status === STATUS.UNDETERMINED || evaluation.status === STATUS.CHECK);
+  const partial = evaluation.windowIncomplete === true && evaluation.status === STATUS.NOT;
+  const unknown = evaluation.lookupFailed === true && (evaluation.status === STATUS.UNDETERMINED || evaluation.status === STATUS.CHECK || partial);
   if (!unknown) return evaluation;
   if (previousStatus !== STATUS.LOTTO) {
     const kept = `이전 판별 유지(${WEAK_ALERT_MARK})`;

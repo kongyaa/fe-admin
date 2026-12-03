@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { GRADE, HOLD, HOLD_COUNT_NAMES, HOLD_LOW, gradeNotice, lowConfidenceCauses } from '../src/grade.js';
-import { STATUS, evaluateLotto, jibunState, keepPreviousLotto, sourceLine, subjectJibun } from '../src/lotto.js';
+import { STATUS, alertPriceCheck, evaluateLotto, jibunState, keepPreviousLotto, sourceLine, subjectJibun } from '../src/lotto.js';
 import { CONFIDENCE, buildSubject, estimateBestMargin, evidenceGateOf, groupComplexes, sameComplexRows, sameComplexWindows, upsideCheck } from '../src/market-estimate.js';
-import { suspectEmptyKinds } from '../src/main.js';
+import { evaluationOrder, suspectEmptyKinds } from '../src/main.js';
 import { collectApplyhome, createModelLookup } from '../src/sources/applyhome.js';
 import { createWindowReader } from '../src/window-reader.js';
 
@@ -231,15 +231,99 @@ test('the window reader stops at the call cap and after the first failure, and r
   clock = 1000;
   assert.equal(await fourth.read(['11680'], ['202603']), null);
   assert.deepEqual(timed, ['same_window_budget']);
+  // 시간이 지난 뒤에도 이미 읽은 달은 돌려준다.
+  assert.deepEqual(await fourth.read(['11680'], ['202604']), []);
 });
 
-test('a capped window keeps the base-window result and says nothing about widening', async () => {
+test('after a stop the window reader still serves codes and months it already read, without new calls', async () => {
+  const calls = [];
+  const row = (kind, code, ym) => ({ kind, code, ym });
+  const getTrades = async (code, months) => { calls.push(`t|${code}|${months.join(',')}`); return months.map((ym) => row('t', code, ym)); };
+  const getPresale = async (code, months) => { calls.push(`p|${code}|${months.join(',')}`); return { rows: months.map((ym) => row('p', code, ym)), ok: true }; };
+  const soft = [];
+  const reader = createWindowReader({ getTrades, getPresale, maxCalls: 4, budgetMs: 1000, now: () => 0, onSoft: (kind) => soft.push(kind) });
+  const first = await reader.read(['11680'], ['202604', '202603']);
+  // 달마다 부르고, 코드마다 매매를 먼저, 분양권을 뒤에 합친다.
+  assert.deepEqual(calls, ['t|11680|202604', 't|11680|202603', 'p|11680|202604', 'p|11680|202603']);
+  assert.deepEqual(first, [row('t', '11680', '202604'), row('t', '11680', '202603'), row('p', '11680', '202604'), row('p', '11680', '202603')]);
+  // 다른 시군구가 상한을 넘겨 멈춘다.
+  assert.equal(await reader.read(['11710'], ['202604']), null);
+  assert.equal(reader.stats().stopped, 'same_window_capped');
+  // 같은 시군구의 두 번째 공고는 이미 읽은 달을 호출 없이 받는다. 분양권만 읽는 시세 상향 검사도 같다.
+  assert.deepEqual(await reader.read(['11680'], ['202604', '202603']), first);
+  assert.deepEqual(await reader.read(['11680'], ['202603'], { trades: false }), [row('p', '11680', '202603')]);
+  assert.equal(calls.length, 4);
+  assert.equal(reader.stats().calls, 4);
+  // 읽지 않은 달이 하나라도 섞이면 일부만 읽은 창을 쓰지 않는다.
+  assert.equal(await reader.read(['11680'], ['202604', '202602']), null);
+  assert.equal(calls.length, 4);
+  assert.deepEqual(soft, ['same_window_capped']);
+});
+
+test('a capped window keeps the base-window result, says nothing about widening and is marked incomplete', async () => {
   const rows = [...ipju(4, { aptName: '옛단지', jibun: '1', month: '202603', unit: 2500 }), ...sale(5, { aptName: '비교단지', jibun: '7' }), ...sale(5, { aptName: '비교단지2', jibun: '8' })];
   const capped = await evaluateIn(apt(), rows, { maxCalls: 4 });
   assert.equal(capped.result.evidence.path, 'comparables');
   assert.deepEqual(capped.soft, ['same_window_capped']);
   assert.deepEqual(capped.valuation, []);
   assert.ok(!capped.result.reason.includes('개월 창으로 넓혀'), capped.result.reason);
+  // 비교 단지 결과는 그대로 쓰되(로또) 이번 실행에서 다 보지 못한 것으로 표시한다.
+  assert.equal(capped.result.status, STATUS.LOTTO);
+  assert.equal(capped.result.windowIncomplete, true);
+  assert.equal(capped.result.lookupFailed, true);
+  assert.ok(capped.result.reason.includes('\n같은 단지 넓힌 창: 이번 실행의 조회 한도·장애로 못 읽어 기본 창으로 판정(다음 실행에서 다시 봄)'), capped.result.reason);
+  // 넓힐 필요가 없었던 공고는 표시가 없다.
+  const plain = await evaluateIn(apt(), [...sale(5, { aptName: '합성공고단지', jibun: '1' }), ...rows], { maxCalls: 4 });
+  assert.equal(plain.result.windowIncomplete, undefined);
+  assert.equal(plain.result.lookupFailed, undefined);
+});
+
+test('a capped window does not flip a stored 로또 or weak alert, and does not worsen an unstored result', async () => {
+  // 같은 단지 거래는 20개월 전에만 있고(넓혀야 한다), 기본 창의 비교 단지 추정은 마진이 음수(아님)다.
+  const rows = [...sale(3, { aptName: '합성공고단지', jibun: '1', month: '202503', unit: 2500 }), ...sale(5, { aptName: '비교단지가', jibun: '7', unit: 1000 }), ...sale(5, { aptName: '비교단지나', jibun: '8', unit: 1000 })];
+  const capped = await evaluateIn(apt(), rows, { maxCalls: 4 });
+  assert.equal(capped.result.status, STATUS.NOT);
+  assert.equal(capped.result.windowIncomplete, true);
+  // 저장된 로또와 근거 약함 알림은 이번 실행의 예산 부족만으로 바뀌지 않는다.
+  assert.equal(keepPreviousLotto(capped.result, STATUS.LOTTO).status, STATUS.LOTTO);
+  const weak = keepPreviousLotto(capped.result, STATUS.UNDETERMINED, { previousWeakAlert: true });
+  assert.equal(weak.status, STATUS.CHECK);
+  assert.equal(weak.weakEvidenceAlert, true);
+  // 저장된 로또가 없으면 비교 단지 결과(예전과 같은 아님)가 그대로다.
+  assert.equal(keepPreviousLotto(capped.result, STATUS.NOT).status, STATUS.NOT);
+  // 창을 다 읽은 실행의 아님은 시세로 정한 판정이라 유지하지 않는다.
+  const full = await evaluateIn(apt(), rows);
+  assert.equal(full.result.windowIncomplete, undefined);
+  assert.equal(full.result.status, STATUS.NOT);
+  assert.equal(keepPreviousLotto(full.result, STATUS.LOTTO).status, STATUS.NOT);
+});
+
+test('evaluationOrder gives alert candidates with the soonest upcoming stage the window budget first, then keeps facts-first, then key order', () => {
+  const n = (key, starts, extra = {}) => ({ key, region: '서울', kind: 'apt', stages: starts.map((start) => ({ name: '1순위', start, end: start })), ...extra });
+  const notices = [
+    n('9-1', ['2026-11-20']),
+    n('8-1', ['2026-11-01', '2026-11-07']),
+    n('7-1', ['2026-11-05']),
+    n('6-1', ['2026-11-01']),
+    n('5-1', ['2026-11-07'], { region: '부산' }),
+    n('4-1', ['2026-11-07'], { kind: 'arbitrary' }),
+    n('3-1', []),
+    n('2-1', ['2026-11-07']),
+  ];
+  const candidate = (notice) => notice.region === '서울' && notice.kind === 'apt';
+  const facts = new Set(['3-1', '5-1']);
+  const order = evaluationOrder(notices, today, candidate, (notice) => facts.has(notice.key)).map((notice) => notice.key);
+  // 1) 알림 후보의 다가오는 시작일 순(오늘 7-1, 11-07의 2-1·8-1은 키 순, 11-20의 9-1)
+  // 2) 나머지(지난 단계뿐인 6-1, 날짜 없는 3-1, 부산 5-1, 임의공급 4-1)는 분양가 없는 공고 먼저, 그다음 키 순
+  assert.deepEqual(order, ['7-1', '2-1', '8-1', '9-1', '4-1', '6-1', '3-1', '5-1']);
+  // 입력 순서와 무관하다.
+  assert.deepEqual(evaluationOrder([...notices].reverse(), today, candidate, (notice) => facts.has(notice.key)).map((notice) => notice.key), order);
+  // 실제 후보 판정: 알림 지역의 APT와 조건형만, 제한 유형은 빠진다.
+  assert.equal(alertPriceCheck(apt(), config), true);
+  assert.equal(alertPriceCheck(apt({ region: '부산' }), config), false);
+  assert.equal(alertPriceCheck(apt({ kind: 'arbitrary', houseSecd: '' }), config), false);
+  assert.equal(alertPriceCheck(apt({ name: '합성 나눔형 단지' }), config), false);
+  assert.equal(alertPriceCheck(apt({ kind: 'remainder', houseSecd: '04' }), config), true);
 });
 
 test('a failed presale lookup in the base window does not widen or check the upside', async () => {

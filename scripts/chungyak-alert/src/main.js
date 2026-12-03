@@ -7,7 +7,7 @@ import { createShapeLog, enrichLhNotices, formatShapeLine } from './lh-detail-ma
 import { createAptInfoClient } from './sources/apt-info.js';
 import { createMolitClient, createPresaleClient } from './sources/molit.js';
 import { GRADE, GRADE_COUNT_NAMES, HOLD, HOLD_COUNT_NAMES, appendGradeLine, gradeFromStatus, gradeNotice } from './grade.js';
-import { STATUS, evaluateLotto, keepPreviousLotto } from './lotto.js';
+import { STATUS, alertPriceCheck, evaluateLotto, keepPreviousLotto } from './lotto.js';
 import { restrictedType } from './market-estimate.js';
 import { createFactLookup } from './price-facts.js';
 import { selectStatusUpdates } from './reception.js';
@@ -139,6 +139,33 @@ export function selectUrgent(records, today, alertRegions, { requireTrack = fals
     if (stage) selected.push({ ...record, stage });
   }
   return selected;
+}
+
+// 아직 오지 않은(오늘 포함) 접수 단계 중 가장 이른 시작일. 없으면 null이다.
+const nextStageStart = (notice, today) => (notice.stages ?? []).map((stage) => stage.start).filter((start) => start && start >= today).sort()[0] ?? null;
+
+// 공고를 판정할 순서. 실행당 한도가 있는 두 조회가 서로를 굶기지 않게 나눈다.
+// 1) 긴급 알림이 갈 수 있는 공고(isAlertCandidate, src/lotto.js의 alertPriceCheck) 중 다가오는 접수 단계가 있는 공고를 그 시작일이
+//    이른 순으로 먼저 돈다. 같은 단지 창 추가 조회(src/window-reader.js의 windowMaxCalls·windowBudgetMs)를 한도에 걸려도
+//    곧 알림이 갈 공고가 먼저 쓰게 한다.
+// 2) 나머지는 예전처럼 주택형별 분양가가 아직 없는 공고(hasFacts false)를 먼저 돈다(factsFirst). 분양가 사실 조회
+//    (market.priceLookupBudget·priceLookupBudgetMs)는 대상 외 경로만 쓰고 시간 예산을 첫 조회부터 재므로, 이 조회들을 한데 모아
+//    한도가 적은 뒤쪽 종류(임의공급, 오피스텔·도시형)가 굶지 않게 한다. 1)의 공고는 시세 판정 경로라 이 조회를 쓰지 않는다.
+// 같은 자리에서는 분양가가 없는 공고를 먼저, 그다음 고유 키 순이다(실행마다 같은 순서).
+export function evaluationOrder(notices, today, isAlertCandidate, hasFacts) {
+  const rank = (notice) => (isAlertCandidate(notice) ? nextStageStart(notice, today) : null);
+  const byKey = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  return notices
+    .map((notice) => ({ notice, next: rank(notice), facts: hasFacts(notice) ? 1 : 0 }))
+    .sort((a, b) => {
+      if (a.next !== b.next) {
+        if (a.next === null) return 1;
+        if (b.next === null) return -1;
+        return byKey(a.next, b.next);
+      }
+      return a.facts - b.facts || byKey(a.notice.key, b.notice.key);
+    })
+    .map((item) => item.notice);
 }
 
 // 로또가 아니라 근거 약함·큰 마진 알림으로 보내는 기록. 상태는 확인 필요이고 등급은 판정 보류다.
@@ -637,11 +664,11 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
   // 이번 실행에서 upsert한(dry-run이면 할) 공고의 키. 접수 상태는 buildProperties가 같이 쓰므로 따로 고치지 않는다.
   const upsertedKeys = new Set();
   const interestRows = new Map(dryRunRows ?? existing);
-  // 주택형별 분양가가 아직 없는 공고를 먼저 돌아, 한도가 적은 뒤쪽 종류(임의공급, 오피스텔·도시형)가 굶지 않게 한다.
-  // 기록(알림 순서)은 수집한 순서로 되돌린다.
+  // 판정 순서(evaluationOrder): 같은 단지 창 추가 조회의 실행당 한도를 알림이 가까운 알림 지역 공고가 먼저 쓰고, 나머지는 주택형별 분양가가
+  // 아직 없는 공고부터 돈다. 기록(알림 순서)은 수집한 순서로 되돌린다.
   const collectedOrder = new Map(scopedNotices.map((notice, index) => [notice.key, index]));
-  const factsFirst = [...scopedNotices].sort((a, b) => Number(Boolean(storedRow(a.key)?.modelPrices)) - Number(Boolean(storedRow(b.key)?.modelPrices)));
-  for (const notice of factsFirst) {
+  const ordered = evaluationOrder(scopedNotices, today, (notice) => alertPriceCheck(notice, config), (notice) => Boolean(storedRow(notice.key)?.modelPrices));
+  for (const notice of ordered) {
     // 저장 대상 행은 원본의 최신 값으로 판단한다. 저장이 실패해도 같다. 로또 알림과 같은 기준이고, 옮겨진 날짜로 잘못 보내거나 놓치지 않는다.
     // 접수가 끝나 갱신하지 않는 행은 읽은 그대로 둔다. 이번 실행에 새로 만든 행은 아직 체크될 수 없어 넣지 않는다.
     const row = interestRows.get(notice.key);

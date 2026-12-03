@@ -713,8 +713,8 @@ test('the call cap applies in key order and capped notices are 판별 불가', a
     // 예전 동작: 목록의 공고일~마감일 단계
     assert.equal(byKey[key].notice.stages[0].name, '공고~마감', key);
   }
-  // 저장 순서는 목록 순서 그대로다.
-  assert.deepEqual(h.state.upserts.map((item) => item.notice.key), ['LH-c', 'LH-a', 'LH-b']);
+  // 저장은 판정 순서(src/main.js의 evaluationOrder)를 따른다. 다가오는 접수 단계로 앞세울 공고가 없으면 고유 키 순이다.
+  assert.deepEqual(h.state.upserts.map((item) => item.notice.key), ['LH-a', 'LH-b', 'LH-c']);
   assert.ok(lineOf(h, 'market').endsWith(' soft=none'), lineOf(h, 'market'));
 });
 
