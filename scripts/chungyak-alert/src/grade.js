@@ -1,6 +1,6 @@
 // 청약 등급(로또청약, 고려, 안전마진 없음, 패스, 판정 보류). 외부 호출과 파일 입출력이 없는 순수 함수만 둔다.
 // 내부 판정(STATUS, src/lotto.js)에서 파생하는 값이라 알림과 로또 판정은 이 값을 보지 않는다. 기준은 docs/SETUP.md의 9장을 참고한다.
-import { STATUS } from './lotto.js';
+import { STATUS, WEAK_ALERT_MARK } from './lotto.js';
 import { CONFIDENCE, brandTier, restrictedType } from './market-estimate.js';
 
 export const GRADE = {
@@ -64,6 +64,14 @@ const STORED_STATUS = {
 };
 
 export const statusFromStored = (name) => STORED_STATUS[name] ?? null;
+
+// 저장된 행이 근거 약함·큰 마진 알림 대상인지. Notion 열을 늘리지 않으려고 판별 근거의 표시(WEAK_ALERT_MARK)로 알아본다.
+// 등급이 판정 보류(옛 값 확인 필요 포함)일 때만 본다. 로또청약 등 다른 등급의 근거에 같은 말이 있어도 알림 대상이 아니다.
+export function weakAlertFromStored(name, reasonText) {
+  const status = statusFromStored(name);
+  if (status !== STATUS.UNDETERMINED && status !== STATUS.CHECK) return false;
+  return typeof reasonText === 'string' && reasonText.includes(WEAK_ALERT_MARK);
+}
 
 // 저장된 값에서 읽는 등급. 옛 값은 알 수 있는 만큼만 옮긴다. 옛 아님은 어느 등급인지 몰라 null이다.
 const STORED_GRADE = {

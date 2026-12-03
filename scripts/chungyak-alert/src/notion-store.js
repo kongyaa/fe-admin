@@ -1,4 +1,4 @@
-import { GRADE, GRADE_COLORS, gradeFromStatus, gradeFromStored, statusFromStored } from './grade.js';
+import { GRADE, GRADE_COLORS, gradeFromStatus, gradeFromStored, statusFromStored, weakAlertFromStored } from './grade.js';
 import { statusFor } from './reception.js';
 import { AppError, defaultSleep, fetchWithRetry, firstStageDate, safeHttpUrl } from './util.js';
 
@@ -159,6 +159,8 @@ export function parseExistingPage(page) {
     lotto: statusFromStored(storedGrade),
     // 저장된 등급. 옛 값은 알 수 있는 만큼만 옮긴다(src/grade.js).
     grade: gradeFromStored(storedGrade),
+    // 근거 약함·큰 마진 알림 대상이었는지. 열을 늘리지 않고 판별 근거의 표시로 읽는다(src/grade.js의 weakAlertFromStored).
+    weakEvidenceAlert: weakAlertFromStored(storedGrade, (props[P.reason]?.rich_text ?? []).map((part) => part.plain_text).join('')),
     urgentDate: props[P.urgent]?.date?.start?.slice(0, 10) ?? null,
     end: props[P.end]?.date?.start?.slice(0, 10) ?? null,
     start: props[P.start]?.date?.start?.slice(0, 10) ?? null,

@@ -9,6 +9,7 @@ import {
   lookupCandidates,
   marginRateOf,
   matchApartment,
+  meetsMarginRule,
   qualifiesAsLotto,
   readPresaleByCodes,
   readTradesFor,
@@ -33,8 +34,13 @@ export const STATUS = {
   UNDETERMINED: '판별 불가',
   OUT_OF_SCOPE: '대상 외',
   // 조건에는 해당하나 시세 근거가 약해 로또라고 보기 어려운 경우. 긴급 알림은 보내지 않고 주간 메일과 표에서만 알린다.
+  // 신뢰도 하인데 마진이 아주 크면(weakEvidenceAlert) 예외로 [로또 후보·근거 약함] 긴급 알림을 보낸다. 상태는 그대로 확인 필요다.
   CHECK: '확인 필요',
 };
+
+// 근거 약함·큰 마진 알림 대상임을 판별 근거에 적는 말. Notion 열을 늘리지 않으려고 저장된 판별 근거에서 이 말로 알아본다(src/grade.js의 weakAlertFromStored).
+// 판별 근거의 앞쪽(까닭 바로 뒤)에 두어 2,000자로 잘려도 남게 한다.
+export const WEAK_ALERT_MARK = '근거 약함·큰 마진 알림 대상';
 
 const eok = (manwon) => {
   const text = (manwon / 10000).toFixed(1);
@@ -356,16 +362,45 @@ function missedMargins(best, lotto) {
 
 // 확인 필요인 까닭. 신뢰도가 하(조회 실패로만 내려간 값은 되돌려 본다)이면 시세 근거가 약하다는 것을, 아니면 넘지 못한 마진 기준을 적는다.
 // note는 주간 메일의 확인 필요 항목에 쓰는 짧은 사유다. 마진과 신뢰도는 메일에서 따로 적는다.
+// low는 신뢰도 하 때문인지다. 근거 약함·큰 마진 알림(weakAlertOf)은 이 경우만 본다.
 function checkCause(best, lotto) {
   if (effectiveConfidence(best) === CONFIDENCE.LOW) {
     const scope = scopeNote(best.basis);
-    return { reason: `시세 근거가 약함(신뢰도 하${scope ? `, ${scope}` : ''})`, note: `시세 근거가 약함${scope ? `(${scope})` : ''}` };
+    return { low: true, reason: `시세 근거가 약함(신뢰도 하${scope ? `, ${scope}` : ''})`, note: `시세 근거가 약함${scope ? `(${scope})` : ''}` };
   }
   const missed = missedMargins(best, lotto);
   return {
     reason: `마진이 기준에 못 미침(${missed.map((item) => item.actual).join(', ')})`,
     note: `마진이 기준에 못 미침(${missed.map((item) => item.bound).join(' 또는 ')})`,
   };
+}
+
+// 근거 약함·큰 마진 알림(lotto.weakEvidenceAlert)의 실효 기준. 보통 로또 기준보다 느슨해지지 않게 값마다 로또 기준과 큰 쪽을 쓴다.
+// 로또 기준처럼(meetsMarginRule) 안전 마진과 마진율을 모두 넘어야 한다. 설정이 없거나 enabled가 false이거나,
+// 이 설정이나 로또 기준의 값이 틀리면(validMarginConfig와 같은 범위) null이라 알림 대상이 없다.
+export function weakAlertBar(lotto) {
+  const setting = lotto?.weakEvidenceAlert;
+  if (!isPlainObject(setting) || setting.enabled === false) return null;
+  if (!validMarginConfig(setting) || !validMarginConfig(lotto)) return null;
+  return {
+    minMarginManwon: Math.max(setting.minMarginManwon, lotto.minMarginManwon),
+    minMarginRate: Math.max(setting.minMarginRate, lotto.minMarginRate),
+  };
+}
+
+// 있는데 형식이 틀린 근거 약함 알림 설정. 알림이 꺼지므로 로그의 soft=bad_weak_alert_config로 알린다.
+export function badWeakAlertConfig(lotto) {
+  const setting = lotto.weakEvidenceAlert;
+  if (setting === undefined || setting === null) return false;
+  if (!isPlainObject(setting)) return true;
+  return setting.enabled !== false && !validMarginConfig(setting);
+}
+
+// 확인 필요의 까닭이 신뢰도 하이고(마진 기준 미달이 아니고) 안전 마진과 마진율이 근거 약함 알림 기준을 모두 넘는지.
+function weakAlertOf(best, lotto, cause) {
+  if (!cause.low) return false;
+  const bar = weakAlertBar(lotto);
+  return Boolean(bar) && meetsMarginRule(best, bar);
 }
 
 // 조회 실패로 낮아진 신뢰도를 되돌려 판정했으면 판별 근거 끝에 밝힐 말.
@@ -379,6 +414,7 @@ function lookupNoteOf(best) {
 // 1) 추정이 있고 안전 마진이 0 이하면 신뢰도와 상관없이 아님.
 // 2) 신뢰도 중 이상이고 안전 마진 lotto.minMarginManwon 이상, 마진율 lotto.minMarginRate 이상이면 로또.
 // 3) 마진은 양수인데 신뢰도가 하이거나 마진 기준 중 하나라도 못 넘으면 확인 필요(STATUS.CHECK). 긴급 알림은 보내지 않는다.
+//    다만 신뢰도 하 때문이고 마진이 근거 약함 알림 기준(weakAlertBar)을 넘으면 weakEvidenceAlert를 붙여 [로또 후보·근거 약함] 알림을 보낸다.
 // 4) 추정이 없으면 확인 필요다. 시세를 모르는 채로 로또라고 알리지 않는다.
 // 5) 무순위(재공급에는 차수가 없다)가 remainderMaxRound차 이상이면 확인 필요가 될 공고도, 추정이 없는 공고도 아님이다(repeatedRound).
 //    로또 조건을 모두 넘는 공고만 차수와 상관없이 로또로 둔다.
@@ -404,7 +440,7 @@ function decideTrigger(trigger, { notice, best, undetermined, lookupFailed = fal
       repeatedRound: round,
     };
   };
-  // 반복 공급이면 확인 필요 대신 아님이다. 같은 공고가 계속 나오는 무순위를 근거가 약한 채로 알리지 않는다.
+  // 반복 공급이면 확인 필요 대신 아님이다. 같은 공고가 계속 나오는 무순위를 근거가 약한 채로 알리지 않는다. 근거 약함·큰 마진 알림 대상이어도 같다.
   const checkResult = (head, note, lookupNote = '') => (repeated ? repeatedResult() : {
     status: STATUS.CHECK,
     reason: `${best ? `${head}; ${priceText(best)}` : head}${lookupNote}`,
@@ -429,8 +465,19 @@ function decideTrigger(trigger, { notice, best, undetermined, lookupFailed = fal
   }
   if (grade === 'lotto') return lookupNote ? { ...candidate, reason: `${candidate.reason}${lookupNote}` } : candidate;
   const cause = checkCause(best, lotto);
+  if (!repeated && weakAlertOf(best, lotto, cause)) {
+    return weakAlertResult({
+      reason: `${label} 해당이나 ${cause.reason}; ${WEAK_ALERT_MARK}; ${priceText(best)}${lookupNote}`,
+      shortReason: `${label}; ${shortPriceText(best)}; ${cause.reason}`,
+      checkNote: `${label} 해당이나 ${cause.note}`,
+    });
+  }
   return checkResult(`${label} 해당이나 ${cause.reason}`, `${label} 해당이나 ${cause.note}`, lookupNote);
 }
+
+// 근거 약함·큰 마진 알림 대상의 확인 필요. 등급은 판정 보류 그대로이고 로또로 올리지 않는다.
+// 카카오톡은 200자라 shortReason은 마진을 앞에 둔다. 시세 근거가 약하다는 말은 알림 머리말과 안내 줄에도 있다.
+const weakAlertResult = ({ reason, shortReason, checkNote }) => ({ status: STATUS.CHECK, reason, shortReason, checkNote, weakEvidenceAlert: true });
 
 // 조건 없는 APT의 판정. 조건형 공고와 같은 등급 기준(gradeOf)을 쓴다. 추정이 없는 경우는 부르는 쪽이 판별 불가로 정한다.
 function decideByMargin(best, lotto) {
@@ -440,6 +487,9 @@ function decideByMargin(best, lotto) {
   if (grade === 'lotto') return { status: STATUS.LOTTO, reason, shortReason };
   if (grade === 'not') return { status: STATUS.NOT, reason, shortReason };
   const cause = checkCause(best, lotto);
+  if (weakAlertOf(best, lotto, cause)) {
+    return weakAlertResult({ reason: `${cause.reason}; ${WEAK_ALERT_MARK}; ${reason}`, shortReason: `${shortReason}; ${cause.reason}`, checkNote: cause.note });
+  }
   return { status: STATUS.CHECK, reason: `${cause.reason}; ${reason}`, shortReason: `${cause.reason}; ${shortReason}`, checkNote: cause.note };
 }
 
@@ -699,6 +749,7 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
   const usesPrice = notice.kind === 'apt' || Boolean(trigger);
   if (badTriggerConfig(lotto)) onSoftOnce('bad_trigger_config');
   if (badMarginConfig(lotto)) onSoftOnce('bad_margin_config');
+  if (badWeakAlertConfig(lotto)) onSoftOnce('bad_weak_alert_config');
 
   if (!usesPrice) {
     const label = notice.kind === 'remainder' || notice.kind === 'arbitrary' ? '설정에서 제외된 유형' : '판별 대상 유형이 아님';
@@ -750,10 +801,21 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
 // 자료가 없어서 모르는 경우(실거래 표본 부족, 시군구 코드 미매핑, 주택형 없음)는 실패가 아니라 유지하지 않는다. 아니면 로또가 영영 남는다.
 // 시세로 정한 판정은 유지하지 않는다. 신뢰도 하 추정이 만든 아님·확인 필요, 신뢰도 중 이상 추정의 아님·확인 필요,
 // 무순위 반복 공급으로 정한 아님이 모두 그렇다. 약한 추정이 이전 로또를 붙들어 로또가 아닌 공고에 긴급 알림이 가던 것을 없앤다.
-export function keepPreviousLotto(evaluation, previousStatus) {
-  if (previousStatus !== STATUS.LOTTO) return evaluation;
+// 이전 판정이 근거 약함·큰 마진 알림 대상이었으면(previousWeakAlert, 저장된 판별 근거로 읽음) 같은 까닭으로 그 표시를 유지한다. 상태는 확인 필요이고 로또로 올리지 않는다.
+export function keepPreviousLotto(evaluation, previousStatus, { previousWeakAlert = false } = {}) {
+  if (previousStatus !== STATUS.LOTTO && !previousWeakAlert) return evaluation;
   const unknown = evaluation.lookupFailed === true && (evaluation.status === STATUS.UNDETERMINED || evaluation.status === STATUS.CHECK);
   if (!unknown) return evaluation;
+  if (previousStatus !== STATUS.LOTTO) {
+    const kept = `이전 판별 유지(${WEAK_ALERT_MARK})`;
+    return {
+      ...evaluation,
+      status: STATUS.CHECK,
+      weakEvidenceAlert: true,
+      reason: `${kept} (이번 실행: ${evaluation.reason})`,
+      shortReason: `${kept} (이번 실행: ${evaluation.shortReason ?? evaluation.reason})`,
+    };
+  }
   const label = '이전 판별 유지';
   return {
     ...evaluation,

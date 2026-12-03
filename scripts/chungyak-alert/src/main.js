@@ -14,7 +14,7 @@ import { selectStatusUpdates } from './reception.js';
 import { createWindowReader } from './window-reader.js';
 import { createNotionStore } from './notion-store.js';
 import { buildErrorMail, buildUrgentMail, buildWeeklyMail, createGmailSender } from './notify-gmail.js';
-import { buildKakaoText, linkFor, sendKakaoMemo } from './notify-kakao.js';
+import { buildKakaoText, buildWeakAlertText, linkFor, sendKakaoMemo } from './notify-kakao.js';
 import { parseProfile } from './recommend.js';
 import { isRental } from './rental.js';
 import { cleanupExceeded, cleanupLimits, emptyScopeCounts, splitDuplicates, splitTableScope, tableRegionsInvalid } from './table-scope.js';
@@ -127,10 +127,11 @@ export function splitLhScope(notices, rows, config) {
 // recommendation이 null이면 신청할 수 없다고 확인된 것(지역이 안 맞음, 아는 단계가 모두 끝남, 통장·예치금 부족)이라 로또여도 긴급 알림을 보내지 않는다. 로또 상태는 바꾸지 않는다.
 // recommendation이 undefined이면(조회 실패로 이전 추천을 유지했거나, 단계 자료가 없어 모르거나, 이번에 판정하지 않음) 막지 않는다.
 // 프로필이 없으면 예전처럼 상태와 지역과 접수 시작일만 본다.
+// 확인 필요여도 근거 약함·큰 마진 알림 대상(weakEvidenceAlert)이면 같은 규칙으로 고른다. 알림 문구만 다르다(isWeakAlert).
 export function selectUrgent(records, today, alertRegions, { requireTrack = false } = {}) {
   const selected = [];
   for (const record of records) {
-    if (record.status !== STATUS.LOTTO) continue;
+    if (record.status !== STATUS.LOTTO && !isWeakAlert(record)) continue;
     if (requireTrack && record.recommendation === null) continue;
     if (!alertRegions.includes(record.notice.region)) continue;
     if (record.urgentDate === today) continue;
@@ -139,6 +140,9 @@ export function selectUrgent(records, today, alertRegions, { requireTrack = fals
   }
   return selected;
 }
+
+// 로또가 아니라 근거 약함·큰 마진 알림으로 보내는 기록. 상태는 확인 필요이고 등급은 판정 보류다.
+export const isWeakAlert = (record) => record.status === STATUS.CHECK && record.weakEvidenceAlert === true;
 
 // buildProperties처럼 값이 없으면 저장된 값을 둔다. 체크와 발송일은 Notion 행의 값이다.
 function overlayNotice(row, notice) {
@@ -204,6 +208,8 @@ export function selectWeekly(records, monday, sunday, alertRegions) {
         // 패스는 여기서 빼지 않는다. 메일(buildWeeklyMail)이 싣지 않고 건수만 적는다.
         grade: record.grade ?? gradeFromStatus(record.status),
         gradeDetail: record.gradeDetail ?? null,
+        // 근거 약함·큰 마진 알림 대상. 메일의 판정 보류 줄에 표시를 붙인다.
+        weakEvidenceAlert: isWeakAlert(record),
         weekStages,
       });
     }
@@ -218,10 +224,15 @@ function carriedGrade(notice, previous, config) {
 }
 
 // 이번 실행에서 판정하지 않은 공고의 상태. 제한 유형은 이전 로또 기록을 되살리지 않는다.
+// 근거 약함·큰 마진 알림 대상은 등급 열에 판정 보류로만 남아 판별 불가로 읽히므로, 판별 근거의 표시로 읽은 값(weakEvidenceAlert)이면 확인 필요로 되살린다.
 function carriedStatus(notice, previous, config) {
   if (restrictedType(notice, config.market)) return STATUS.OUT_OF_SCOPE;
+  if (previous?.weakEvidenceAlert === true) return STATUS.CHECK;
   return previous?.lotto ?? null;
 }
+
+// 이번 실행에서 판정하지 않은 공고가 근거 약함·큰 마진 알림 대상인지. 로또처럼 저장된 값으로 고르게 한다.
+const carriedWeakAlert = (notice, previous, config) => !restrictedType(notice, config.market) && previous?.weakEvidenceAlert === true;
 
 // 저장된 행의 청약홈 수집 종류. 유형 라벨로 가른다(src/sources/applyhome.js의 HOUSE_LABELS). 모르면 null이다.
 const STORED_KINDS = { APT: 'apt', 민간사전청약: 'apt', 신혼희망타운: 'apt', 무순위: 'remainder', '불법행위 재공급': 'remainder', 임의공급: 'arbitrary' };
@@ -572,7 +583,7 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
   // 새 DB처럼 저장 행이 없는 종류가 비는 것은 있을 수 있는 일이라 미루지 않는다.
   applyhomeResult.suspectEmptyKinds = suspectEmptyKinds(applyhomeResult.emptyKinds ?? [], [...(dryRunRows ?? existing).values()], today);
   collectEmptyCounts.collect_empty_suspect = applyhomeResult.suspectEmptyKinds.length;
-  const counts = { evaluated: 0, created: 0, updated: 0, skipped: 0, urgent: 0, interest: 0, urgentMailFallback: 0, weekly: 0, archived: 0, lotto_demoted: 0, check_needed: 0, ...Object.fromEntries(Object.values(GRADE_COUNT_NAMES).map((name) => [name, 0])), ...Object.fromEntries(HOLD_COUNT_NAMES.map((name) => [name, 0])), ...collectEmptyCounts, rental_skipped: rentalSkipped, rental_archived: 0, rental_archived_interest: 0, unapplicable_skipped: 0, unapplicable_region: 0, unapplicable_ended: 0, unapplicable_archived: 0, unapplicable_kept_interest: 0, ...lhScope.counts, ...lhDetailCounts, lh_evaluated: 0, lh_recommended: 0, reference_margin: 0, status_updated: 0, status_deferred: 0, ...emptyScopeCounts(), ...tableScope.counts, ...duplicateScope.counts };
+  const counts = { evaluated: 0, created: 0, updated: 0, skipped: 0, urgent: 0, weak_evidence_alert: 0, interest: 0, urgentMailFallback: 0, weekly: 0, archived: 0, lotto_demoted: 0, check_needed: 0, ...Object.fromEntries(Object.values(GRADE_COUNT_NAMES).map((name) => [name, 0])), ...Object.fromEntries(HOLD_COUNT_NAMES.map((name) => [name, 0])), ...collectEmptyCounts, rental_skipped: rentalSkipped, rental_archived: 0, rental_archived_interest: 0, unapplicable_skipped: 0, unapplicable_region: 0, unapplicable_ended: 0, unapplicable_archived: 0, unapplicable_kept_interest: 0, ...lhScope.counts, ...lhDetailCounts, lh_evaluated: 0, lh_recommended: 0, reference_margin: 0, status_updated: 0, status_deferred: 0, ...emptyScopeCounts(), ...tableScope.counts, ...duplicateScope.counts };
   const records = [];
   // 신청할 수 없는 공고의 저장된 행. 알림 뒤에 휴지통으로 옮긴다. dry-run은 건수만 센다.
   const unapplicableRows = [];
@@ -641,7 +652,7 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
     }
     if (previous?.end && previous.end < today) {
       counts.skipped += 1;
-      records.push({ notice, status: carriedStatus(notice, previous, config), grade: carriedGrade(notice, previous, config), urgentDate: previous.urgentDate, pageId: previous.id });
+      records.push({ notice, status: carriedStatus(notice, previous, config), grade: carriedGrade(notice, previous, config), weakEvidenceAlert: carriedWeakAlert(notice, previous, config), urgentDate: previous.urgentDate, pageId: previous.id });
       continue;
     }
     let evaluation = null;
@@ -676,7 +687,9 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
       if (isLhItem(notice) && evaluation.recommendation) counts.lh_recommended += 1;
       if (evaluation.referenceMargin) counts.reference_margin += 1;
       // dry-run도 읽어 둔 행의 이전 상태로 같은 보호를 적용해 일반 실행과 건수가 같게 한다.
-      evaluation = keepPreviousLotto(evaluation, (previous ?? dryRunRows?.get(notice.key))?.lotto);
+      // 근거 약함·큰 마진 알림 대상이었던 공고도 조회 실패 하나로 알림이 사라지지 않게 같은 규칙으로 둔다.
+      const before = previous ?? dryRunRows?.get(notice.key);
+      evaluation = keepPreviousLotto(evaluation, before?.lotto, { previousWeakAlert: before?.weakEvidenceAlert === true });
       // 청약 등급은 내부 판정에서 파생한 값이다. 알림과 이전 로또 유지는 위의 판정(status)만 본다. 역 도보(분)은 저장된 행의 값이다.
       const graded = gradeNotice({ evaluation, notice, walkMinutes: (previous ?? dryRunRows?.get(notice.key))?.walkMinutes ?? null, config });
       evaluation = { ...evaluation, grade: graded.grade, gradeDetail: graded.detail, holdCode: graded.holdCode ?? null, holdSub: graded.holdSub ?? null, reason: appendGradeLine(evaluation.reason, graded.line) };
@@ -723,6 +736,8 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
       status: evaluation?.status ?? carriedStatus(notice, previous, config),
       grade: evaluation?.grade ?? carriedGrade(notice, previous, config),
       gradeDetail: evaluation?.gradeDetail ?? null,
+      // 근거 약함·큰 마진 알림 대상(상태는 확인 필요). selectUrgent와 주간 메일 표시가 본다.
+      weakEvidenceAlert: evaluation ? evaluation.weakEvidenceAlert === true : carriedWeakAlert(notice, previous, config),
       reason: evaluation?.reason ?? null,
       // 카카오톡은 200자라 비교 단지 목록이 없는 짧은 근거를 쓴다. 메일 대체 발송도 같은 문구다.
       shortReason: evaluation?.shortReason ?? evaluation?.reason ?? null,
@@ -781,8 +796,12 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
     // 긴급 알림은 놓치는 쪽이 더 나쁘므로 기록할 곳이 없어도 보낸다. 다음 실행과 중복될 수 있다.
     const urgent = selectUrgent(records, today, config.alertRegions, { requireTrack: Boolean(profile) });
     for (const record of urgent) {
-      const text = buildKakaoText({ notice: record.notice, stage: record.stage, reason: record.shortReason ?? record.reason });
-      await deliverAlert(record, text, 'urgent', alertContext);
+      const reason = record.shortReason ?? record.reason;
+      // 근거 약함·큰 마진 알림은 머리말과 안내 줄이 다르다. 대체 메일과 발송일 기록은 로또 알림과 같다.
+      const weak = isWeakAlert(record);
+      const text = weak ? buildWeakAlertText({ notice: record.notice, stage: record.stage, reason }) : buildKakaoText({ notice: record.notice, stage: record.stage, reason });
+      const sent = await deliverAlert(record, text, 'urgent', alertContext);
+      if (sent && weak) counts.weak_evidence_alert += 1;
     }
     // 발송 실패가 실제로는 전달됐을 수 있어, 로또 쪽이 실패한 공고도 이번 실행에서 다시 보내지 않는다.
     const handledKeys = new Set(urgent.map((record) => record.notice.key));
@@ -914,7 +933,9 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
       ? ` interest_candidates=${selectInterest([...interestRows.values()], today, new Set(urgent.map((record) => record.notice.key))).length}`
       : '';
     const gradeCounts = Object.values(GRADE_COUNT_NAMES).map((name) => `${name}=${counts[name]}`).join(' ');
-    log(`dry-run lotto=${lotto} check_needed=${checkNeeded} ${gradeCounts} urgent_candidates=${urgent.length}${interest}`);
+    // urgent_candidates는 근거 약함·큰 마진 알림 후보(weak_alert_candidates)를 포함한다.
+    const weakCandidates = urgent.filter(isWeakAlert).length;
+    log(`dry-run lotto=${lotto} check_needed=${checkNeeded} ${gradeCounts} urgent_candidates=${urgent.length} weak_alert_candidates=${weakCandidates}${interest}`);
     // 휴지통으로 옮길 저장된 임대 행 수. Notion을 읽지 못했으면 남기지 않는다.
     if (dryRunRows) log(`dry-run rental_archive_candidates=${rentalRows.length}`);
     // 휴지통으로 옮길 신청할 수 없는 공고의 행 수. 마찬가지로 Notion을 읽지 못했으면 남기지 않는다.
@@ -980,6 +1001,7 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
 }
 
 // 카카오로 보내고, 실패하면 메일로 대신 보낸 뒤 발송일을 기록한다. 로또와 관심 알림이 함께 쓴다.
+// 카카오나 대체 메일로 보냈으면 true를 돌려준다.
 async function deliverAlert({ notice, pageId, reason }, text, countName, { store, sendKakao, sendMail, today, addError, counts, markLost, markNotionFailed }) {
   let sent = false;
   try {
@@ -1012,6 +1034,7 @@ async function deliverAlert({ notice, pageId, reason }, text, countName, { store
   } else {
     addError('urgent_sent_without_stamp');
   }
+  return sent;
 }
 
 async function sendWeekly({ records, store, sendMail, config, today, flags, applyhomeResult, addError, counts, markNotionFailed }) {

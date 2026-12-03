@@ -54,7 +54,13 @@
     "includePriceCap": true,
     "includePublicDistrict": true,
     "triggerPriceCheck": { "remainder": true, "resupply": true, "arbitrary": true, "priceCap": true, "publicDistrict": true },
-    "remainderMaxRound": 3
+    "remainderMaxRound": 3,
+    "weakEvidenceAlert": {
+      "note": "근거 약함·큰 마진 알림. 시세 신뢰도 하라 확인 필요(등급 판정 보류)인 공고도 안전 마진과 마진율이 모두 이 기준 이상이면 접수 시작일에 [로또 후보·근거 약함] 긴급 알림을 보낸다. 로또로 올리지 않는다. 값이 lotto.minMarginManwon, lotto.minMarginRate보다 낮으면 그 값을 쓴다.",
+      "enabled": true,
+      "minMarginManwon": 10000,
+      "minMarginRate": 0.2
+    }
   },
   "grade": {
     "note": "청약 등급 기준의 시작값이다. 공식 기준은 없다. 마진율은 분양가 대비다. 로또청약은 lotto 기준을 넘은 공고(내부 상태 로또)다. minUnits는 단지 전체가 아니라 이 공고의 공급 세대수 기준이다.",
