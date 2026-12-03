@@ -476,3 +476,69 @@ test('dry-run never changes the schema: no rename, no option patch and no row wr
     assert.ok(logLine(h, 'dry-run').includes('grade_lotto=1'), logLine(h, 'dry-run'));
   }
 });
+
+// 등급 사유 열(rich_text). 표시용이라 문제가 있어도 soft 경고만 남기고 그 열만 빼고 쓴다(400 없음).
+const REASON = '등급 사유';
+const withoutReason = () => {
+  const properties = { ...BASE_SCHEMA, [NEW]: select(mixedOptions()) };
+  delete properties[REASON];
+  return properties;
+};
+
+test('등급 사유: a missing column is added and written', async () => {
+  const fake = strictNotion({ properties: withoutReason() });
+  const store = storeOf(fake);
+  await store.init();
+  assert.deepEqual(schemaPatches(fake), [{ [REASON]: { rich_text: {} } }]);
+  assert.deepEqual(store.schemaWarnings(), []);
+  await store.upsert(notice(), { status: '아님', grade: '실거주형', gradeReason: '안전 마진 -0.2억, 마진율 -4.6%', reason: 'r' }, null, THU);
+  assert.deepEqual(rowWrites(fake)[0].body.properties[REASON], { rich_text: [{ type: 'text', text: { content: '안전 마진 -0.2억, 마진율 -4.6%' } }] });
+  assert.deepEqual(fake.rejected, []);
+});
+
+test('등급 사유: a mistyped column is left alone and not written (soft warning, no 400)', async () => {
+  const fake = strictNotion({ properties: { ...withoutReason(), [REASON]: select() } });
+  const store = storeOf(fake);
+  await store.init();
+  assert.deepEqual(schemaPatches(fake), []);
+  assert.deepEqual(store.schemaIssues(), []);
+  assert.deepEqual(store.schemaWarnings(), ['notion_grade_reason_mistyped']);
+  await store.upsert(notice(), { status: '아님', grade: '패스', gradeReason: '안전 마진 -1억', reason: 'r' }, null, THU);
+  const written = rowWrites(fake)[0].body.properties;
+  assert.equal(Object.hasOwn(written, REASON), false);
+  assert.deepEqual(written[NEW], { select: { name: '패스' } });
+  assert.deepEqual(fake.rejected, []);
+});
+
+test('등급 사유: a refused add or an unreadable schema skips the column with a soft warning', async () => {
+  const refused = strictNotion({ properties: withoutReason(), intercept: PATCH_DENIED });
+  const store = storeOf(refused);
+  await store.init();
+  assert.ok(store.schemaWarnings().includes('notion_grade_reason_add_failed'), JSON.stringify(store.schemaWarnings()));
+  await store.upsert(notice(), { status: '아님', grade: '보류', gradeReason: '시세 근거 약함', reason: 'r' }, null, THU);
+  assert.equal(Object.hasOwn(rowWrites(refused)[0].body.properties, REASON), false);
+  assert.deepEqual(refused.rejected, []);
+
+  const unreadable = strictNotion({ properties: { ...BASE_SCHEMA, [NEW]: select(mixedOptions()) }, intercept: SCHEMA_UNREADABLE });
+  const blind = storeOf(unreadable);
+  await blind.init();
+  assert.ok(blind.schemaWarnings().includes('notion_grade_reason_unavailable'));
+  await blind.upsert(notice(), { status: '아님', grade: '보류', gradeReason: '시세 근거 약함', reason: 'r' }, null, THU);
+  assert.equal(Object.hasOwn(rowWrites(unreadable)[0].body.properties, REASON), false);
+});
+
+test('등급 사유: a mistyped column in a full run is a soft warning, not an error mail', async () => {
+  const fake = strictNotion({ properties: { ...withoutReason(), [REASON]: { type: 'number', number: {} } } });
+  const h = harness(fake);
+  assert.equal(await h.go(), 0);
+  assert.deepEqual(fake.rejected, []);
+  assert.equal(errorMail(h), undefined);
+  assert.equal(logLine(h, 'errors='), 'errors=none');
+  assert.ok(h.logs.some((line) => line.includes('notion_grade_reason_mistyped')), h.logs.join('\n'));
+  // 드라이런은 열을 더하지 않는다.
+  const dry = strictNotion({ properties: withoutReason() });
+  const d = harness(dry, ['--dry-run']);
+  assert.equal(await d.go(), 0);
+  assert.deepEqual(schemaPatches(dry), []);
+  assert.deepEqual(rowWrites(dry), []);
+});

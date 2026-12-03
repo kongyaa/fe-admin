@@ -1,0 +1,254 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { competitionFacts, createDistrictSignals, districtSettings } from '../src/district-signals.js';
+import { parseArbitraryRound } from '../src/lotto.js';
+import { sameSize } from '../src/market-estimate.js';
+import { GROUP, districtKeyOf, groupOf } from '../src/notice-class.js';
+
+// 2026-12 청약 등급 개편에서 새로 생긴 조각: 지구 이름, ±10% 면적, 임의공급 차수, 같은 지구 신호(공고 이력과 경쟁률 API).
+// 값은 모두 합성이다. 외부 호출은 가짜 fetch로 대신한다.
+const config = JSON.parse(readFileSync(new URL('../config.json', import.meta.url), 'utf8'));
+const TODAY = '2026-12-04';
+
+test('districtKeyOf reads config keywords first, then the word before a block mark, and rejects generic words', () => {
+  assert.equal(districtKeyOf('고양창릉 A-4블록 공공분양', config), '고양창릉');
+  assert.equal(districtKeyOf('LH 창릉 S-2BL', config), '고양창릉');
+  // 공백을 무시한다.
+  assert.equal(districtKeyOf('하남 교산 A-1BL', config), '하남교산');
+  // 목록에 없으면 블록 표시 바로 앞 낱말이다.
+  assert.equal(districtKeyOf('LH 합성가정2 A1BL', config), '합성가정2');
+  assert.equal(districtKeyOf('(합성지구 B-3블럭) 분양', config), '합성지구');
+  // 일반 낱말, 한글 한 글자, 블록 표시 없음은 지구를 모른다.
+  assert.equal(districtKeyOf('공공분양 A-3BL', config), null);
+  assert.equal(districtKeyOf('뉴홈 A-3BL', config), null);
+  assert.equal(districtKeyOf('가 A-3BL', config), null);
+  assert.equal(districtKeyOf('합성단지 아파트', config), null);
+  assert.equal(districtKeyOf('', config), null);
+  assert.equal(districtKeyOf(null, config), null);
+});
+
+test('sameSize uses ±areaToleranceRate of the judged area, and falls back to the old absolute ㎡ tolerance', () => {
+  const lotto = { areaToleranceRate: 0.1, areaToleranceM2: 3 };
+  assert.equal(config.lotto.areaToleranceRate, 0.1);
+  assert.equal(sameSize(92.4, 84, lotto), true);
+  assert.equal(sameSize(75.6, 84, lotto), true);
+  assert.equal(sameSize(92.5, 84, lotto), false);
+  assert.equal(sameSize(75.5, 84, lotto), false);
+  // 59㎡는 ±5.9㎡다(예전 ±3㎡보다 넓다).
+  assert.equal(sameSize(64.5, 59, lotto), true);
+  // 비율이 없거나 틀리면 예전 절대 기준이다.
+  for (const rate of [undefined, 0, 1, -0.1, '0.1']) {
+    const fallback = { areaToleranceRate: rate, areaToleranceM2: 3 };
+    assert.equal(sameSize(87, 84, fallback), true);
+    assert.equal(sameSize(87.5, 84, fallback), false);
+  }
+});
+
+test('parseArbitraryRound reads the 임의공급 round from the notice name', () => {
+  assert.equal(parseArbitraryRound('합성단지 임의공급 3차'), 3);
+  assert.equal(parseArbitraryRound('합성단지 임의공급(2차)'), 2);
+  assert.equal(parseArbitraryRound('합성단지 (4차)'), 4);
+  assert.equal(parseArbitraryRound('합성단지 임의공급'), null);
+  assert.equal(parseArbitraryRound('합성단지 임의공급 0차'), null);
+  assert.equal(parseArbitraryRound(undefined), null);
+});
+
+test('districtSettings falls back to the defaults for missing or bad values', () => {
+  assert.deepEqual(districtSettings({}), { historyMonths: 12, minRate: 10, maxCalls: 20, budgetMs: 60000, timeoutMs: 10000 });
+  assert.deepEqual(districtSettings({ grade: { historyMonths: 6, competition: { minRate: 5, maxCalls: -1, budgetMs: 'x' } } }), { historyMonths: 6, minRate: 5, maxCalls: 20, budgetMs: 60000, timeoutMs: 10000 });
+  assert.equal(districtSettings(config).minRate, config.grade.competition.minRate);
+});
+
+test('competitionFacts keeps the 1순위 rate and flags a shortfall in any house type', () => {
+  assert.equal(competitionFacts(null), null);
+  assert.deepEqual(competitionFacts({ rate: 12.5, byType: [{ shortfall: false }] }), { rate: 12.5, shortfall: false });
+  assert.deepEqual(competitionFacts({ rate: null, byType: [{ shortfall: false }, { shortfall: true }] }), { rate: null, shortfall: true });
+});
+
+// ---- 같은 지구 신호(가짜 청약홈) ----
+
+const SUBJECT = {
+  key: '900-1', kind: 'apt', houseManageNo: '900', pblancNo: '1', houseSecd: '01', typeLabel: 'APT',
+  name: '고양창릉 A-9블록', announceDate: '2026-11-20', flags: { publicDistrict: true },
+};
+const detail = (no, name, date, extra = {}) => ({
+  HOUSE_MANAGE_NO: String(no), PBLANC_NO: '1', HOUSE_NM: name, HOUSE_SECD: '01', RCRIT_PBLANC_DE: date,
+  SUBSCRPT_AREA_CODE_NM: '경기', HSSPLY_ADRES: '경기도 합성시 합성동 1', ...extra,
+});
+// 1순위 행 두 거주지역(접수건수는 더하고 공급세대수는 한 번만 센다)과 2순위 행(빼고 본다).
+const competitionRows = (households, applicants) => [
+  { SUBSCRPT_RANK_CODE: '1', HOUSE_TY: '084.9000A', RESIDE_SECD: '01', SUPLY_HSHLDCO: String(households), REQ_CNT: String(Math.ceil(applicants / 2)) },
+  { SUBSCRPT_RANK_CODE: '1', HOUSE_TY: '084.9000A', RESIDE_SECD: '02', SUPLY_HSHLDCO: String(households), REQ_CNT: String(Math.floor(applicants / 2)) },
+  { SUBSCRPT_RANK_CODE: '2', HOUSE_TY: '084.9000A', RESIDE_SECD: '01', SUPLY_HSHLDCO: String(households), REQ_CNT: '99999' },
+];
+
+// apt, remainder, arbitrary는 각 엔드포인트의 상세 행, competition은 공고 관리번호별 경쟁률 행 또는 HTTP 상태다.
+function fakeApplyhome({ apt = [], remainder = [], arbitrary = [], competition = {}, historyStatus = null }) {
+  const calls = [];
+  const fetch = async (url) => {
+    const text = String(url);
+    const parsed = new URL(text);
+    calls.push(text);
+    if (text.includes('LttotPblancDetail')) {
+      if (historyStatus) return new Response('', { status: historyStatus });
+      const rows = text.includes('getAPTLttotPblancDetail') ? apt : text.includes('getRemndrLttotPblancDetail') ? remainder : text.includes('getOPTLttotPblancDetail') ? arbitrary : [];
+      return Response.json({ totalCount: rows.length, data: rows });
+    }
+    if (text.includes('getAPTLttotPblancCmpet')) {
+      const answer = competition[parsed.searchParams.get('cond[HOUSE_MANAGE_NO::EQ]')];
+      if (typeof answer === 'number') return new Response('', { status: answer });
+      return Response.json({ totalCount: (answer ?? []).length, data: answer ?? [] });
+    }
+    throw new Error(`unexpected ${text}`);
+  };
+  return { fetch, calls };
+}
+
+function signals(fake, overrides = {}) {
+  const counts = {};
+  const soft = [];
+  const client = createDistrictSignals({
+    fetch: fake.fetch, key: 'synthetic-key', sleep: async () => {}, today: TODAY, config: overrides.config ?? config,
+    counts, onSoft: (kind) => soft.push(kind), now: overrides.now,
+  });
+  return { client, counts, soft };
+}
+const competitionCalls = (fake) => fake.calls.filter((url) => url.includes('Cmpet'));
+
+test('district signals: the best 1순위 rate of earlier same-district blocks within 12 months, read once per block', async () => {
+  const fake = fakeApplyhome({
+    apt: [
+      detail(901, '고양창릉 A-1블록', '2026-03-10'),
+      detail(902, '창릉 S-2BL', '2026-08-01'),
+      detail(903, '고양창릉 A-3블록', '2025-10-01'), // 12개월 밖
+      detail(904, '남양주왕숙 A-1블록', '2026-05-01'), // 다른 지구
+      detail(905, '고양창릉 A-5블록', '2026-11-30'), // 공고보다 늦음
+      detail(900, '고양창릉 A-9블록', '2026-11-20'), // 공고 자신
+    ],
+    competition: { 901: competitionRows(100, 800), 902: competitionRows(50, 1250) },
+  });
+  const { client, counts, soft } = signals(fake);
+  const result = await client.signalsFor(SUBJECT);
+  assert.deepEqual(result, { district: '고양창릉', competition: { rate: 25 }, weakDemand: null, earlierBlocks: 2 });
+  assert.equal(client.minRate, 10);
+
+  // 공고 이력은 APT·무순위·임의공급 엔드포인트를 공고일 조건으로 읽는다(임의공급은 YYYYMMDD).
+  const history = fake.calls.filter((url) => url.includes('LttotPblancDetail')).map((url) => new URL(url));
+  assert.deepEqual(history.map((url) => url.pathname.split('/').at(-1)), ['getAPTLttotPblancDetail', 'getRemndrLttotPblancDetail', 'getOPTLttotPblancDetail']);
+  assert.ok(/^2025-12-0\d$/.test(history[0].searchParams.get('cond[RCRIT_PBLANC_DE::GTE]')), history[0].search);
+  assert.ok(/^2025120\d$/.test(history[2].searchParams.get('cond[RCRIT_PBLANC_DE::GTE]')), history[2].search);
+
+  // 경쟁률은 공고 관리번호와 공고 번호로 거른다. 새 블록부터 부른다.
+  const asked = competitionCalls(fake).map((url) => new URL(url));
+  assert.ok(asked.every((url) => url.pathname.endsWith('/ApplyhomeInfoCmpetRtSvc/v1/getAPTLttotPblancCmpet')));
+  assert.deepEqual(asked.map((url) => url.searchParams.get('cond[HOUSE_MANAGE_NO::EQ]')), ['902', '901']);
+  assert.deepEqual(asked.map((url) => url.searchParams.get('cond[PBLANC_NO::EQ]')), ['1', '1']);
+  assert.equal(counts.competition_calls, 2);
+  assert.equal(counts.signal_presale_block_todo, 1);
+  assert.deepEqual(soft, []);
+
+  // 같은 실행에서는 이력과 경쟁률을 다시 부르지 않는다.
+  const before = fake.calls.length;
+  // 다른 블록 공고(공고일이 900보다 앞서 900은 앞 블록이 아니다)도 같은 블록의 경쟁률을 다시 부르지 않는다.
+  const again = await client.signalsFor({ ...SUBJECT, key: '906-1', houseManageNo: '906', name: '고양창릉 A-6블록', announceDate: '2026-11-19' });
+  assert.deepEqual(again.competition, { rate: 25 });
+  assert.equal(fake.calls.length, before);
+  assert.equal(counts.competition_calls, 2);
+});
+
+test('district signals: a 1순위 shortfall or a leftover (무순위 04, 임의공급) in the district is weak demand', async () => {
+  const shortfall = fakeApplyhome({
+    apt: [detail(901, '고양창릉 A-1블록', '2026-03-10'), detail(902, '고양창릉 A-2블록', '2026-06-10')],
+    competition: {
+      901: competitionRows(100, 2000),
+      // 두 주택형 중 하나만 미달이어도 약한 수요다.
+      902: [...competitionRows(100, 1500), { SUBSCRPT_RANK_CODE: '1', HOUSE_TY: '059.9000A', RESIDE_SECD: '01', SUPLY_HSHLDCO: '40', REQ_CNT: '12' }],
+    },
+  });
+  const first = await signals(shortfall).client.signalsFor(SUBJECT);
+  assert.deepEqual(first.weakDemand, { kind: 'shortfall' });
+  assert.deepEqual(first.competition, { rate: 20 });
+
+  const leftover = fakeApplyhome({
+    remainder: [
+      detail(911, '고양창릉 A-1블록', '2026-09-01', { HOUSE_SECD: '04' }),
+      detail(912, '고양창릉 A-2블록', '2026-09-02', { HOUSE_SECD: '06' }), // 재공급은 남은 물량이 아니다
+      detail(913, '남양주왕숙 A-1블록', '2026-09-03', { HOUSE_SECD: '04' }),
+    ],
+    arbitrary: [detail(914, '창릉 A-4BL 임의공급', '2026-10-01')],
+  });
+  const second = await signals(leftover).client.signalsFor(SUBJECT);
+  assert.deepEqual(second, { district: '고양창릉', competition: null, weakDemand: { kind: 'leftover', count: 2 }, earlierBlocks: 0 });
+  assert.deepEqual(competitionCalls(leftover), []);
+});
+
+test('district signals: maxCalls and the time budget cap competition calls', async () => {
+  const blocks = [detail(901, '고양창릉 A-1블록', '2026-03-10'), detail(902, '고양창릉 A-2블록', '2026-06-10'), detail(903, '고양창릉 A-3블록', '2026-07-10')];
+  const competition = { 901: competitionRows(10, 300), 902: competitionRows(10, 50), 903: competitionRows(10, 60) };
+  const capped = fakeApplyhome({ apt: blocks, competition });
+  const limited = signals(capped, { config: { ...config, grade: { ...config.grade, competition: { ...config.grade.competition, maxCalls: 2 } } } });
+  const result = await limited.client.signalsFor(SUBJECT);
+  // 새 블록 둘만 부르고 가장 오래된 블록(경쟁률 30)은 보지 않는다.
+  assert.deepEqual(result.competition, { rate: 6 });
+  assert.equal(limited.counts.competition_calls, 2);
+  assert.equal(limited.counts.competition_capped, 1);
+
+  let clock = 0;
+  const slow = fakeApplyhome({ apt: blocks, competition });
+  const timed = signals(slow, { now: () => { clock += 40000; return clock; } });
+  await timed.client.signalsFor(SUBJECT);
+  assert.equal(timed.counts.competition_calls, 2);
+  assert.equal(timed.counts.competition_capped, 1);
+});
+
+test('district signals: a failed competition call is no signal and a soft count; an outage stops later calls', async () => {
+  const blocks = [detail(901, '고양창릉 A-1블록', '2026-03-10'), detail(902, '고양창릉 A-2블록', '2026-06-10')];
+  // 500은 장애가 아니다. 다음 블록은 부른다.
+  const flaky = fakeApplyhome({ apt: blocks, competition: { 902: 500, 901: competitionRows(10, 150) } });
+  const one = signals(flaky);
+  const first = await one.client.signalsFor(SUBJECT);
+  assert.deepEqual(first.competition, { rate: 15 });
+  assert.equal(one.counts.competition_failed, 1);
+  assert.deepEqual(one.soft, ['competition_failed']);
+
+  // 403(활용신청 전)은 이번 실행의 남은 호출을 막는다.
+  const denied = fakeApplyhome({ apt: blocks, competition: { 902: 403, 901: competitionRows(10, 150) } });
+  const two = signals(denied);
+  const second = await two.client.signalsFor(SUBJECT);
+  assert.equal(second.competition, null);
+  assert.equal(second.weakDemand, null);
+  assert.equal(two.counts.competition_failed, 1);
+  assert.equal(two.counts.competition_capped, 1);
+  assert.equal(competitionCalls(denied).length, 1);
+});
+
+test('district signals: only 신도시·공공택지 APT notices with a known district get signals; history failure is a soft count', async () => {
+  const fake = fakeApplyhome({ apt: [detail(901, '고양창릉 A-1블록', '2026-03-10')] });
+  const { client, counts } = signals(fake);
+  // 그룹이 다르면 부르지 않는다.
+  const other = { ...SUBJECT, flags: {} };
+  assert.equal(groupOf(other, config), GROUP.OTHER);
+  assert.equal(await client.signalsFor(other), null);
+  assert.equal(await client.signalsFor({ ...SUBJECT, kind: 'remainder', houseSecd: '04' }), null);
+  // 지구를 모르면 신호 없음이고 건수만 센다.
+  assert.equal(await client.signalsFor({ ...SUBJECT, name: '합성단지 아파트' }), null);
+  assert.equal(counts.district_unmatched, 1);
+  assert.deepEqual(fake.calls, []);
+  // LH 공고는 신도시 그룹이다.
+  assert.equal(groupOf({ ...SUBJECT, kind: 'lh', flags: {} }, config), GROUP.NEWTOWN);
+
+  const broken = fakeApplyhome({ historyStatus: 403 });
+  const failed = signals(broken);
+  assert.equal(await failed.client.signalsFor(SUBJECT), null);
+  assert.equal(failed.counts.district_history_failed, 1);
+  assert.deepEqual(failed.soft, ['district_history_failed']);
+  // 이력은 한 번만 읽는다.
+  const calls = broken.calls.length;
+  assert.equal(await failed.client.signalsFor(SUBJECT), null);
+  assert.equal(broken.calls.length, calls);
+
+  // 키가 없으면 부르지 않는다.
+  const keyless = createDistrictSignals({ fetch: fake.fetch, key: '', sleep: async () => {}, today: TODAY, config });
+  assert.equal(await keyless.signalsFor(SUBJECT), null);
+});
