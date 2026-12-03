@@ -210,7 +210,8 @@ test('APT normalization builds rank stages and flags', () => {
   assert.deepEqual(notice.stages.map((s) => s.name), ['특별공급', '1순위 해당', '1순위 경기', '2순위 해당']);
   assert.equal(notice.overallStart, '2026-11-10');
   assert.equal(notice.overallEnd, '2026-11-13');
-  assert.deepEqual(notice.flags, { priceCap: true, publicDistrict: false });
+  // 그룹용 Y/N 값은 응답에 없으면 false다(정비사업, 대규모 택지, 투기과열, 조정대상).
+  assert.deepEqual(notice.flags, { priceCap: true, publicDistrict: false, redevelopment: false, largeSite: false, speculative: false, adjusted: false });
 });
 
 test('remainder normalization distinguishes 04 and 06 and keeps distinct stages', () => {

@@ -662,16 +662,17 @@ test('the margin rate is the margin over the price, and missing or zero prices g
   assert.equal(marginRateOf(Number.NaN, 63700), null);
 });
 
-test('the margin rule needs both 1억 and 10% (AND), and an unknown rate cannot pass', () => {
+test('the margin rule is 1억 only, without a rate condition (2026-12), and a bad setting cannot pass', () => {
   assert.equal(lotto.minMarginManwon, 10000);
-  assert.equal(lotto.minMarginRate, 0.1);
+  assert.equal(lotto.minMarginRate, undefined);
   assert.equal(meetsMarginRule({ margin: 10000, marginRate: 0.1 }, lotto), true);
-  // 둘 중 하나만 넘으면 기준을 넘지 못한다. 예전에는 3억 또는 20%(OR)였다.
   assert.equal(meetsMarginRule({ margin: 9999, marginRate: 0.5 }, lotto), false);
-  assert.equal(meetsMarginRule({ margin: 50000, marginRate: 0.0999 }, lotto), false);
-  assert.equal(meetsMarginRule({ margin: 30000, marginRate: 0.05 }, lotto), false);
-  // 마진율을 알 수 없으면 금액이 커도 넘지 못한다.
-  for (const marginRate of [null, undefined, Number.NaN]) assert.equal(meetsMarginRule({ margin: 50000, marginRate }, lotto), false, String(marginRate));
+  // 마진율이 낮거나 몰라도 1억이면 넘는다. 예전에는 10% 조건(AND)이 있었다.
+  assert.equal(meetsMarginRule({ margin: 50000, marginRate: 0.0999 }, lotto), true);
+  assert.equal(meetsMarginRule({ margin: 30000, marginRate: 0.05 }, lotto), true);
+  for (const marginRate of [null, undefined, Number.NaN]) assert.equal(meetsMarginRule({ margin: 50000, marginRate }, lotto), true, String(marginRate));
+  // 기준 설정이 틀리면 넘지 못한다(설정 오류로 로또가 쏟아지지 않게).
+  for (const minMarginManwon of [undefined, null, -1, Number.NaN, '1억']) assert.equal(meetsMarginRule({ margin: 50000 }, { minMarginManwon }), false, String(minMarginManwon));
 });
 
 test('a lotto candidate also needs 중 or better confidence, and a lookup-failure drop does not count', () => {
