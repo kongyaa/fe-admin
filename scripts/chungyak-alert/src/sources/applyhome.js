@@ -117,9 +117,15 @@ export function normalizeDetail(endpoint, row) {
     announceDate: normalizeDate(row.RCRIT_PBLANC_DE),
     winnerDate: normalizeDate(row.PRZWNER_PRESNATN_DE),
     url: row.PBLANC_URL ?? null,
+    // APT 상세의 Y/N 값(실응답에서 확인). 청약 등급의 그룹(src/notice-class.js의 groupOf)에도 쓴다. 필드가 없으면 false다.
     flags: {
       priceCap: row.PARCPRC_ULS_AT === 'Y',
       publicDistrict: row.PUBLIC_HOUSE_EARTH_AT === 'Y',
+      // 정비사업(IMPRMN_BSNS_AT), 대규모 택지개발지구(LRSCL_BLDLND_AT), 투기과열지구(SPECLT_RDN_EARTH_AT), 조정대상지역(MDAT_TRGET_AREA_SECD)
+      redevelopment: row.IMPRMN_BSNS_AT === 'Y',
+      largeSite: row.LRSCL_BLDLND_AT === 'Y',
+      speculative: row.SPECLT_RDN_EARTH_AT === 'Y',
+      adjusted: row.MDAT_TRGET_AREA_SECD === 'Y',
     },
     stages: buildStages(endpoint.kind, row),
   });

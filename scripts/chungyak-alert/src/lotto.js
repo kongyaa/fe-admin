@@ -6,10 +6,13 @@ import {
   cleanTrades,
   effectiveConfidence,
   estimateBestMargin,
+  evidenceSufficient,
+  excludedType,
+  firstRedevelopmentReference,
   lookupCandidates,
   marginRateOf,
   matchApartment,
-  meetsMarginRule,
+  meetsMarginAndRate,
   qualifiesAsLotto,
   readPresaleByCodes,
   readTradesFor,
@@ -19,8 +22,10 @@ import {
   sharedGainOf,
   upsideCheck,
   upsideSettings,
+  validLottoConfig,
   validMarginConfig,
 } from './market-estimate.js';
+import { GRADE_TYPE, GROUP, groupOf, gradeTypeOf } from './notice-class.js';
 import { hasLhModels } from './lh-detail-map.js';
 import { lhTypeClass } from './lh-scope.js';
 import { priceFactsOf, topPriceOf } from './price-facts.js';
@@ -69,10 +74,10 @@ function flagTrigger(notice, lotto) {
   return null;
 }
 
-// 로또 판별(시세 추정)을 거쳐 긴급 알림이 갈 수 있는 공고인지. 알림 지역이고 제한 유형이 아니며 APT이거나 조건형 후보다(evaluatePrice와 같은 갈래).
+// 로또 판별(시세 추정)을 거쳐 긴급 알림이 갈 수 있는 공고인지. 알림 지역이고 제외 유형(토지임대·지분적립)이 아니며 APT이거나 조건형 후보다(evaluatePrice와 같은 갈래).
 // 판정 순서(src/main.js의 evaluationOrder)가 같은 단지 창 추가 조회를 이 공고들에 먼저 쓰게 하는 데 쓴다. 대상 외 경로는 분양가 사실 조회를 쓴다.
 export function alertPriceCheck(notice, config) {
-  if (!config.alertRegions.includes(notice.region) || restrictedType(notice, config.market)) return false;
+  if (!config.alertRegions.includes(notice.region) || excludedType(notice, config.market)) return false;
   return notice.kind === 'apt' || Boolean(flagTrigger(notice, config.lotto));
 }
 
@@ -84,6 +89,15 @@ export function alertPriceCheck(notice, config) {
 export function parseRemainderRound(name) {
   const text = String(name ?? '');
   const match = /(?:무순위|사후|잔여)\D{0,10}?(\d{1,3})\s*차/.exec(text) ?? /\((\d{1,3})\s*차\)\s*$/.exec(text);
+  const round = match ? Number(match[1]) : null;
+  return round > 0 ? round : null;
+}
+
+// 임의공급 공고명의 차수. 무순위처럼 공고명(HOUSE_NM)에서만 읽는다. "임의공급 2차", "임의공급(3차)"처럼 임의 뒤의 숫자를 먼저 보고,
+// 없으면 이름 끝 괄호의 차수를 본다. 단지 차수를 "단지(2차)"처럼 이름 끝 괄호로 적은 이름은 차수로 잘못 읽는다(무순위와 같은 한계).
+export function parseArbitraryRound(name) {
+  const text = String(name ?? '');
+  const match = /임의\D{0,10}?(\d{1,3})\s*차/.exec(text) ?? /\((\d{1,3})\s*차\)\s*$/.exec(text);
   const round = match ? Number(match[1]) : null;
   return round > 0 ? round : null;
 }
@@ -328,8 +342,12 @@ const isPlainObject = (value) => value !== null && typeof value === 'object' && 
 // lotto.triggerPriceCheck가 일반 객체가 아니면 없는 것(예전 동작)으로 보고, true인 조건만 가격을 확인한다.
 const priceCheckOn = (lotto, key) => isPlainObject(lotto.triggerPriceCheck) && lotto.triggerPriceCheck[key] === true;
 
-// remainderMaxRound가 양의 정수일 때만 반복 공급 규칙을 쓴다. null이면 끈다.
-const maxRoundOf = (lotto) => (Number.isInteger(lotto.remainderMaxRound) && lotto.remainderMaxRound > 0 ? lotto.remainderMaxRound : null);
+// remainderMaxRound(무순위)와 arbitraryMaxRound(임의공급)가 양의 정수일 때만 반복 공급 규칙을 쓴다. null이면 끈다.
+const roundSetting = (value) => (Number.isInteger(value) && value > 0 ? value : null);
+const maxRoundOf = (lotto, key = 'remainder') => roundSetting(key === 'arbitrary' ? lotto.arbitraryMaxRound : lotto.remainderMaxRound);
+
+// 반복 공급 차수를 읽는 조건과 읽는 법. 불법행위 재공급에는 차수가 없다.
+const ROUND_READERS = { remainder: (name) => parseRemainderRound(name), arbitrary: (name) => parseArbitraryRound(name) };
 
 // 판별 근거용 비율 표기. 0.1 → "10%", -0.025 → "-2.5%".
 const ratePercent = (rate) => `${Math.round(rate * 1000) / 10}%`;
@@ -340,14 +358,13 @@ const floorPercent = (rate) => `${Math.floor(rate * 1000 + 1e-9) / 10}%`;
 // 있는데 형식이 틀린 조건형 설정. 예전 동작으로 돌아가므로 로그의 soft=bad_trigger_config로 알린다.
 export function badTriggerConfig(lotto) {
   const checks = lotto.triggerPriceCheck;
-  const maxRound = lotto.remainderMaxRound;
-  return (checks !== undefined && !isPlainObject(checks))
-    || (maxRound !== undefined && maxRound !== null && maxRoundOf(lotto) === null);
+  const badRound = (value) => value !== undefined && value !== null && roundSetting(value) === null;
+  return (checks !== undefined && !isPlainObject(checks)) || badRound(lotto.remainderMaxRound) || badRound(lotto.arbitraryMaxRound);
 }
 
-// 로또 마진 기준(lotto.minMarginManwon 0 이상, lotto.minMarginRate 0 이상 1 미만)이 틀리면 어떤 공고도 로또가 될 수 없다. 로그의 soft=bad_margin_config로 알린다.
-// 10%를 10으로 적은 것처럼 단위가 틀린 값도 여기에 걸린다.
-export const badMarginConfig = (lotto) => !validMarginConfig(lotto);
+// 로또 마진 기준(lotto.minMarginManwon 0 이상)이 틀리면 어떤 공고도 로또가 될 수 없다. 로그의 soft=bad_margin_config로 알린다.
+// 마진율 조건은 없어 lotto.minMarginRate는 보지 않는다.
+export const badMarginConfig = (lotto) => !validLottoConfig(lotto);
 
 // 비교 범위를 넓혀 쓴 추정이면 판별 근거에 덧붙일 말. 읍·면 주소가 같은 읍·면 단지를 못 찾아 시군구로 넓힌 경우가 가장 위험하다.
 // 더 좁은 범위를 실제로 볼 수 있었을 때만 적는다(basis.widened).
@@ -360,34 +377,30 @@ function scopeNote(basis) {
   return notes.length > 0 ? notes.join(', ') : null;
 }
 
-// 시세 추정의 등급. 마진이 0 이하면 아님, 로또 조건(신뢰도 중 이상, 안전 마진, 마진율)을 모두 넘으면 로또,
-// 마진은 양수인데 하나라도 못 넘으면 확인 필요다.
-const gradeOf = (best, lotto) => {
+// 시세 추정의 판정. 마진이 0 이하면 아님, 로또 조건(로또가 될 수 있는 근거, 안전 마진 1억 이상)을 넘으면 로또,
+// 마진은 양수인데 못 넘으면 확인 필요다. rule은 로또 근거 규칙(임의공급은 같은 단지 경로만, src/market-estimate.js의 lottoEvidence)이다.
+const gradeOf = (best, lotto, rule = {}) => {
   if (!(best.margin > 0)) return 'not';
-  return qualifiesAsLotto(best, lotto) ? 'lotto' : 'check';
+  return qualifiesAsLotto(best, lotto, rule) ? 'lotto' : 'check';
 };
 
-// 로또 조건 중 넘지 못한 마진 기준. 근거에는 실제 값을, 주간 메일용 사유에는 기준만 적는다. 마진율을 모르면 마진율 기준도 못 넘은 것이다.
+// 로또 조건 중 넘지 못한 마진 기준. 근거에는 실제 값을, 주간 메일용 사유에는 기준만 적는다.
 function missedMargins(best, lotto) {
   // 기준 설정이 틀렸으면 값을 찍지 않는다(NaN이 근거에 나오지 않게).
-  if (!validMarginConfig(lotto)) return [{ actual: '로또 기준 설정 오류', bound: '로또 기준 설정 오류' }];
-  const missed = [];
-  if (!(best.margin >= lotto.minMarginManwon)) {
-    // 실제 값은 만 원 단위로 적는다. 억 단위로 줄이면 9,999만 원이 "1.0억 < 1.0억"으로 읽힌다.
-    missed.push({ actual: `안전 마진 ${best.margin}만 원 < ${lotto.minMarginManwon}만 원`, bound: `안전 마진 ${eok(lotto.minMarginManwon)} 미만` });
-  }
-  if (!(Number.isFinite(best.marginRate) && best.marginRate >= lotto.minMarginRate)) {
-    const actual = Number.isFinite(best.marginRate) ? `마진율 ${floorPercent(best.marginRate)} < ${ratePercent(lotto.minMarginRate)}` : '마진율 없음';
-    missed.push({ actual, bound: `마진율 ${ratePercent(lotto.minMarginRate)} 미만` });
-  }
-  return missed;
+  if (!validLottoConfig(lotto)) return [{ actual: '로또 기준 설정 오류', bound: '로또 기준 설정 오류' }];
+  // 실제 값은 만 원 단위로 적는다. 억 단위로 줄이면 9,999만 원이 "1.0억 < 1.0억"으로 읽힌다.
+  return [{ actual: `안전 마진 ${best.margin}만 원 < ${lotto.minMarginManwon}만 원`, bound: `안전 마진 ${eok(lotto.minMarginManwon)} 미만` }];
 }
 
-// 확인 필요인 까닭. 신뢰도가 하(조회 실패로만 내려간 값은 되돌려 본다)이면 시세 근거가 약하다는 것을, 아니면 넘지 못한 마진 기준을 적는다.
+// 확인 필요인 까닭. 근거가 약하면(evidenceSufficient가 아님, 비교 단지 실효 신뢰도 하) 시세 근거가 약하다는 것을,
+// 임의공급이 비교 단지만으로 기준을 넘었으면 같은 단지 거래가 없다는 것을, 아니면 넘지 못한 마진 기준을 적는다.
 // note는 주간 메일의 확인 필요 항목에 쓰는 짧은 사유다. 마진과 신뢰도는 메일에서 따로 적는다.
-// low는 신뢰도 하 때문인지다. 근거 약함·큰 마진 알림(weakAlertOf)은 이 경우만 본다.
-function checkCause(best, lotto) {
-  if (effectiveConfidence(best) === CONFIDENCE.LOW) {
+// low는 근거가 약해서인지다. 근거 약함·큰 마진 알림(weakAlertOf)은 이 경우만 본다.
+function checkCause(best, lotto, rule = {}) {
+  if (rule.sameOnly && best.basis?.kind !== 'same' && evidenceSufficient(best) && meetsMarginRule(best, lotto)) {
+    return { sameOnly: true, reason: '임의공급은 같은 단지 거래로만 로또 판정(비교 단지 추정만 있음)', note: '임의공급, 같은 단지 거래 없음(비교 단지 추정만)' };
+  }
+  if (!evidenceSufficient(best)) {
     const scope = scopeNote(best.basis);
     return { low: true, reason: `시세 근거가 약함(신뢰도 하${scope ? `, ${scope}` : ''})`, note: `시세 근거가 약함${scope ? `(${scope})` : ''}` };
   }
@@ -398,16 +411,16 @@ function checkCause(best, lotto) {
   };
 }
 
-// 근거 약함·큰 마진 알림(lotto.weakEvidenceAlert)의 실효 기준. 보통 로또 기준보다 느슨해지지 않게 값마다 로또 기준과 큰 쪽을 쓴다.
-// 로또 기준처럼(meetsMarginRule) 안전 마진과 마진율을 모두 넘어야 한다. 설정이 없거나 enabled가 false이거나,
-// 이 설정이나 로또 기준의 값이 틀리면(validMarginConfig와 같은 범위) null이라 알림 대상이 없다.
+// 근거 약함·큰 마진 알림(lotto.weakEvidenceAlert)의 실효 기준. 안전 마진은 로또 기준보다 느슨해지지 않게 로또 기준과 큰 쪽을 쓴다.
+// 로또에는 마진율 조건이 없어졌지만 이 알림은 자기 마진율 기준(minMarginRate)을 그대로 쓴다. 안전 마진과 마진율을 모두 넘어야 한다.
+// 설정이 없거나 enabled가 false이거나, 이 설정(validMarginConfig)이나 로또 기준(validLottoConfig)의 값이 틀리면 null이라 알림 대상이 없다.
 export function weakAlertBar(lotto) {
   const setting = lotto?.weakEvidenceAlert;
   if (!isPlainObject(setting) || setting.enabled === false) return null;
-  if (!validMarginConfig(setting) || !validMarginConfig(lotto)) return null;
+  if (!validMarginConfig(setting) || !validLottoConfig(lotto)) return null;
   return {
     minMarginManwon: Math.max(setting.minMarginManwon, lotto.minMarginManwon),
-    minMarginRate: Math.max(setting.minMarginRate, lotto.minMarginRate),
+    minMarginRate: setting.minMarginRate,
   };
 }
 
@@ -419,11 +432,11 @@ export function badWeakAlertConfig(lotto) {
   return setting.enabled !== false && !validMarginConfig(setting);
 }
 
-// 확인 필요의 까닭이 신뢰도 하이고(마진 기준 미달이 아니고) 안전 마진과 마진율이 근거 약함 알림 기준을 모두 넘는지.
+// 확인 필요의 까닭이 근거 약함이고(마진 기준 미달이 아니고) 안전 마진과 마진율이 근거 약함 알림 기준을 모두 넘는지.
 function weakAlertOf(best, lotto, cause) {
   if (!cause.low) return false;
   const bar = weakAlertBar(lotto);
-  return Boolean(bar) && meetsMarginRule(best, bar);
+  return Boolean(bar) && meetsMarginAndRate(best, bar);
 }
 
 // 저장된 행의 근거 약함·큰 마진 알림 표시(판별 근거의 WEAK_ALERT_MARK, src/notion-store.js의 weakEvidenceAlert)를 지금 설정으로 다시 본다.

@@ -58,6 +58,14 @@ export function sharedGainOf(notice, market) {
   return items.reduce((low, item) => (item.factor < low.factor ? item : low));
 }
 
+// 판정에서 빼는 제한 유형. 차익을 나누는 유형(나눔형, 신혼희망타운)은 내 몫(sharedGainOf)으로 보통 공고처럼 판정하므로 빼지 않는다.
+// 토지임대부, 지분적립형(또는 그것이 섞인 공고)만 남는다. 이 유형은 표에서도 뺀다(src/table-scope.js의 excludeTypeKeywords). 관심 행만 여기까지 온다.
+export function excludedType(notice, market) {
+  const restricted = restrictedType(notice, market);
+  if (!restricted) return null;
+  return sharedGainOf(notice, market) ? null : restricted;
+}
+
 export function monthsBetween(from, to) {
   return (Date.parse(to) - Date.parse(from)) / DAY_MS / DAYS_PER_MONTH;
 }
@@ -195,7 +203,15 @@ function unitsOf(rows, context) {
   return withoutOutliers(items, context.market.tradeFilter);
 }
 
-const nearArea = (rows, area, lotto) => rows.filter((row) => Math.abs(row.area - area) <= lotto.areaToleranceM2);
+// 같은 평형인지. 판단 주택형 전용면적의 ±lotto.areaToleranceRate(10%) 안이다. 비율 설정이 없거나 틀리면 예전 값인 ±lotto.areaToleranceM2(3㎡)를 쓴다.
+// 같은 단지 거래, 비교 단지, 시세 상향 검사, 첫 재개발 참고 마진이 모두 이 기준을 쓴다.
+export function sameSize(rowArea, area, lotto) {
+  const rate = lotto?.areaToleranceRate;
+  if (Number.isFinite(rate) && rate > 0 && rate < 1) return Math.abs(rowArea - area) <= area * rate + EPSILON;
+  return Math.abs(rowArea - area) <= lotto.areaToleranceM2;
+}
+
+const nearArea = (rows, area, lotto) => rows.filter((row) => sameSize(row.area, area, lotto));
 
 // 입주권 행(src/sources/molit.js의 ipju)은 같은 단지 시세에만 쓴다. 비교 단지는 다른 단지의 시세로 공고 단지를 재므로,
 // 조합원 권리 가격인 입주권이 섞이면 단지 사이 비교가 흔들린다(감사에서 다른 공고 3건의 마진이 흔들렸다).
@@ -732,23 +748,36 @@ export function buildSubject({ name, builder, umd, village = null, jibun, walkMi
   };
 }
 
-// 로또 마진 기준. 안전 마진이 lotto.minMarginManwon(1억 원) 이상이고 마진율(분양가 대비)이 lotto.minMarginRate(10%) 이상이어야 한다(AND).
-// 마진율을 알 수 없거나 기준 설정이 틀렸으면(validMarginConfig) 기준을 넘지 못한 것으로 본다(설정 오류로 로또가 쏟아지지 않게 한다).
-export const meetsMarginRule = (candidate, lotto) => validMarginConfig(lotto)
-  && candidate.margin >= lotto.minMarginManwon
-  && Number.isFinite(candidate.marginRate) && candidate.marginRate >= lotto.minMarginRate;
+// 로또 마진 기준. 안전 마진이 lotto.minMarginManwon(1억 원) 이상이면 된다. 마진율 조건은 없다(2026-12 결정, lotto.minMarginRate는 읽지 않는다).
+// 기준 설정이 틀렸으면(validLottoConfig) 기준을 넘지 못한 것으로 본다(설정 오류로 로또가 쏟아지지 않게 한다).
+export const meetsMarginRule = (candidate, lotto) => validLottoConfig(lotto) && candidate.margin >= lotto.minMarginManwon;
 
-// 마진 기준 설정이 맞는지. 둘 다 유한한 수이고 minMarginManwon은 0 이상, minMarginRate는 0 이상 1 미만(비율)이어야 한다.
-// 10처럼 단위가 틀린 값(10%를 10으로 적음)이 모든 공고를 아님으로 만들지 않고 설정 오류로 드러나게 한다.
-export const validMarginConfig = (lotto) => Number.isFinite(lotto.minMarginManwon) && lotto.minMarginManwon >= 0
-  && Number.isFinite(lotto.minMarginRate) && lotto.minMarginRate >= 0 && lotto.minMarginRate < 1;
+// 로또 마진 기준 설정이 맞는지. minMarginManwon이 0 이상의 유한한 수여야 한다.
+export const validLottoConfig = (lotto) => Number.isFinite(lotto?.minMarginManwon) && lotto.minMarginManwon >= 0;
+
+// 안전 마진과 마진율을 함께 보는 기준(근거 약함·큰 마진 알림, src/lotto.js의 weakAlertBar)의 설정이 맞는지. 둘 다 유한한 수이고
+// minMarginManwon은 0 이상, minMarginRate는 0 이상 1 미만(비율)이어야 한다. 10%를 10으로 적은 값이 설정 오류로 드러나게 한다.
+export const validMarginConfig = (setting) => validLottoConfig(setting)
+  && Number.isFinite(setting.minMarginRate) && setting.minMarginRate >= 0 && setting.minMarginRate < 1;
+
+// 안전 마진과 마진율을 모두 넘는지(AND). 마진율을 모르거나 설정이 틀리면 넘지 못한 것이다. 근거 약함·큰 마진 알림이 쓴다.
+export const meetsMarginAndRate = (candidate, setting) => validMarginConfig(setting)
+  && candidate.margin >= setting.minMarginManwon
+  && Number.isFinite(candidate.marginRate) && candidate.marginRate >= setting.minMarginRate;
 
 // 분양권·역 정보 조회 실패로 신뢰도가 내려갔으면 내려가기 전 값으로 본다. 조회 한 번 실패로 판정이 바뀌지 않게 하려는 것이다.
 export const effectiveConfidence = (candidate) => candidate.confidenceBeforeLookupFailure ?? candidate.confidence;
 
-// 로또 조건 전체: 신뢰도(조회 실패로 내려간 값은 되돌려 본다)가 중 이상이고 마진 기준을 넘는다.
-// 주택형을 고를 때도 같은 조건을 써서 신뢰도 하인 주택형의 큰 마진이 기준을 넘는 다른 주택형을 가리지 않게 한다.
-export const qualifiesAsLotto = (candidate, lotto) => effectiveConfidence(candidate) !== CONFIDENCE.LOW && meetsMarginRule(candidate, lotto);
+// 근거 충분. 같은 단지 경로는 추정이 났으면(같은 단지 표본이 market.sameComplex.minSamples 이상, 불법행위 재공급은 resupplyMinSamples 이상,
+// 넓힌 창 포함) 충분하고, 비교 단지 경로는 실효 신뢰도(조회 실패로 내려간 값은 되돌려 본다)가 중 이상이어야 한다. 경로를 모르면 신뢰도로 본다.
+export const evidenceSufficient = (candidate) => candidate?.basis?.kind === 'same' || (Boolean(effectiveConfidence(candidate)) && effectiveConfidence(candidate) !== CONFIDENCE.LOW);
+
+// 로또가 될 수 있는 근거인지. rule.sameOnly(임의공급)면 같은 단지 경로만 된다. 비교 단지만으로는 근거가 충분해도 로또가 아니다.
+export const lottoEvidence = (candidate, rule = {}) => (rule.sameOnly ? candidate?.basis?.kind === 'same' : evidenceSufficient(candidate));
+
+// 로또 조건 전체: 로또가 될 수 있는 근거(lottoEvidence)이고 안전 마진 기준을 넘는다.
+// 주택형을 고를 때도 같은 조건을 써서 근거가 약한 주택형의 큰 마진이 기준을 넘는 다른 주택형을 가리지 않게 한다.
+export const qualifiesAsLotto = (candidate, lotto, rule = {}) => lottoEvidence(candidate, rule) && meetsMarginRule(candidate, lotto);
 
 // 신뢰도 중 이상이면서 로또 조건을 모두 넘는 주택형 중 마진이 가장 큰 것을 돌려준다. 없으면 전체에서 마진이 가장 큰 것이다.
 // preferConfident이면 그 사이에 신뢰도 중 이상 주택형 중 마진이 가장 큰 것을 둔다. 신뢰도 하인 주택형의 마진이 더 커도
@@ -795,7 +824,8 @@ function chooseCandidate(model, rows, subject, windows, inputs, context) {
   return { ...winner, basis: { ...winner.basis, contest } };
 }
 
-export function estimateBestMargin({ models, rows, subject, stations = new Map(), stationLookupFailed = false, presaleOk = true, crossWard = false, preferConfident = false, windows = [], lotto, market, today }) {
+// rule은 로또 근거 규칙(lottoEvidence의 rule, 임의공급은 { sameOnly: true })이다.
+export function estimateBestMargin({ models, rows, subject, stations = new Map(), stationLookupFailed = false, presaleOk = true, crossWard = false, preferConfident = false, windows = [], rule = {}, lotto, market, today }) {
   const context = { market, lotto, today };
   const inputs = { stations, stationLookupFailed, presaleOk, crossWard };
   let best = null;
@@ -806,12 +836,12 @@ export function estimateBestMargin({ models, rows, subject, stations = new Map()
     const candidate = chooseCandidate(model, rows, subject, windows, inputs, context);
     if (!candidate) continue;
     if (!best || candidate.margin > best.margin) best = candidate;
-    if (effectiveConfidence(candidate) !== CONFIDENCE.LOW && (!bestConfident || candidate.margin > bestConfident.margin)) bestConfident = candidate;
-    if (qualifiesAsLotto(candidate, lotto) && (!bestQualifying || candidate.margin > bestQualifying.margin)) bestQualifying = candidate;
+    if (evidenceSufficient(candidate) && (!bestConfident || candidate.margin > bestConfident.margin)) bestConfident = candidate;
+    if (qualifiesAsLotto(candidate, lotto, rule) && (!bestQualifying || candidate.margin > bestQualifying.margin)) bestQualifying = candidate;
   }
   if (bestQualifying) return bestQualifying;
   if (!preferConfident) return best;
-  // 의도한 동작이다. 로또 조건을 넘는 주택형이 없으면 신뢰도 중 이상 주택형을 신뢰도 하 주택형보다 먼저 본다. 그래서 중 주택형의 작은 마진이
+  // 의도한 동작이다. 로또 조건을 넘는 주택형이 없으면 근거가 충분한 주택형(evidenceSufficient)을 근거가 약한 주택형보다 먼저 본다. 그래서 중 주택형의 작은 마진이
   // 하 주택형의 큰 마진을 가려 근거 약함·큰 마진 알림(lotto.weakEvidenceAlert)이 가지 않을 수 있다. 같은 공고에 더 단단한 추정이 있으면
   // 그쪽을 믿는다는 선택이고, 근거가 약한 큰 마진은 그런 추정이 없을 때만 알린다.
   // 신뢰도 중 이상 주택형의 마진이 0 이하인데 다른(신뢰도 하) 주택형의 마진이 양수면 그쪽을 본다. 마진이 양수인 하 추정은 아님이 아니라 확인 필요다.
@@ -828,7 +858,7 @@ export function upsideSettings(market, lotto) {
   return { months, minSamples, minRatio };
 }
 
-// 시세 상향 가능성. 같은 시군구의 최근 months개월 분양권·입주권 거래 중 면적이 비슷한(lotto.areaToleranceM2) 것의 ㎡당 중위가가
+// 시세 상향 가능성. 같은 시군구의 최근 months개월 분양권·입주권 거래 중 같은 평형(sameSize)인 것의 ㎡당 중위가가
 // 추정 ㎡당가의 minRatio(1.3)배 이상이면 flagged다. 비교 단지(구축 위주)가 신축 시세를 못 따라가 시세를 낮게 잡은 경우를 잡으려는 상식 검사다.
 // 같은 단지 경로는 자기 단지 거래(분양권·입주권 포함)를 이미 썼으므로 보지 않는다(null). rows는 그 창으로 거른 시군구 거래다.
 // 결과: { flagged, ratio, samples, unit } 또는 null(볼 수 없음). 표본이 minSamples 미만이면 flagged false, ratio null이다.
@@ -836,12 +866,42 @@ export function upsideCheck({ rows, best, lotto, market }) {
   const setting = upsideSettings(market, lotto);
   if (!setting || !best || best.basis?.kind !== 'comparables' || !(best.area > 0) || !(best.estimate > 0)) return null;
   const units = rows
-    .filter((row) => row.presale && row.area > 0 && row.amount > 0 && Math.abs(row.area - best.area) <= lotto.areaToleranceM2)
+    .filter((row) => row.presale && row.area > 0 && row.amount > 0 && sameSize(row.area, best.area, lotto))
     .map((row) => row.amount / row.area);
   if (units.length < setting.minSamples) return { flagged: false, ratio: null, samples: units.length, unit: null };
   const unit = median(units);
   const ratio = unit / (best.estimate / best.area);
   return { flagged: ratio >= setting.minRatio, ratio, samples: units.length, unit: Math.round(unit) };
+}
+
+// 첫 재개발 참고 마진(검증된 도심 재개발 그룹의 오를 신호, src/grade.js). 같은 법정동(읍·면 주소는 같은 읍·면)에 같은 평형의
+// 신축(건축 maxAgeYears년 이내, 분양권만 있는 단지 포함) 비교 단지가 충분하면(표본 lotto.minSamples, 단지 market.comparables.minComplexes 이상)
+// 첫 재개발이 아니라 null이다. 인접 동은 자료가 없어 보지 않는다. 충분하지 않으면 같은 시군구의 같은 평형 신축 단지로 참고 마진을 낸다.
+// 단지별 ㎡당 중위가의 중위값(보정·차감 없음)으로 시세를 잡고 옵션과 취득세만 뺀다. 주택형 중 참고 마진이 가장 큰 것을 돌려준다.
+// 결과: { margin, marginRate, estimate, houseType, area, complexes, samples } 또는 null(첫 재개발이 아니거나 같은 구 신축도 모자람).
+// 이 값은 로또 판정과 알림에 쓰지 않는다. 시세차익형과 등급 사유에만 쓴다.
+export function firstRedevelopmentReference({ models, rows, subject, lotto, market, today, maxAgeYears = 10 }) {
+  const context = { market, lotto, today };
+  const place = subjectLocality(subject);
+  const minComplexes = Number.isInteger(market.comparables?.minComplexes) ? market.comparables.minComplexes : 2;
+  const samplesOf = (list) => list.reduce((sum, complex) => sum + complex.samples, 0);
+  const enough = (list) => samplesOf(list) >= lotto.minSamples && list.length >= minComplexes;
+  const isLocal = (complex) => {
+    const other = parseLocality(complex.umd);
+    if (place.dong) return other.dong === place.dong;
+    return Boolean(place.town) && other.town === place.town;
+  };
+  let best = null;
+  for (const model of models ?? []) {
+    if (!(model.area > 0) || !(model.price > 0)) continue;
+    const fresh = groupComplexes(rows, model.area, context).filter((complex) => complex.ageYears !== null && complex.ageYears <= maxAgeYears);
+    if (enough(fresh.filter(isLocal))) return null;
+    if (!enough(fresh)) continue;
+    const unit = median(fresh.map((complex) => complex.unit));
+    const totals = candidateTotals(model, market, unit, unit);
+    if (!best || totals.margin > best.margin) best = { margin: totals.margin, marginRate: totals.marginRate, estimate: totals.estimate, houseType: totals.houseType, area: totals.area, complexes: fresh.length, samples: samplesOf(fresh) };
+  }
+  return best;
 }
 
 // 구로 나뉜 시의 주소에 구가 없으면 시군구 코드가 여럿이다(src/sgg-codes.js의 resolveAddress). 코드마다 조회해 거래를 합친다.
