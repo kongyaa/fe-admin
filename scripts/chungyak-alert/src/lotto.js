@@ -12,6 +12,7 @@ import {
   marginRateOf,
   matchApartment,
   meetsMarginAndRate,
+  meetsMarginRule,
   qualifiesAsLotto,
   readPresaleByCodes,
   readTradesFor,
