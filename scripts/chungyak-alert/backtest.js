@@ -13,6 +13,8 @@
 // - 같은 지구 앞 블록: 운영 코드가 공고일 <= today인 블록만 본다. 경쟁률은 그 블록의 1순위 접수가 today 전에 끝났을 때만 응답을 주고,
 //   아니면 빈 응답(자료 없음)을 돌려준다(fetch 심).
 // - 공고 이력: 이력 조회의 시작일 조건을 전체 대상에 공통인 하한으로 바꿔 한 번만 읽고, 운영 코드의 기간 필터(today-12개월 ~ today)가 거른다.
+//
+// 실행 기록: r0 c89ac4c, r1 2차 보정(1b90a70, 665825e), r2 3차 보정(이미 지은 단지의 옛 건물 기준, 반복 공급은 같은 단지 거래로만 로또).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { ENDPOINTS, collectApplyhome, createModelLookup } from './src/sources/applyhome.js';
 import { createMolitClient, createPresaleClient } from './src/sources/molit.js';
