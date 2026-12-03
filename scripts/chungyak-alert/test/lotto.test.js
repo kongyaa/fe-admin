@@ -597,12 +597,13 @@ test('a non-trigger APT picks the same type as a trigger, and a weak estimate no
   assert.equal(confident.confidence, '중');
   assert.equal(confident.margin, 4400);
 
-  // 신뢰도 하 추정만 있으면 마진이 커도 확인 필요이고, 저장된 로또는 유지하지 않는다.
+  // 신뢰도 하 추정만 있으면 마진이 커도 확인 필요이고, 저장된 로또는 유지하지 않는다. 마진이 커서 근거 약함 알림 대상이다.
   const weak = await evaluate(apt(), { data: trades(5, 2200) });
   assert.equal(weak.confidence, '하');
   assert.equal(weak.margin, 80000);
   assert.equal(weak.status, STATUS.CHECK);
-  assert.ok(weak.reason.startsWith('시세 근거가 약함(신뢰도 하); 안전 마진 8.0억'), weak.reason);
+  assert.equal(weak.weakEvidenceAlert, true);
+  assert.ok(weak.reason.startsWith('시세 근거가 약함(신뢰도 하); 근거 약함·큰 마진 알림 대상; 안전 마진 8.0억'), weak.reason);
   assert.equal(weak.checkNote, '시세 근거가 약함');
   assert.equal(keepPreviousLotto(weak, STATUS.LOTTO).status, STATUS.CHECK);
 });
@@ -989,7 +990,7 @@ test('a 하 estimate from a widened scope says so in the reason (읍·면 exampl
   assert.equal(town.confidence, '하');
   assert.equal(town.marginRate, 0.275);
   assert.equal(town.status, STATUS.CHECK);
-  assert.ok(town.reason.startsWith('수도권 무순위·잔여세대 해당이나 시세 근거가 약함(신뢰도 하, 비교 범위 확대(같은 읍·면 단지 없어 시군구)); 안전 마진 2.8억'), town.reason);
+  assert.ok(town.reason.startsWith('수도권 무순위·잔여세대 해당이나 시세 근거가 약함(신뢰도 하, 비교 범위 확대(같은 읍·면 단지 없어 시군구)); 근거 약함·큰 마진 알림 대상; 안전 마진 2.8억'), town.reason);
   assert.equal(town.checkNote, '수도권 무순위·잔여세대 해당이나 시세 근거가 약함(비교 범위 확대(같은 읍·면 단지 없어 시군구))');
   // 근거 문구에 기존 읍·면 설명도 그대로 있다.
   assert.ok(town.reason.includes('같은 읍·면 단지를 찾지 못해 신뢰도 하'));

@@ -769,14 +769,17 @@ test('a full run drops a stored 로또 when a 하 estimate has a negative margin
   assert.ok(summaryOf(mild).includes(' lotto_demoted=1 '), summaryOf(mild));
 });
 
-test('an LH notice that evaluates to 확인 필요 is counted in lh_evaluated and sends no alert', async () => {
+test('an LH notice that evaluates to 확인 필요 is counted in lh_evaluated and sends only a weak-evidence alert', async () => {
   // 비교 단지 1곳(신뢰도 하)의 양수 마진
   const h = runHarness({ unit: 2200, jibuns: ['a1'] });
   assert.equal(await run({ env: h.env, deps: h.deps }), 0);
   const [{ evaluation, properties }] = h.state.upserts;
   assert.equal(evaluation.status, STATUS.CHECK);
   assert.equal(properties['청약 등급'].select.name, '판정 보류');
-  assert.equal(h.kakao.length, 0);
+  // 마진이 근거 약함 알림 기준을 넘어 로또 알림이 아니라 근거 약함 알림 한 건이 간다.
+  assert.equal(h.kakao.length, 1);
+  assert.ok(h.kakao[0].text.startsWith('[로또 후보·근거 약함] '), h.kakao[0].text);
+  assert.ok(summaryOf(h).includes(' weak_evidence_alert=1 '), summaryOf(h));
   assert.ok(summaryOf(h).includes(' lh_evaluated=1 '), summaryOf(h));
   assert.ok(summaryOf(h).includes(' check_needed=1 '), summaryOf(h));
 });

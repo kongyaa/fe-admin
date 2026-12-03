@@ -689,8 +689,10 @@ test('a 로또 needs at least 중 confidence; a 하 estimate with a big margin i
   assert.equal(weak.confidence, '하');
   assert.ok(weak.margin >= config.lotto.minMarginManwon);
   assert.equal(weak.status, STATUS.CHECK);
-  assert.ok(weak.reason.startsWith('시세 근거가 약함(신뢰도 하); 안전 마진'), weak.reason);
-  assert.ok(weak.shortReason.startsWith('시세 근거가 약함(신뢰도 하); 안전 마진'));
+  // 마진이 근거 약함 알림 기준(1억, 20%)을 넘어 알림 대상 표시가 붙는다. 카카오톡용 짧은 근거는 마진을 앞에 둔다.
+  assert.equal(weak.weakEvidenceAlert, true);
+  assert.ok(weak.reason.startsWith('시세 근거가 약함(신뢰도 하); 근거 약함·큰 마진 알림 대상; 안전 마진'), weak.reason);
+  assert.ok(weak.shortReason.startsWith('안전 마진') && weak.shortReason.endsWith('; 시세 근거가 약함(신뢰도 하)'), weak.shortReason);
   const firm = await evaluate(apt(), { trades: two });
   assert.equal(firm.confidence, '중');
   assert.equal(firm.status, STATUS.LOTTO);
@@ -1492,8 +1494,8 @@ test('lotto_demoted counts rows that were 로또 and now compute 아님 or 대�
   assert.ok((await count({ store: fakeStore(wasLotto()), trades: lowPrice })).includes('lotto_demoted=1'));
   assert.ok((await count({ store: fakeStore(wasLotto()), rows: [aptRow({ HOUSE_NM: '토지임대부 단지' })] })).includes('lotto_demoted=1'));
   assert.ok((await count({ store: fakeStore(wasLotto()), trades: highPrice, kakaoSent: 1 })).includes('lotto_demoted=0'));
-  // 신뢰도 하는 마진이 커도(확인 필요) 작아도(아님) 이전 로또를 유지하지 않고 알림도 없다.
-  assert.ok((await count({ store: fakeStore(wasLotto()), trades: weakHigh })).includes('lotto_demoted=1'));
+  // 신뢰도 하는 마진이 커도(확인 필요) 작아도(아님) 이전 로또를 유지하지 않는다. 마진이 크면 로또 알림이 아니라 근거 약함 알림 한 건이 간다.
+  assert.ok((await count({ store: fakeStore(wasLotto()), trades: weakHigh, kakaoSent: 1 })).includes('lotto_demoted=1'));
   assert.ok((await count({ store: fakeStore(wasLotto()), trades: weakLow })).includes('lotto_demoted=1'));
   assert.ok((await count({ store: fakeStore(wasLotto({ lotto: '아님' })), trades: lowPrice })).includes('lotto_demoted=0'));
   assert.ok((await count({ store: fakeStore(), trades: lowPrice })).includes('lotto_demoted=0'));
@@ -1516,11 +1518,12 @@ test('a 하 estimate no longer keeps a previous 로또: it becomes 아님 or 확
   assert.equal(weak.kakao.length, 0);
   assert.ok(summaryLine(weak).includes('lotto_demoted=1'));
 
-  // 마진이 큰 하 추정은 확인 필요다. 알림은 없고 건수만 남는다.
+  // 마진이 큰 하 추정은 확인 필요다. 로또 알림은 없고, 근거 약함·큰 마진 알림만 간다.
   const bigMargin = harness({ store: fakeStore(wasLotto), fetch: worldFetch({ trades: [tradeTags({ name: '가단지', jibun: '100', amount: '300,000' })] }).fetch });
   assert.equal(await run({ env: bigMargin.env, deps: bigMargin.deps }), 0);
   assert.equal(bigMargin.store.state.upserts[0].evaluation.status, '확인 필요');
-  assert.equal(bigMargin.kakao.length, 0);
+  assert.equal(bigMargin.kakao.length, 1);
+  assert.ok(bigMargin.kakao[0].text.startsWith('[로또 후보·근거 약함] '), bigMargin.kakao[0].text);
   assert.ok(summaryLine(bigMargin).includes('lotto_demoted=1 check_needed=1'));
 
   // 이전 기록이 로또가 아니면 그대로 아님이다.
@@ -1605,20 +1608,24 @@ test('a notice with a 하 large type and a 중 small type that qualifies is 로�
   assert.equal(result.status, STATUS.LOTTO);
   assert.ok(result.reason.startsWith('안전 마진'), result.reason);
   assert.ok(result.reason.includes('059A'));
-  // 아무 주택형도 기준을 넘지 못하면 하인 주택형의 안내가 그대로 나온다.
+  // 아무 주택형도 기준을 넘지 못하면 하인 주택형의 안내가 그대로 나온다. 마진이 커서 근거 약함 알림 대상이다.
   const none = await evaluate(apt(), { trades: large, models: [{ houseType: '084A', area: 84, price: 100000 }] });
   assert.equal(none.status, STATUS.CHECK);
-  assert.ok(none.reason.startsWith('시세 근거가 약함(신뢰도 하); 안전 마진'), none.reason);
+  assert.ok(none.reason.startsWith('시세 근거가 약함(신뢰도 하); 근거 약함·큰 마진 알림 대상; 안전 마진'), none.reason);
 });
 
-test('a weak estimate does not create a 로또 for a new row in a full run, it is 확인 필요', async () => {
+test('a weak estimate does not create a 로또 for a new row in a full run, it is 확인 필요 with a weak-evidence alert', async () => {
   const oneComplex = [tradeTags({ name: '가단지', jibun: '100', amount: '300,000' })];
   const h = harness({ fetch: worldFetch({ trades: oneComplex }).fetch });
   assert.equal(await run({ env: h.env, deps: h.deps }), 0);
   const value = h.store.state.upserts[0].evaluation;
   assert.equal(value.status, '확인 필요');
+  assert.equal(value.grade, '판정 보류');
   assert.equal(value.confidence, '하');
-  assert.equal(h.kakao.length, 0);
+  // 마진이 아주 커서 로또 알림이 아니라 근거 약함 알림이 간다.
+  assert.equal(h.kakao.length, 1);
+  assert.ok(h.kakao[0].text.startsWith('[로또 후보·근거 약함] '), h.kakao[0].text);
+  assert.ok(summaryLine(h).includes(' urgent=1 weak_evidence_alert=1 '), summaryLine(h));
 });
 
 test('dry-run applies the same lookup-failure protection as a normal run', async () => {
@@ -2081,7 +2088,7 @@ test('dry-run sends and archives nothing and logs only the candidate count', asy
   assert.ok(h.logs.includes('dry-run unapplicable_archive_candidates=1'), h.logs.join('|'));
   assert.ok(summaryOf(h).includes(' unapplicable_skipped=1 unapplicable_region=0 unapplicable_ended=1 unapplicable_archived=0 unapplicable_kept_interest=1'), summaryOf(h));
   // 뺀 8-8은 로또 후보가 아니고, 관심으로 남긴 9-9는 로또이지만 추천 전형이 없어 긴급 알림 후보가 아니다.
-  assert.ok(h.logs.includes('dry-run lotto=2 check_needed=0 grade_lotto=2 grade_consider=0 grade_no_margin=0 grade_pass=0 grade_hold=0 urgent_candidates=1 interest_candidates=0'), h.logs.join('|'));
+  assert.ok(h.logs.includes('dry-run lotto=2 check_needed=0 grade_lotto=2 grade_consider=0 grade_no_margin=0 grade_pass=0 grade_hold=0 urgent_candidates=1 weak_alert_candidates=0 interest_candidates=0'), h.logs.join('|'));
   // 로그에는 공고 이름이 없다.
   assert.ok(!h.logs.join('\n').includes('끝난공고단지'));
 });
@@ -2294,11 +2301,13 @@ test('a trigger notice with a 하 estimate from a wide scope is 확인 필요 an
   const farTrades = [tradeTags({ name: '합성먼단지', umd: '다산동', jibun: '9', amount: '132,300' })];
   const h = harness({ fetch: worldFetch({ rows: [row], trades: farTrades }).fetch });
   assert.equal(await run({ env: h.env, deps: h.deps }), 0);
-  assert.equal(h.kakao.length, 0);
+  // 마진(2.8억, 27.5%)이 근거 약함 알림 기준(1억, 20%)을 넘어 로또 알림이 아니라 근거 약함 알림이 간다.
+  assert.equal(h.kakao.length, 1);
+  assert.ok(h.kakao[0].text.startsWith('[로또 후보·근거 약함] '), h.kakao[0].text);
   const [{ evaluation }] = h.store.state.upserts;
   assert.equal(evaluation.status, '확인 필요');
   assert.equal(evaluation.confidence, '하');
-  assert.ok(evaluation.reason.startsWith('분양가상한제 적용 해당이나 시세 근거가 약함(신뢰도 하, 비교 범위 확대(같은 읍·면 단지 없어 시군구)); '), evaluation.reason);
+  assert.ok(evaluation.reason.startsWith('분양가상한제 적용 해당이나 시세 근거가 약함(신뢰도 하, 비교 범위 확대(같은 읍·면 단지 없어 시군구)); 근거 약함·큰 마진 알림 대상; '), evaluation.reason);
   assert.ok(summaryLine(h).includes(' check_needed=1 '), summaryLine(h));
 });
 
@@ -2316,7 +2325,7 @@ test('dry-run logs the 확인 필요 count with the candidate counts and sends n
   h.deps.store = undefined;
   assert.equal(await run({ argv: h.argv, env: { DATA_GO_KR_KEY: DATA_SECRET }, deps: h.deps }), 0);
   assert.equal(h.kakao.length, 0);
-  assert.ok(h.logs.includes('dry-run lotto=0 check_needed=1 grade_lotto=0 grade_consider=0 grade_no_margin=1 grade_pass=0 grade_hold=0 urgent_candidates=0'), h.logs.join('|'));
+  assert.ok(h.logs.includes('dry-run lotto=0 check_needed=1 grade_lotto=0 grade_consider=0 grade_no_margin=1 grade_pass=0 grade_hold=0 urgent_candidates=0 weak_alert_candidates=0'), h.logs.join('|'));
   assert.ok(!h.logs.join('\n').includes('비밀공고단지'));
 });
 
@@ -2365,7 +2374,7 @@ test('dry-run counts a stored 로또 that became 확인 필요 as demoted, from 
   const h = harness({ store: fakeStore(wasLotto), fetch: worldFetch({ rows: [checkRow()], trades: confidentTrades('105,500') }).fetch, argv: ['--dry-run'] });
   assert.equal(await run({ argv: h.argv, env: h.env, deps: h.deps }), 0);
   assert.ok(summaryLine(h).includes(' lotto_demoted=1 check_needed=1 '), summaryLine(h));
-  assert.ok(h.logs.includes('dry-run lotto=0 check_needed=1 grade_lotto=0 grade_consider=0 grade_no_margin=1 grade_pass=0 grade_hold=0 urgent_candidates=0 interest_candidates=0'), h.logs.join('|'));
+  assert.ok(h.logs.includes('dry-run lotto=0 check_needed=1 grade_lotto=0 grade_consider=0 grade_no_margin=1 grade_pass=0 grade_hold=0 urgent_candidates=0 weak_alert_candidates=0 interest_candidates=0'), h.logs.join('|'));
   assert.equal(h.kakao.length, 0);
   assert.deepEqual(h.store.state.upserts, []);
 });

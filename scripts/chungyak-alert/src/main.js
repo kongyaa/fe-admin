@@ -208,8 +208,8 @@ export function selectWeekly(records, monday, sunday, alertRegions) {
         // 패스는 여기서 빼지 않는다. 메일(buildWeeklyMail)이 싣지 않고 건수만 적는다.
         grade: record.grade ?? gradeFromStatus(record.status),
         gradeDetail: record.gradeDetail ?? null,
-        // 근거 약함·큰 마진 알림 대상. 메일의 판정 보류 줄에 표시를 붙인다.
-        weakEvidenceAlert: isWeakAlert(record),
+        // 근거 약함·큰 마진 알림 대상이면 메일의 판정 보류 줄에 표시를 붙인다. 아니면 싣지 않는다.
+        ...(isWeakAlert(record) ? { weakEvidenceAlert: true } : {}),
         weekStages,
       });
     }
