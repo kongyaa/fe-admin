@@ -434,6 +434,22 @@ test('run sends one Kakao and stamps; a same-day rerun does not resend', async (
   assert.equal(rerun.store.state.stamps.length, 0);
 });
 
+test('a row that got a weak-evidence alert this morning and is 로또 in the evening gets one [로또 청약] alert', async () => {
+  // 이 파일의 재공급 공고는 가격 확인을 꺼 늘 로또다. 저장된 행은 오늘 근거 약함 알림을 보낸 판정 보류 행이다(합성 값).
+  const morning = new Map([['7-7', { id: 'page-7-7', key: '7-7', lotto: '판별 불가', grade: '판정 보류', weakEvidenceAlert: true, urgentDate: THU, end: THU }]]);
+  const h = harness({ store: fakeStore(morning) });
+  assert.equal(await run({ env: h.env, deps: h.deps }), 0);
+  assert.equal(h.kakao.length, 1);
+  assert.ok(h.kakao[0].text.startsWith('[로또 청약] 재공급 단지'), h.kakao[0].text);
+  assert.deepEqual(h.store.state.stamps, [{ id: 'page-7-7', date: THU }]);
+  assert.equal(h.store.state.upserts[0].evaluation.status, '로또');
+  // 그 뒤 같은 날 실행은 저장된 행이 로또라 다시 보내지 않는다.
+  const evening = new Map([['7-7', { id: 'page-7-7', key: '7-7', lotto: '로또', grade: '로또청약', weakEvidenceAlert: false, urgentDate: THU, end: THU }]]);
+  const later = harness({ store: fakeStore(evening) });
+  await run({ env: later.env, deps: later.deps });
+  assert.equal(later.kakao.length, 0);
+});
+
 test('Kakao failure falls back to mail with the same content and still stamps', async () => {
   const h = harness({ sendKakao: async () => { throw new Error('https://kapi.kakao.com secret'); } });
   assert.equal(await run({ env: h.env, deps: h.deps }), 0);
