@@ -5,6 +5,9 @@ const URL_BASE = 'https://apis.data.go.kr/1613000/RTMSDataSvcAptTrade/getRTMSDat
 const PRESALE_URL = 'https://apis.data.go.kr/1613000/RTMSDataSvcSilvTrade/getRTMSDataSvcSilvTrade';
 const NUM_OF_ROWS = 1000;
 const MAX_PAGES = 100;
+// 공공데이터포털 게이트웨이가 결과 대신 돌려주는 오류 응답(returnReasonCode, 예: 04 HTTP_ERROR)은 잠깐 뒤 같은 호출을 한두 번만 다시 시도한다.
+const GATEWAY_RETRIES = 2;
+const GATEWAY_RETRY_MS = 2000;
 
 function readTag(xml, name) {
   const match = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(xml);
@@ -110,7 +113,8 @@ export function parsePresaleXml(xml) {
   );
 }
 
-async function fetchPages({ fetch, key, lawdCode, dealYm, sleep, url, kind, retry = {}, parse, tagNames }) {
+// sleep을 넘기지 않는 호출부(지도 빌드의 block-performance)에서도 게이트웨이 재시도가 TypeError가 되지 않게 기본값을 둔다.
+async function fetchPages({ fetch, key, lawdCode, dealYm, sleep = defaultSleep, url, kind, retry = {}, parse, tagNames, gatewayRetries = GATEWAY_RETRIES, gatewayRetryMs = GATEWAY_RETRY_MS }) {
   const rows = [];
   let seen = 0;
   for (let pageNo = 1; pageNo <= MAX_PAGES; pageNo += 1) {
@@ -121,11 +125,19 @@ async function fetchPages({ fetch, key, lawdCode, dealYm, sleep, url, kind, retr
       numOfRows: String(NUM_OF_ROWS),
       pageNo: String(pageNo),
     });
-    const response = await fetchWithRetry(fetch, `${url}?${query}`, {}, { kind, sleep, ...retry });
-    const body = await response.text();
-    if (tagNames) collectTagNames(body, tagNames);
-    const parsed = parse(body);
-    if (!parsed.resultCode) throw new AppError(`${kind}_parse`);
+    let parsed;
+    for (let attempt = 0; ; attempt += 1) {
+      const response = await fetchWithRetry(fetch, `${url}?${query}`, {}, { kind, sleep, ...retry });
+      const body = await response.text();
+      if (tagNames) collectTagNames(body, tagNames);
+      parsed = parse(body);
+      if (parsed.resultCode) break;
+      // resultCode가 없고 returnReasonCode가 있으면 게이트웨이 오류다. 없으면 본문 형식이 바뀐 것으로 본다(molit_parse).
+      const reason = readTag(body, 'returnReasonCode').replace(/\W/g, '').slice(0, 10);
+      if (!reason) throw new AppError(`${kind}_parse`);
+      if (attempt >= gatewayRetries) throw new AppError(`${kind}_gateway_${reason}`);
+      await sleep(gatewayRetryMs);
+    }
     if (!/^0+$/.test(parsed.resultCode)) {
       throw new AppError(`${kind}_result_${parsed.resultCode.replace(/\W/g, '').slice(0, 10)}`);
     }
@@ -151,6 +163,8 @@ export function fetchPresaleMonth(options) {
     kind: 'presale',
     retry: { retries: 1, timeoutMs: 10000 },
     parse: parsePresaleXml,
+    // 재시도 대기가 시간 예산을 쓰므로 분양권은 한 번만 다시 시도한다.
+    gatewayRetries: options.gatewayRetries ?? 1,
   });
 }
 
@@ -170,23 +184,26 @@ function tallyTags(stats, rows) {
 
 const emptyStats = () => ({ rows: 0, noFloor: 0, noDate: 0, noDealing: 0, noJibun: 0, noSeq: 0, noOwnership: 0, umdFormats: { town: 0, village: 0, dong: 0, other: 0 } });
 
-export function createMolitClient({ fetch, key, sleep }) {
+export function createMolitClient({ fetch, key, sleep = defaultSleep, gatewayRetryMs }) {
   const cache = new Map();
   const stats = emptyStats();
   const tagNames = new Set();
   // 응답 없는 API가 잡 제한 시간을 다 쓰지 않도록 첫 장애 뒤에는 호출하지 않는다.
   let outage = null;
+  // 게이트웨이 오류가 재시도 뒤에도 이어지면 이번 실행의 다음 호출은 다시 시도하지 않는다(대기 시간이 호출마다 쌓이지 않게).
+  let gatewayDown = false;
   const month = (lawdCode, dealYm) => {
     if (outage) return Promise.reject(outage);
     const cacheKey = `${lawdCode}-${dealYm}`;
     if (!cache.has(cacheKey)) {
-      cache.set(cacheKey, fetchMonth({ fetch, key, lawdCode, dealYm, sleep, tagNames }).then(
+      cache.set(cacheKey, fetchMonth({ fetch, key, lawdCode, dealYm, sleep, tagNames, gatewayRetryMs, ...(gatewayDown ? { gatewayRetries: 0 } : {}) }).then(
         (rows) => {
           tallyTags(stats, rows);
           return rows;
         },
         (error) => {
           if (error.kind === 'molit_timeout' || error.kind === 'molit_network') outage = error;
+          if (error.kind?.startsWith('molit_gateway_')) gatewayDown = true;
           throw error;
         },
       ));
