@@ -149,12 +149,29 @@ test('a short same complex widens to 12 then 24 months, lowering the confidence 
   assert.equal(at24.result.confidence, CONFIDENCE.LOW);
   assert.deepEqual(at24.valuation, ['same_window_read_12', 'same_window_read_24']);
   assert.equal(at24.reader.calls, 36);
-  // 2026-12부터 근거 충분은 같은 단지 표본 수(APT 3건 이상)로 본다. 24개월 창으로 넓혀 표시 신뢰도가 하여도 같은 단지 5건이면 근거 충분이다.
-  assert.equal(at24.result.evidenceSufficient, true);
-  assert.equal(at24.result.status, STATUS.LOTTO);
+  // 넓힌 창에서만 찾은 같은 단지 추정은 실효 신뢰도가 중 이상일 때만 근거 충분이다(불법행위 재공급 제외). 24개월 창의 하는 근거 약함이라
+  // 마진이 커도 로또가 아니고 등급은 보류(같은 단지 표본 부족)다.
+  assert.equal(at24.result.evidenceSufficient, false);
+  assert.notEqual(at24.result.status, STATUS.LOTTO);
   const graded = gradeNotice({ evaluation: at24.result, notice: apt(), config });
-  assert.equal(graded.grade, GRADE.LOTTO);
+  assert.equal(graded.grade, GRADE.HOLD);
+  assert.equal(graded.holdSub, HOLD_LOW.SAME_SAMPLES);
   assert.ok(graded.gradeReason.includes('같은 단지 매매 5건, 24개월'), graded.gradeReason);
+  // 12개월 창의 하도 같다(APT).
+  assert.equal(at12.result.evidenceSufficient, false);
+  // 불법행위 재공급은 24개월 창까지 넓힌 같은 단지 추정(2건 이상)도 근거 충분이고 로또가 된다.
+  const resupplyNotice = apt({ key: '2-1', kind: 'remainder', houseSecd: '06', name: '합성공고단지 재공급' });
+  const resupplied = await evaluateIn(resupplyNotice, [...sale(2, { aptName: '합성공고단지', jibun: '1', month: '202501', unit: 2500 }), ...sale(5, { aptName: '비교단지', jibun: '7' })]);
+  assert.equal(resupplied.result.evidence.path, 'same');
+  assert.equal(resupplied.result.evidence.windowStep, 2);
+  assert.equal(resupplied.result.evidenceSufficient, true);
+  assert.equal(resupplied.result.status, STATUS.LOTTO);
+  assert.equal(gradeNotice({ evaluation: resupplied.result, notice: resupplyNotice, config }).grade, GRADE.LOTTO);
+  // 같은 거래가 무순위(04)면 2건이라 같은 단지 추정이 없거나, 있어도 근거 충분이 아니라 로또가 아니다.
+  const remainderNotice = { ...resupplyNotice, houseSecd: '04', name: '합성공고단지 무순위' };
+  const plain = await evaluateIn(remainderNotice, [...sale(3, { aptName: '합성공고단지', jibun: '1', month: '202501', unit: 2500 }), ...sale(5, { aptName: '비교단지', jibun: '7' })]);
+  if (plain.result.evidence?.path === 'same') assert.equal(plain.result.evidenceSufficient, false);
+  assert.notEqual(plain.result.status, STATUS.LOTTO);
   // 표본이 3건 미만이면 근거 부족이고 등급은 보류(같은 단지 표본 부족)다.
   const thin = [...sale(2, { aptName: '합성공고단지', jibun: '1', month: '202501', unit: 2500 }), ...sale(1, { aptName: '비교단지', jibun: '7' })];
   const few = await evaluateIn(apt(), thin);

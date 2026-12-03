@@ -12,6 +12,8 @@ import {
   comparableConfidence,
   dropComplexOutliers,
   estimateBestMargin,
+  evidenceSufficient,
+  lottoEvidence,
   firstRedevelopmentReference,
   groupComplexes,
   leadBuilder,
@@ -968,4 +970,20 @@ test('first redevelopment reference: not first, first with a reference margin, f
   assert.deepEqual(firstRedevelopmentReference(args([])), { first: true, margin: null, marginRate: null });
   // 볼 수 있는 주택형이 없으면 아무것도 주장하지 않는다.
   assert.equal(firstRedevelopmentReference(args([], { models: [] })), null);
+});
+
+test('same-complex evidence is sufficient in the base window, or widened only at 중 or above, except 재공급', () => {
+  const same = (windowStep, confidence) => ({ confidence, basis: { kind: 'same', windowStep } });
+  assert.equal(evidenceSufficient(same(0, CONFIDENCE.LOW)), true);
+  assert.equal(evidenceSufficient(same(1, CONFIDENCE.LOW)), false);
+  assert.equal(evidenceSufficient(same(2, CONFIDENCE.LOW)), false);
+  assert.equal(evidenceSufficient(same(1, CONFIDENCE.MID)), true);
+  // 조회 실패로만 내려간 신뢰도는 되돌려 본다.
+  assert.equal(evidenceSufficient({ ...same(1, CONFIDENCE.LOW), confidenceBeforeLookupFailure: CONFIDENCE.MID }), true);
+  // 불법행위 재공급은 넓힌 창도 충분하다.
+  assert.equal(evidenceSufficient(same(2, CONFIDENCE.LOW), { widenedSame: true }), true);
+  // 임의공급은 같은 단지 경로여도 넓힌 창의 하는 로또 근거가 아니다.
+  assert.equal(lottoEvidence(same(2, CONFIDENCE.LOW), { sameOnly: true }), false);
+  assert.equal(lottoEvidence(same(0, CONFIDENCE.LOW), { sameOnly: true }), true);
+  assert.equal(lottoEvidence({ confidence: CONFIDENCE.HIGH, basis: { kind: 'comparables' } }, { sameOnly: true }), false);
 });

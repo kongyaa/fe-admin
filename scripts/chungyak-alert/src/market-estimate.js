@@ -768,12 +768,20 @@ export const meetsMarginAndRate = (candidate, setting) => validMarginConfig(sett
 // 분양권·역 정보 조회 실패로 신뢰도가 내려갔으면 내려가기 전 값으로 본다. 조회 한 번 실패로 판정이 바뀌지 않게 하려는 것이다.
 export const effectiveConfidence = (candidate) => candidate.confidenceBeforeLookupFailure ?? candidate.confidence;
 
-// 근거 충분. 같은 단지 경로는 추정이 났으면(같은 단지 표본이 market.sameComplex.minSamples 이상, 불법행위 재공급은 resupplyMinSamples 이상,
-// 넓힌 창 포함) 충분하고, 비교 단지 경로는 실효 신뢰도(조회 실패로 내려간 값은 되돌려 본다)가 중 이상이어야 한다. 경로를 모르면 신뢰도로 본다.
-export const evidenceSufficient = (candidate) => candidate?.basis?.kind === 'same' || (Boolean(effectiveConfidence(candidate)) && effectiveConfidence(candidate) !== CONFIDENCE.LOW);
+// 근거 충분. 비교 단지 경로는 실효 신뢰도(조회 실패로 내려간 값은 되돌려 본다)가 중 이상이어야 한다. 경로를 모르면 신뢰도로 본다.
+// 같은 단지 경로는 기본 창(windowStep 0)에서 추정이 났으면(같은 단지 표본이 market.sameComplex.minSamples 이상) 충분하다.
+// 넓힌 창(12·24개월)에서만 찾은 추정은 실효 신뢰도가 중 이상일 때만 충분하다. 오래된 거래 몇 건이 근거 충분으로 패스·로또를 만들지 않게 한다.
+// 예외: rule.widenedSame(불법행위 재공급)은 넓힌 창 추정도 충분하다(표본 resupplyMinSamples 2건 이상, 24개월까지).
+export const evidenceSufficient = (candidate, rule = {}) => {
+  const confidence = effectiveConfidence(candidate);
+  const confident = Boolean(confidence) && confidence !== CONFIDENCE.LOW;
+  if (candidate?.basis?.kind !== 'same') return confident;
+  return !(candidate.basis.windowStep > 0) || rule.widenedSame === true || confident;
+};
 
 // 로또가 될 수 있는 근거인지. rule.sameOnly(임의공급)면 같은 단지 경로만 된다. 비교 단지만으로는 근거가 충분해도 로또가 아니다.
-export const lottoEvidence = (candidate, rule = {}) => (rule.sameOnly ? candidate?.basis?.kind === 'same' : evidenceSufficient(candidate));
+// 같은 단지 경로도 근거 충분(evidenceSufficient, 넓힌 창은 신뢰도 중 이상)이어야 한다.
+export const lottoEvidence = (candidate, rule = {}) => (rule.sameOnly ? candidate?.basis?.kind === 'same' && evidenceSufficient(candidate, rule) : evidenceSufficient(candidate, rule));
 
 // 로또 조건 전체: 로또가 될 수 있는 근거(lottoEvidence)이고 안전 마진 기준을 넘는다.
 // 주택형을 고를 때도 같은 조건을 써서 근거가 약한 주택형의 큰 마진이 기준을 넘는 다른 주택형을 가리지 않게 한다.
@@ -824,7 +832,7 @@ function chooseCandidate(model, rows, subject, windows, inputs, context) {
   return { ...winner, basis: { ...winner.basis, contest } };
 }
 
-// rule은 로또 근거 규칙(lottoEvidence의 rule, 임의공급은 { sameOnly: true })이다.
+// rule은 로또 근거 규칙(lottoEvidence의 rule, 임의공급은 { sameOnly: true }, 불법행위 재공급은 { widenedSame: true })이다.
 export function estimateBestMargin({ models, rows, subject, stations = new Map(), stationLookupFailed = false, presaleOk = true, crossWard = false, preferConfident = false, windows = [], rule = {}, lotto, market, today }) {
   const context = { market, lotto, today };
   const inputs = { stations, stationLookupFailed, presaleOk, crossWard };
@@ -836,7 +844,7 @@ export function estimateBestMargin({ models, rows, subject, stations = new Map()
     const candidate = chooseCandidate(model, rows, subject, windows, inputs, context);
     if (!candidate) continue;
     if (!best || candidate.margin > best.margin) best = candidate;
-    if (evidenceSufficient(candidate) && (!bestConfident || candidate.margin > bestConfident.margin)) bestConfident = candidate;
+    if (evidenceSufficient(candidate, rule) && (!bestConfident || candidate.margin > bestConfident.margin)) bestConfident = candidate;
     if (qualifiesAsLotto(candidate, lotto, rule) && (!bestQualifying || candidate.margin > bestQualifying.margin)) bestQualifying = candidate;
   }
   if (bestQualifying) return bestQualifying;

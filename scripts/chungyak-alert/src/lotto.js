@@ -389,10 +389,10 @@ function missedMargins(best, lotto) {
 // note는 주간 메일의 확인 필요 항목에 쓰는 짧은 사유다. 마진과 신뢰도는 메일에서 따로 적는다.
 // low는 근거가 약해서인지다. 근거 약함·큰 마진 알림(weakAlertOf)은 이 경우만 본다.
 function checkCause(best, lotto, rule = {}) {
-  if (rule.sameOnly && best.basis?.kind !== 'same' && evidenceSufficient(best) && meetsMarginRule(best, lotto)) {
+  if (rule.sameOnly && best.basis?.kind !== 'same' && evidenceSufficient(best, rule) && meetsMarginRule(best, lotto)) {
     return { sameOnly: true, reason: '임의공급은 같은 단지 거래로만 로또 판정(비교 단지 추정만 있음)', note: '임의공급, 같은 단지 거래 없음(비교 단지 추정만)' };
   }
-  if (!evidenceSufficient(best)) {
+  if (!evidenceSufficient(best, rule)) {
     const scope = scopeNote(best.basis);
     return { low: true, reason: `시세 근거가 약함(신뢰도 하${scope ? `, ${scope}` : ''})`, note: `시세 근거가 약함${scope ? `(${scope})` : ''}` };
   }
@@ -524,13 +524,13 @@ function decideTrigger(trigger, { notice, best, undetermined, lookupFailed = fal
 const weakAlertResult = ({ reason, shortReason, checkNote }) => ({ status: STATUS.CHECK, reason, shortReason, checkNote, weakEvidenceAlert: true });
 
 // 조건 없는 APT의 판정. 조건형 공고와 같은 등급 기준(gradeOf)을 쓴다. 추정이 없는 경우는 부르는 쪽이 판별 불가로 정한다.
-function decideByMargin(best, lotto) {
+function decideByMargin(best, lotto, rule = {}) {
   const reason = `${priceText(best)}${lookupNoteOf(best)}`;
   const shortReason = shortPriceText(best);
-  const grade = gradeOf(best, lotto);
+  const grade = gradeOf(best, lotto, rule);
   if (grade === 'lotto') return { status: STATUS.LOTTO, reason, shortReason };
   if (grade === 'not') return { status: STATUS.NOT, reason, shortReason };
-  const cause = checkCause(best, lotto);
+  const cause = checkCause(best, lotto, rule);
   if (weakAlertOf(best, lotto, cause)) {
     return weakAlertResult({ reason: `${cause.reason}; ${WEAK_ALERT_MARK}; ${reason}`, shortReason: `${shortReason}; ${cause.reason}`, checkNote: cause.note });
   }
@@ -682,7 +682,7 @@ const evidenceOf = (best, jibun) => ({
 });
 
 // 추정을 Notion 열 값으로 옮긴다. estimated는 estimateNotice의 결과(지번 읽기 상태, 시세 상향 가능성)다.
-const priceFields = (best, estimated = {}) => ({
+const priceFields = (best, estimated = {}, rule = {}) => ({
   topPrice: best.price,
   // 안전 마진과 최고 분양가를 정한 주택형의 전용면적(㎡)
   judgedArea: Number.isFinite(best.area) ? Math.round(best.area * 100) / 100 : null,
@@ -699,7 +699,7 @@ const priceFields = (best, estimated = {}) => ({
   tradeSamples: best.basis.samples ?? null,
   evidence: evidenceOf(best, estimated.jibun),
   // 근거 충분(같은 단지 경로이거나 비교 단지 실효 신뢰도 중 이상). 등급(src/grade.js)이 쓴다.
-  evidenceSufficient: evidenceSufficient(best),
+  evidenceSufficient: evidenceSufficient(best, rule),
   // 시세 상향 가능성(flagged일 때만). APT 계열에서는 오를 신호다(src/grade.js).
   ...(estimated.upside?.flagged ? { upside: { ratio: estimated.upside.ratio, samples: estimated.upside.samples, months: estimated.upside.months } } : {}),
 });
@@ -795,7 +795,9 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
 
   const trigger = flagTrigger(notice, lotto);
   // 임의공급은 같은 단지 거래로만 로또가 된다(비교 단지 추정이 1억을 넘어도 확인 필요, 등급 보류).
-  const rule = gradeTypeOf(notice, config) === GRADE_TYPE.ARBITRARY ? { sameOnly: true } : {};
+  // 불법행위 재공급은 넓힌 창(24개월까지)의 같은 단지 추정도 근거 충분이다. 다른 유형은 넓힌 창 추정이 신뢰도 중 이상일 때만 충분하다.
+  const gradeType = gradeTypeOf(notice, config);
+  const rule = gradeType === GRADE_TYPE.ARBITRARY ? { sameOnly: true } : gradeType === GRADE_TYPE.RESUPPLY ? { widenedSame: true } : {};
   const usesPrice = notice.kind === 'apt' || Boolean(trigger);
   if (badTriggerConfig(lotto)) onSoftOnce('bad_trigger_config');
   if (badMarginConfig(lotto)) onSoftOnce('bad_margin_config');
@@ -848,7 +850,7 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
     ...(best?.sharedGain ? { sharedGain: best.sharedGain } : {}),
     ...(estimated.reference ? { reference: estimated.reference } : {}),
   };
-  const price = { ...(best ? priceFields(best, estimated) : { topPrice }), ...priceFacts(models), ...incomplete, ...extras };
+  const price = { ...(best ? priceFields(best, estimated, rule) : { topPrice }), ...priceFacts(models), ...incomplete, ...extras };
   const head = best ? sharedGainHead(best) : null;
   const sourced = (reason) => (best ? withSourceLines(head ? `${head}; ${reason}` : reason, best, estimated, market) : reason);
 
@@ -860,7 +862,7 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
     return result(status, sourced(reason), { ...price, ...extra });
   }
   if (!best) return result(STATUS.UNDETERMINED, undetermined, { ...price, ...(lookupFailed ? { lookupFailed: true } : {}) });
-  const { status, reason, ...extra } = decideByMargin(best, lotto);
+  const { status, reason, ...extra } = decideByMargin(best, lotto, rule);
   return result(status, sourced(reason), { ...price, ...extra });
 }
 

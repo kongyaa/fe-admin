@@ -125,10 +125,10 @@ const isNumber = Number.isFinite;
 // 판정에 쓴 신뢰도. 분양권·역 정보 조회 실패로만 내려간 값은 내려가기 전 값이다(로또 판정과 같은 기준, src/lotto.js).
 const confidenceOf = (evaluation) => evaluation.effectiveConfidence ?? evaluation.confidence;
 
-// 근거 충분. 판정이 남긴 값(evidenceSufficient)을 쓰고, 없으면(예전 값) 같은 단지 경로이거나 신뢰도 중 이상인지로 본다.
-function sufficientOf(evaluation) {
+// 근거 충분. 판정이 남긴 값(evidenceSufficient)을 쓰고, 없으면(예전 값) 기본 창의 같은 단지 경로(재공급은 넓힌 창도)이거나 신뢰도 중 이상인지로 본다.
+function sufficientOf(evaluation, type) {
   if (typeof evaluation.evidenceSufficient === 'boolean') return evaluation.evidenceSufficient;
-  if (evaluation.evidence?.path === 'same') return true;
+  if (evaluation.evidence?.path === 'same' && (!(evaluation.evidence.windowStep > 0) || type === GRADE_TYPE.RESUPPLY)) return true;
   const confidence = confidenceOf(evaluation);
   return confidence === CONFIDENCE.MID || confidence === CONFIDENCE.HIGH;
 }
@@ -341,7 +341,7 @@ export function gradeNotice({ evaluation, notice, config }) {
   if (evaluation.status === STATUS.OUT_OF_SCOPE) return hold(HOLD.OUT_OF_SCOPE, [`대상 외(${causeOf(evaluation.reason) ?? '까닭 없음'})`, ...tail()]);
   if (kept) return hold(HOLD.UNDETERMINED, [keptReason(evaluation), ...tail()]);
 
-  const sufficient = isNumber(evaluation.margin) && sufficientOf(evaluation);
+  const sufficient = isNumber(evaluation.margin) && sufficientOf(evaluation, type);
   const lowHold = () => {
     const causes = lowConfidenceCauses(evaluation.evidence);
     return hold(HOLD.LOW_CONFIDENCE, [weakText(evaluation), margin, ...tail(), basis], causes[0] ?? null);
