@@ -270,7 +270,8 @@ test('a capped window keeps the base-window result, says nothing about widening 
   // 비교 단지 결과는 그대로 쓰되(로또) 이번 실행에서 다 보지 못한 것으로 표시한다.
   assert.equal(capped.result.status, STATUS.LOTTO);
   assert.equal(capped.result.windowIncomplete, true);
-  assert.equal(capped.result.lookupFailed, true);
+  // 조회 실패(lookupFailed)와는 따로 표시한다. decideTrigger의 조회 실패 갈래(반복 공급보다 먼저 확인 필요)를 타지 않게 하려는 것이다.
+  assert.equal(capped.result.lookupFailed, undefined);
   assert.ok(capped.result.reason.includes('\n같은 단지 넓힌 창: 이번 실행의 조회 한도·장애로 못 읽어 기본 창으로 판정(다음 실행에서 다시 봄)'), capped.result.reason);
   // 넓힐 필요가 없었던 공고는 표시가 없다.
   const plain = await evaluateIn(apt(), [...sale(5, { aptName: '합성공고단지', jibun: '1' }), ...rows], { maxCalls: 4 });
@@ -278,24 +279,61 @@ test('a capped window keeps the base-window result, says nothing about widening 
   assert.equal(plain.result.lookupFailed, undefined);
 });
 
-test('a capped window does not flip a stored 로또 or weak alert, and does not worsen an unstored result', async () => {
-  // 같은 단지 거래는 20개월 전에만 있고(넓혀야 한다), 기본 창의 비교 단지 추정은 마진이 음수(아님)다.
-  const rows = [...sale(3, { aptName: '합성공고단지', jibun: '1', month: '202503', unit: 2500 }), ...sale(5, { aptName: '비교단지가', jibun: '7', unit: 1000 }), ...sale(5, { aptName: '비교단지나', jibun: '8', unit: 1000 })];
-  const capped = await evaluateIn(apt(), rows, { maxCalls: 4 });
+test('a capped window keeps a stored 로또 or weak alert over 확인 필요 only, never over a base-window 아님', async () => {
+  // 같은 단지 거래는 20개월 전에만 있어 넓혀야 한다.
+  const oldSame = sale(3, { aptName: '합성공고단지', jibun: '1', month: '202503', unit: 2500 });
+  // 기본 창의 비교 단지 추정은 마진이 음수(아님)다. 시세로 정한 근거라 한도에 걸린 실행이어도 저장된 로또·근거 약함 알림을 유지하지 않는다.
+  // 한도가 실행마다 걸리면 유지에 끝이 없어서다.
+  const notRows = [...oldSame, ...sale(5, { aptName: '비교단지가', jibun: '7', unit: 1000 }), ...sale(5, { aptName: '비교단지나', jibun: '8', unit: 1000 })];
+  const capped = await evaluateIn(apt(), notRows, { maxCalls: 4 });
   assert.equal(capped.result.status, STATUS.NOT);
   assert.equal(capped.result.windowIncomplete, true);
-  // 저장된 로또와 근거 약함 알림은 이번 실행의 예산 부족만으로 바뀌지 않는다.
-  assert.equal(keepPreviousLotto(capped.result, STATUS.LOTTO).status, STATUS.LOTTO);
-  const weak = keepPreviousLotto(capped.result, STATUS.UNDETERMINED, { previousWeakAlert: true });
+  assert.equal(keepPreviousLotto(capped.result, STATUS.LOTTO).status, STATUS.NOT);
+  assert.equal(keepPreviousLotto(capped.result, STATUS.UNDETERMINED, { previousWeakAlert: true }).status, STATUS.NOT);
+  assert.equal(keepPreviousLotto(capped.result, STATUS.NOT).status, STATUS.NOT);
+
+  // 기본 창의 비교 단지가 한 곳뿐이라(신뢰도 하) 확인 필요면 예전 조회 실패처럼 저장된 로또·근거 약함 알림을 유지한다.
+  const checkRows = [...oldSame, ...sale(5, { aptName: '비교단지가', jibun: '7', unit: 2000 })];
+  const check = await evaluateIn(apt(), checkRows, { maxCalls: 4 });
+  assert.equal(check.result.status, STATUS.CHECK);
+  assert.equal(check.result.windowIncomplete, true);
+  const keptLotto = keepPreviousLotto(check.result, STATUS.LOTTO, { stored: { margin: 30000, marginRate: 0.3 } });
+  assert.equal(keptLotto.status, STATUS.LOTTO);
+  assert.equal(keptLotto.keptPrevious, true);
+  // 이번 실행의 시세 값은 지우고, 알림 문구는 저장된 마진을 적는다(이번 실행의 마진은 적지 않는다).
+  assert.equal(keptLotto.margin, null);
+  assert.equal(keptLotto.marginRate, null);
+  assert.equal(keptLotto.shortReason, '저장된 안전 마진 3.0억, 마진율 30%(분양가 대비); 이전 판별 유지 (이번 실행: 같은 단지 넓힌 창 못 읽음)');
+  const weak = keepPreviousLotto(check.result, STATUS.UNDETERMINED, { previousWeakAlert: true });
   assert.equal(weak.status, STATUS.CHECK);
   assert.equal(weak.weakEvidenceAlert, true);
-  // 저장된 로또가 없으면 비교 단지 결과(예전과 같은 아님)가 그대로다.
-  assert.equal(keepPreviousLotto(capped.result, STATUS.NOT).status, STATUS.NOT);
-  // 창을 다 읽은 실행의 아님은 시세로 정한 판정이라 유지하지 않는다.
-  const full = await evaluateIn(apt(), rows);
+  assert.equal(weak.shortReason, '이전 판별 유지(근거 약함·큰 마진 알림 대상) (이번 실행: 같은 단지 넓힌 창 못 읽음)');
+  // 저장된 로또가 없으면 결과가 그대로다.
+  assert.equal(keepPreviousLotto(check.result, STATUS.NOT), check.result);
+
+  // 창을 다 읽은 실행의 아님도 예전처럼 유지하지 않는다.
+  const full = await evaluateIn(apt(), notRows);
   assert.equal(full.result.windowIncomplete, undefined);
   assert.equal(full.result.status, STATUS.NOT);
   assert.equal(keepPreviousLotto(full.result, STATUS.LOTTO).status, STATUS.NOT);
+});
+
+test('a capped window does not turn a 3rd-round 무순위 without an estimate into 확인 필요: it stays 아님', async () => {
+  // 같은 단지 거래가 20개월 전에만 있고 비교 단지가 없어 추정이 없다. 넓힌 창은 한도로 못 읽는다.
+  const rows = sale(3, { aptName: '합성공고단지', jibun: '1', month: '202503', unit: 2500 });
+  const remainder = (name) => apt({ key: '2-2', kind: 'remainder', houseSecd: '04', name });
+  const third = await evaluateIn(remainder('합성공고단지 무순위(3차)'), rows, { maxCalls: 4 });
+  assert.equal(third.result.windowIncomplete, true);
+  assert.equal(third.result.lookupFailed, undefined);
+  assert.equal(third.result.status, STATUS.NOT);
+  assert.equal(third.result.repeatedRound, 3);
+  assert.ok(third.result.reason.includes('같은 단지 넓힌 창 못 읽음'), third.result.reason);
+  // 아님이라 저장된 로또도 유지하지 않는다.
+  assert.equal(keepPreviousLotto(third.result, STATUS.LOTTO).status, STATUS.NOT);
+  // 2차는 예전처럼 확인 필요이고, 넓힌 창을 못 읽었으니 저장된 로또는 유지한다.
+  const second = await evaluateIn(remainder('합성공고단지 무순위(2차)'), rows, { maxCalls: 4 });
+  assert.equal(second.result.status, STATUS.CHECK);
+  assert.equal(keepPreviousLotto(second.result, STATUS.LOTTO).status, STATUS.LOTTO);
 });
 
 test('evaluationOrder gives alert candidates with the soonest upcoming stage the window budget first, then keeps facts-first, then key order', () => {

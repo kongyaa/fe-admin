@@ -96,8 +96,13 @@ const keepsJudgment = (evaluation, existing) => Boolean(evaluation) && !evaluati
 // 값이 없는 속성은 보내지 않아 기존 값을 지우지 않는다. 긴급 알림 발송일과 사용자가 입력하는 관심, 역 도보(분)은 여기서 쓰지 않는다.
 // 제한 유형은 clearMarket으로 저장된 추정 값을 명시적으로 지운다.
 // existing은 저장된 행이다. 공고에 날짜가 없으면 저장된 날짜로 접수 상태를 계산한다(날짜 열도 값이 없으면 저장된 값을 둔다).
+// 조회 실패로 이전 판정을 유지한 판정(src/lotto.js의 keepPreviousLotto가 붙인 keptPrevious)은 이번 실행의 시세 값을 쓰지 않는다.
+// 최고 분양가, 추정 시세, 안전 마진, 마진율, 시세 신뢰도, 판단 주택형을 보내지 않는다. Notion PATCH는 보내지 않은 속성을 바꾸지 않으므로
+// 저장된 값이 남는다. 다 보지 못한 실행의 값이 저장된 마진을 덮으면 다음 실행의 근거 약함 알림 재확인(storedWeakAlert)이 그 값으로 알림을 끊는다.
+// 판별 근거와 등급은 쓴다(유지했다는 말과 근거 약함 알림 표시가 판별 근거에 있다).
 export function buildProperties(notice, evaluation, today, columns = DEFAULT_COLUMNS, existing = null) {
   const url = safeHttpUrl(notice.url);
+  const kept = evaluation?.keptPrevious === true;
   const properties = {
     [P.name]: { title: text(notice.name || notice.key) },
     [P.key]: textProp(notice.key),
@@ -110,8 +115,8 @@ export function buildProperties(notice, evaluation, today, columns = DEFAULT_COL
     [P.rank1]: dateProp(firstStageDate(notice.stages, '1순위')),
     [P.rank2]: dateProp(firstStageDate(notice.stages, '2순위')),
     [P.winner]: dateProp(notice.winnerDate),
-    [P.topPrice]: keepsJudgment(evaluation, existing) ? undefined : numberProp(evaluation?.topPrice),
-    [P.estimate]: evaluation?.clearMarket ? { number: null } : numberProp(evaluation?.estimate),
+    [P.topPrice]: kept || keepsJudgment(evaluation, existing) ? undefined : numberProp(evaluation?.topPrice),
+    [P.estimate]: kept ? undefined : evaluation?.clearMarket ? { number: null } : numberProp(evaluation?.estimate),
     [P.reason]: textProp(evaluation?.reason),
     [P.link]: url && url.length <= 2000 ? { url } : undefined,
     [P.source]: selectProp(notice.source),
@@ -120,16 +125,16 @@ export function buildProperties(notice, evaluation, today, columns = DEFAULT_COL
   // 등급은 main이 정해 evaluation.grade에 둔다. 없으면 로또와 판정 보류만 내부 판정에서 옮기고, 아님은 어느 등급인지 몰라 보내지 않는다.
   // 다시 판정하지 않은 행(evaluation 없음)은 보내지 않아 저장된 옛 값을 그대로 둔다.
   if (columns.grade) properties[columns.grade] = selectProp(evaluation?.grade ?? gradeFromStatus(evaluation?.status));
-  if (columns.margin) properties[columns.margin] = evaluation?.clearMarket ? { number: null } : numberProp(evaluation?.margin);
-  if (columns.marginRate) properties[columns.marginRate] = evaluation?.clearMarket ? { number: null } : numberProp(evaluation?.marginRate);
-  if (columns.confidence) properties[columns.confidence] = evaluation?.clearMarket ? { select: null } : selectProp(evaluation?.confidence);
+  if (columns.margin && !kept) properties[columns.margin] = evaluation?.clearMarket ? { number: null } : numberProp(evaluation?.margin);
+  if (columns.marginRate && !kept) properties[columns.marginRate] = evaluation?.clearMarket ? { number: null } : numberProp(evaluation?.marginRate);
+  if (columns.confidence && !kept) properties[columns.confidence] = evaluation?.clearMarket ? { select: null } : selectProp(evaluation?.confidence);
   // 공고의 사실이라 제한 유형에서도 지우지 않는다. 값이 없으면 보내지 않아 저장된 값을 둔다.
   if (columns.averagePrice) properties[columns.averagePrice] = numberProp(evaluation?.averagePrice);
   // 최저 분양가와 주택형별 분양가도 공고의 사실이라 제한 유형에서 지우지 않는다. 값이 없으면 보내지 않는다.
   if (columns.minPrice) properties[columns.minPrice] = numberProp(evaluation?.minPrice);
   if (columns.modelPrices) properties[columns.modelPrices] = textProp(evaluation?.modelPrices);
   // 판단 주택형은 안전 마진과 함께 정해지므로 제한 유형처럼 추정 값을 지울 때 같이 지운다.
-  if (columns.judgedArea) properties[columns.judgedArea] = evaluation?.clearMarket ? { number: null } : numberProp(evaluation?.judgedArea);
+  if (columns.judgedArea && !kept) properties[columns.judgedArea] = evaluation?.clearMarket ? { number: null } : numberProp(evaluation?.judgedArea);
   // 접수 상태는 공고 날짜로 계산한다. 계산할 수 없으면 보내지 않아 저장된 값을 둔다.
   if (columns.receptionStatus) properties[columns.receptionStatus] = selectProp(statusFor(notice, existing, today));
   // 추천은 프로필이 있을 때만 판정에 들어 있다. 없으면(undefined) 건드리지 않고, 추천이 없으면(null) 지운다.

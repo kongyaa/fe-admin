@@ -783,7 +783,8 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
       // dry-run도 읽어 둔 행의 이전 상태로 같은 보호를 적용해 일반 실행과 건수가 같게 한다.
       // 근거 약함·큰 마진 알림 대상이었던 공고도 조회 실패 하나로 알림이 사라지지 않게 같은 규칙으로 둔다. 저장된 표시는 지금 설정으로 다시 본다.
       const before = previous ?? dryRunRows?.get(notice.key);
-      evaluation = keepPreviousLotto(evaluation, before?.lotto, { previousWeakAlert: storedWeakAlert(before, config.lotto) });
+      // 유지하면 이번 실행의 시세 값은 쓰지 않고(keptPrevious) 알림 문구에는 저장된 안전 마진·마진율을 적는다(stored).
+      evaluation = keepPreviousLotto(evaluation, before?.lotto, { previousWeakAlert: storedWeakAlert(before, config.lotto), stored: before });
       // 청약 등급은 내부 판정에서 파생한 값이다. 알림과 이전 로또 유지는 위의 판정(status)만 본다. 역 도보(분)은 저장된 행의 값이다.
       const graded = gradeNotice({ evaluation, notice, walkMinutes: (previous ?? dryRunRows?.get(notice.key))?.walkMinutes ?? null, config });
       evaluation = { ...evaluation, grade: graded.grade, gradeDetail: graded.detail, holdCode: graded.holdCode ?? null, holdSub: graded.holdSub ?? null, reason: appendGradeLine(evaluation.reason, graded.line) };

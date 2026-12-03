@@ -836,13 +836,14 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
     // 신뢰도 중 이상 주택형을 먼저 본다. 조건형이든 일반 공고든 같은 기준이다.
     estimated = await estimateNotice(notice, models, { config, today, getTrades, getPresale, aptInfo, windowReader, walkMinutes, preferConfident: true, onError, onSoft, onValuation });
     ({ best, undetermined } = estimated);
-    // 넓혀야 할 같은 단지 창을 이번 실행의 한도·장애로 못 읽었으면(windowIncomplete) 기본 창 결과를 그대로 쓰고 조회 실패처럼 표시한다.
-    // 저장된 로또나 근거 약함 알림이 이번 실행의 예산 부족만으로 바뀌지 않게 keepPreviousLotto가 본다.
-    lookupFailed = Boolean(estimated.failed) || Boolean(estimated.windowIncomplete);
+    // 넓혀야 할 같은 단지 창을 이번 실행의 한도·장애로 못 읽었으면(windowIncomplete) 기본 창 결과를 그대로 쓰고 따로 표시한다.
+    // lookupFailed와 섞지 않는다. lookupFailed는 decideTrigger에서 반복 공급 규칙보다 먼저 확인 필요로 두는 갈래라, 섞으면 넓힌 창만 못 읽은
+    // 3차 이상 무순위(추정 없음)가 아님 대신 확인 필요가 된다. 저장된 로또·근거 약함 알림의 유지는 keepPreviousLotto가 windowIncomplete로 따로 본다.
+    lookupFailed = Boolean(estimated.failed);
     if (!best && estimated.windowIncomplete) undetermined = `${undetermined}, 같은 단지 넓힌 창 못 읽음`;
   }
 
-  const incomplete = estimated.windowIncomplete ? { windowIncomplete: true, lookupFailed: true } : {};
+  const incomplete = estimated.windowIncomplete ? { windowIncomplete: true } : {};
   const price = { ...(best ? priceFields(best, estimated) : { topPrice }), ...priceFacts(models), ...incomplete };
   const sourced = (reason) => (best ? withSourceLines(reason, best, estimated, market) : reason);
 
@@ -865,28 +866,42 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
 // 무순위 반복 공급으로 정한 아님이 모두 그렇다. 약한 추정이 이전 로또를 붙들어 로또가 아닌 공고에 긴급 알림이 가던 것을 없앤다.
 // 이전 판정이 근거 약함·큰 마진 알림 대상이었으면(previousWeakAlert) 같은 까닭으로 그 표시를 유지한다. 상태는 확인 필요이고 로또로 올리지 않는다.
 // previousWeakAlert는 저장된 표시를 지금 설정으로 다시 본 값(storedWeakAlert)을 넘긴다. 알림을 껐거나 기준을 저장된 마진보다 올렸으면 false라 유지하지 않는다.
-// 넓혀야 할 같은 단지 창을 이번 실행의 한도·장애로 못 읽은 판정(windowIncomplete)은 기본 창만 본 것이라 아님이어도 다 본 판정이 아니다.
-// 이때는 아님도 유지 대상이다. 넓힌 창을 읽은 실행이 시세로 정하면 그 판정을 따른다.
-export function keepPreviousLotto(evaluation, previousStatus, { previousWeakAlert = false } = {}) {
+// 넓혀야 할 같은 단지 창을 이번 실행의 한도·장애로 못 읽은 판정(windowIncomplete)도 조회 실패처럼 확인 필요·판별 불가일 때만 유지한다.
+// 아님은 유지하지 않는다. 기본 창의 비교 단지로 마진이 0 이하라는 것은 시세로 정한 근거이고, 한도가 실행마다 걸리면 유지에 끝이 없어서다.
+//
+// 유지한 판정(keptPrevious)은 이번 실행의 시세 값(안전 마진, 마진율, 추정 시세, 판단 주택형)을 지운다. 다 보지 못한 실행의 값이라
+// 등급(src/grade.js)과 알림 문구에 쓰지 않는다. Notion 저장(src/notion-store.js의 buildProperties)도 keptPrevious면 이 열들과 시세 신뢰도·
+// 최고 분양가를 보내지 않아 저장된 값이 남는다(PATCH에서 빠진 속성은 바뀌지 않는다). 저장된 마진이 남아야 다음 실행의 storedWeakAlert가
+// 같은 값으로 다시 본다. stored는 저장된 행이다. 알림의 짧은 근거에는 이번 실행의 마진 대신 저장된 안전 마진·마진율을 적는다(없으면 적지 않는다).
+export function keepPreviousLotto(evaluation, previousStatus, { previousWeakAlert = false, stored = null } = {}) {
   if (previousStatus !== STATUS.LOTTO && !previousWeakAlert) return evaluation;
-  const partial = evaluation.windowIncomplete === true && evaluation.status === STATUS.NOT;
-  const unknown = evaluation.lookupFailed === true && (evaluation.status === STATUS.UNDETERMINED || evaluation.status === STATUS.CHECK || partial);
+  const missing = evaluation.lookupFailed === true || evaluation.windowIncomplete === true;
+  const unknown = missing && (evaluation.status === STATUS.UNDETERMINED || evaluation.status === STATUS.CHECK);
   if (!unknown) return evaluation;
-  if (previousStatus !== STATUS.LOTTO) {
-    const kept = `이전 판별 유지(${WEAK_ALERT_MARK})`;
-    return {
-      ...evaluation,
-      status: STATUS.CHECK,
-      weakEvidenceAlert: true,
-      reason: `${kept} (이번 실행: ${evaluation.reason})`,
-      shortReason: `${kept} (이번 실행: ${evaluation.shortReason ?? evaluation.reason})`,
-    };
-  }
-  const label = '이전 판별 유지';
+  const weak = previousStatus !== STATUS.LOTTO;
+  const label = weak ? `이전 판별 유지(${WEAK_ALERT_MARK})` : '이전 판별 유지';
   return {
     ...evaluation,
-    status: STATUS.LOTTO,
+    ...KEPT_CLEARED,
+    keptPrevious: true,
+    status: weak ? STATUS.CHECK : STATUS.LOTTO,
+    ...(weak ? { weakEvidenceAlert: true } : {}),
     reason: `${label} (이번 실행: ${evaluation.reason})`,
-    shortReason: `${label} (이번 실행: ${evaluation.shortReason ?? evaluation.reason})`,
+    shortReason: keptShortReason(label, evaluation, stored),
   };
+}
+
+// 유지한 판정에서 지우는 이번 실행의 시세 값. 공고의 사실(주택형별·평균·최저 분양가)과 경로 건수용 근거(evidence)는 둔다.
+const KEPT_CLEARED = { estimate: null, margin: null, marginRate: null, judgedArea: null };
+
+// 유지한 판정의 짧은 근거(카카오톡). 저장된 안전 마진이 있으면 200자에서 잘리지 않게 앞에 둔다. 이번 실행에 마진이 있었으면(넓힌 창을 못 읽어
+// 기본 창으로 낸 추정) 다 보지 못한 값이라 적지 않고 까닭만 적는다. 마진이 없던 조회 실패는 예전처럼 이번 실행의 짧은 근거를 붙인다.
+function keptShortReason(label, evaluation, stored) {
+  const storedText = Number.isFinite(stored?.margin)
+    ? `저장된 안전 마진 ${eok(stored.margin)}${Number.isFinite(stored.marginRate) ? `, 마진율 ${rateText(stored.marginRate)}` : ''}; `
+    : '';
+  const current = Number.isFinite(evaluation.margin)
+    ? (evaluation.windowIncomplete ? '같은 단지 넓힌 창 못 읽음' : '조회 실패')
+    : (evaluation.shortReason ?? evaluation.reason);
+  return `${storedText}${label} (이번 실행: ${current})`;
 }
