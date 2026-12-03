@@ -15,7 +15,7 @@
 // - 공고 이력: 이력 조회의 시작일 조건을 전체 대상에 공통인 하한으로 바꿔 한 번만 읽고, 운영 코드의 기간 필터(today-12개월 ~ today)가 거른다.
 //
 // 실행 기록: r0 c89ac4c, r1 2차 보정(1b90a70, 665825e), r2 3차 보정(이미 지은 단지의 옛 건물 기준, 반복 공급은 같은 단지 거래로만 로또),
-// r3 4차 보정(스트레스 검사 좁힘, 차수 이름 일치, 동네 거래 없는 동, 시군구 찾기, 임대 이름, 임의공급 기준 복원).
+// r3 4차 보정(스트레스 검사 좁힘, 차수 이름 일치, 동네 거래 없는 동, 시군구 찾기, 임대 이름, 임의공급 기준 복원, 공급 차수 a405542).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { ENDPOINTS, collectApplyhome, createModelLookup } from './src/sources/applyhome.js';
 import { createMolitClient, createPresaleClient } from './src/sources/molit.js';
