@@ -3,7 +3,7 @@
 // APT 계열(src/notice-class.js의 GRADE_TYPE.APT)은 다섯 등급, 그 밖의 유형은 로또, 패스, 보류의 세 등급이다.
 import { STATUS, WEAK_ALERT_MARK } from './lotto.js';
 import { CONFIDENCE } from './market-estimate.js';
-import { GRADE_TYPE, gradeTypeOf, groupOf } from './notice-class.js';
+import { GRADE_TYPE, GROUP, gradeTypeOf, groupOf } from './notice-class.js';
 
 export const GRADE = {
   LOTTO: '로또',
@@ -142,6 +142,7 @@ export const HOLD = {
   LOW_CONFIDENCE: 'low_confidence',
   ARBITRARY_COMPARABLES: 'arbitrary_comparables',
   EXPENSIVE_SIGNAL: 'expensive_signal',
+  FIRST_REDEVELOPMENT: 'first_redevelopment',
 };
 
 // 근거 약함의 세부. 같은 단지 표본 부족, 비교 단지 동네 불일치, 시군구 범위, 연식, 지번(법정동) 읽기 실패, 그 밖(표본·오차 기준 미달).
@@ -293,6 +294,8 @@ function keptReason(evaluation) {
 // 4) 패스: 근거 충분, 오를 신호 없음, 마진율 -5% 미만
 // 5) 보류: 그 밖(추정 없음, 신호 없는 근거 약함, 신호는 있으나 마진율 -10% 미만)
 // 근거가 약하면 패스가 되지 않으므로, 마진이 음수인 첫 재개발도 근거가 약하면 패스가 아니다(신호가 있으면 시세차익형, 없으면 보류).
+// 검증된 도심 재개발 그룹에서 첫 재개발(evaluation.reference.first, 같은 동에 신축 없음)이고 안전 마진이 음수면 근거가 충분해도
+// 실거주형·패스가 아니라 보류다. 비교 단지가 구축이라 시세를 낮게 잡았을 수 있어서다. 같은 구 신축이 모자라 참고 마진이 없어도 같다.
 // 약한 수요 신호가 있으면 오를 신호는 없는 것으로 보고 3)~5)로 간다.
 //
 // 그 밖의 유형: 로또(위와 같음), 패스(근거 충분이고 로또가 아님, 또는 반복 공급: 무순위 3차 이상, 임의공급 2차 이상), 보류(추정 없음, 근거 약함).
@@ -368,6 +371,9 @@ export function gradeNotice({ evaluation, notice, config }) {
   if (!sufficient) return lowHold();
   if (!isNumber(rate)) return noEstimate();
   if (upside.length > 0) return hold(HOLD.EXPENSIVE_SIGNAL, [`신호는 있으나 마진율 ${rateText(settings.upsideMinRate)} 미만`, margin, ...tail(), basis]);
+  if (group === GROUP.REDEVELOPMENT && evaluation.reference?.first === true && evaluation.margin < 0) {
+    return hold(HOLD.FIRST_REDEVELOPMENT, ['첫 재개발(주변 신축 없음), 마진 음수', margin, ...tail(), basis]);
+  }
   return result(rate >= settings.realHomeMinRate ? GRADE.REAL_HOME : GRADE.PASS, [margin, ...tail(), basis]);
 }
 

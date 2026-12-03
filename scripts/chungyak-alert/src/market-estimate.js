@@ -876,10 +876,13 @@ export function upsideCheck({ rows, best, lotto, market }) {
 
 // 첫 재개발 참고 마진(검증된 도심 재개발 그룹의 오를 신호, src/grade.js). 같은 법정동(읍·면 주소는 같은 읍·면)에 같은 평형의
 // 신축(건축 maxAgeYears년 이내, 분양권만 있는 단지 포함) 비교 단지가 충분하면(표본 lotto.minSamples, 단지 market.comparables.minComplexes 이상)
-// 첫 재개발이 아니라 null이다. 인접 동은 자료가 없어 보지 않는다. 충분하지 않으면 같은 시군구의 같은 평형 신축 단지로 참고 마진을 낸다.
+// 첫 재개발이 아니라 null이다. 인접 동은 자료가 없어 보지 않는다. 충분하지 않으면 첫 재개발(first: true)이고, 같은 시군구의 같은 평형 신축 단지로 참고 마진을 낸다.
 // 단지별 ㎡당 중위가의 중위값(보정·차감 없음)으로 시세를 잡고 옵션과 취득세만 뺀다. 주택형 중 참고 마진이 가장 큰 것을 돌려준다.
-// 결과: { margin, marginRate, estimate, houseType, area, complexes, samples } 또는 null(첫 재개발이 아니거나 같은 구 신축도 모자람).
-// 이 값은 로또 판정과 알림에 쓰지 않는다. 시세차익형과 등급 사유에만 쓴다.
+// 결과:
+// - { first: true, margin, marginRate, estimate, houseType, area, complexes, samples }: 첫 재개발이고 같은 구 신축으로 참고 마진을 냈다.
+// - { first: true, margin: null, marginRate: null }: 첫 재개발이지만 같은 구 신축도 모자라 참고 마진이 없다.
+// - null: 첫 재개발이 아니거나 볼 수 있는 주택형이 없다.
+// 이 값은 로또 판정과 알림에 쓰지 않는다. 시세차익형, 첫 재개발 보류(src/grade.js)와 등급 사유에만 쓴다.
 export function firstRedevelopmentReference({ models, rows, subject, lotto, market, today, maxAgeYears = 10 }) {
   const context = { market, lotto, today };
   const place = subjectLocality(subject);
@@ -892,16 +895,19 @@ export function firstRedevelopmentReference({ models, rows, subject, lotto, mark
     return Boolean(place.town) && other.town === place.town;
   };
   let best = null;
+  let examined = false;
   for (const model of models ?? []) {
     if (!(model.area > 0) || !(model.price > 0)) continue;
+    examined = true;
     const fresh = groupComplexes(rows, model.area, context).filter((complex) => complex.ageYears !== null && complex.ageYears <= maxAgeYears);
     if (enough(fresh.filter(isLocal))) return null;
     if (!enough(fresh)) continue;
     const unit = median(fresh.map((complex) => complex.unit));
     const totals = candidateTotals(model, market, unit, unit);
-    if (!best || totals.margin > best.margin) best = { margin: totals.margin, marginRate: totals.marginRate, estimate: totals.estimate, houseType: totals.houseType, area: totals.area, complexes: fresh.length, samples: samplesOf(fresh) };
+    if (!best || totals.margin > best.margin) best = { first: true, margin: totals.margin, marginRate: totals.marginRate, estimate: totals.estimate, houseType: totals.houseType, area: totals.area, complexes: fresh.length, samples: samplesOf(fresh) };
   }
-  return best;
+  if (best) return best;
+  return examined ? { first: true, margin: null, marginRate: null } : null;
 }
 
 // 구로 나뉜 시의 주소에 구가 없으면 시군구 코드가 여럿이다(src/sgg-codes.js의 resolveAddress). 코드마다 조회해 거래를 합친다.

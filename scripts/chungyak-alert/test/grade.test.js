@@ -295,3 +295,21 @@ test('the notice carries the supply household count (TOT_SUPLY_HSHLDCO) for ever
   assert.equal(flags.largeSite, false);
   assert.equal(flags.adjusted, true);
 });
+
+test('a first redevelopment with a negative margin is 보류, never 패스 or 실거주형, even with sufficient evidence', () => {
+  for (const reference of [{ first: true, margin: null, marginRate: null }, { first: true, margin: 5000, marginRate: 0.05 }]) {
+    for (const rate of [-0.03, -0.3]) {
+      const result = graded(evaluation({ reference, margin: rate * 50000, marginRate: rate }), redevelopment());
+      assert.equal(result.grade, GRADE.HOLD, `${JSON.stringify(reference)} ${rate}`);
+      assert.equal(result.holdCode, HOLD.FIRST_REDEVELOPMENT);
+      assert.ok(result.gradeReason.startsWith('첫 재개발(주변 신축 없음), 마진 음수'), result.gradeReason);
+    }
+  }
+  // 마진이 0 이상이면 보통 규칙(실거주형)이다. 첫 재개발이 아니면(reference 없음) 마진 음수는 그대로 패스다.
+  assert.equal(gradeOf(evaluation({ reference: { first: true, margin: null }, margin: 0, marginRate: 0 }), redevelopment()), GRADE.REAL_HOME);
+  assert.equal(gradeOf(evaluation({ margin: -15000, marginRate: -0.3 }), redevelopment()), GRADE.PASS);
+  // 다른 그룹은 첫 재개발 표시를 보지 않는다.
+  assert.equal(gradeOf(evaluation({ reference: { first: true, margin: null }, margin: -15000, marginRate: -0.3 }), apt()), GRADE.PASS);
+  // 참고 마진 1억 이상이면 시세차익형이 먼저다.
+  assert.equal(gradeOf(evaluation({ reference: { first: true, margin: 12000, marginRate: 0.12 }, margin: -2000, marginRate: -0.04 }), redevelopment()), GRADE.UPSIDE);
+});

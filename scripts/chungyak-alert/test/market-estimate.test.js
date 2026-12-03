@@ -12,6 +12,7 @@ import {
   comparableConfidence,
   dropComplexOutliers,
   estimateBestMargin,
+  firstRedevelopmentReference,
   groupComplexes,
   leadBuilder,
   leaveOneOutError,
@@ -951,4 +952,20 @@ test('restricted types are found across spacing and the source type label', () =
   assert.equal(find({ name: '광교 자연앤 센트레빌' }), null);
   assert.equal(find({ name: '일반 단지', houseSecd: '01', typeLabel: 'APT' }), null);
   assert.equal(find({}), null);
+});
+
+test('first redevelopment reference: not first, first with a reference margin, first without enough same-구 new builds', () => {
+  const fresh = (name, umd, unit) => rows(3, unit, { aptName: name, umd, buildYear: 2022 });
+  const args = (allRows, extra = {}) => ({ models: [model], rows: allRows, subject: subject(), lotto, market, today, ...extra });
+  // 같은 동에 신축 비교 단지가 충분하면 첫 재개발이 아니다.
+  assert.equal(firstRedevelopmentReference(args([...fresh('합성신축가', '역삼동', 1500), ...fresh('합성신축나', '역삼동', 1500)])), null);
+  // 같은 동에는 없고 같은 구에 충분하면 첫 재개발이고 참고 마진을 낸다.
+  const ref = firstRedevelopmentReference(args([...fresh('합성신축가', '삼성동', 1500), ...fresh('합성신축나', '대치동', 1500)]));
+  assert.equal(ref.first, true);
+  assert.ok(Number.isFinite(ref.margin) && ref.margin > 0, JSON.stringify(ref));
+  // 같은 구 신축도 모자라면 첫 재개발이지만 참고 마진이 없다.
+  assert.deepEqual(firstRedevelopmentReference(args(fresh('합성신축가', '삼성동', 1500))), { first: true, margin: null, marginRate: null });
+  assert.deepEqual(firstRedevelopmentReference(args([])), { first: true, margin: null, marginRate: null });
+  // 볼 수 있는 주택형이 없으면 아무것도 주장하지 않는다.
+  assert.equal(firstRedevelopmentReference(args([], { models: [] })), null);
 });

@@ -642,6 +642,7 @@ async function estimateNotice(notice, models, { config, today, getTrades, getPre
     // 넓혀야 할 같은 단지 창을 못 읽었으면(windowIncomplete) 기본 창 결과를 그대로 쓰되 이번 실행에서 다 보지 못한 것으로 표시한다.
     const incomplete = wide.incomplete ? { windowIncomplete: true } : {};
     // 첫 재개발 참고 마진. 같은 단지 거래로 시세를 낸 공고는 보지 않는다(자기 시세가 있다).
+    // 첫 재개발이면 같은 구 신축이 모자라 참고 마진이 없어도 { first: true, margin: null }을 남긴다. 등급이 마진 음수의 첫 재개발을 패스 대신 보류로 둔다.
     const ref = reference && best?.basis.kind !== 'same'
       ? firstRedevelopmentReference({ models, rows, subject, lotto, market, today, maxAgeYears: newBuildMaxAge(config) })
       : null;
