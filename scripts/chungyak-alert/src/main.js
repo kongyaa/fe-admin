@@ -681,8 +681,10 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
   const recommendCounts = { recommended: 0, none: 0 };
   const marketCounts = { complexOutliers: 0, stationUsed: 0, stationNoInput: 0, stationNoData: 0, 상: 0, 중: 0, 하: 0 };
   const stationCountNames = { used: 'stationUsed', noInput: 'stationNoInput', noData: 'stationNoData' };
-  // 판정용 주택형 조회는 분양가 있는 주택형이 없으면 짧게 다시 읽고(config.applyhome.modelsEmptyRetryMs), 그래도 비면 조회 실패처럼 다룬다(soft models_empty).
-  const getModels = createModelLookup({ fetch: fetchFn, key: dataKey, sleep, emptyRetryMs: config.applyhome?.modelsEmptyRetryMs ?? null });
+  // 판정용 주택형 조회는 분양가 있는 주택형이 없으면 짧게 다시 읽는다(config.applyhome.modelsEmptyRetryMs). 그래도 비면 soft models_empty로 세고,
+  // 저장된 분양가가 있던 공고만 조회 실패처럼 다룬다(src/lotto.js의 evaluateLotto). config.applyhome.modelsEmptyBreaker번 연이어 비면
+  // 이번 실행의 나머지는 다시 읽지 않고 조회 실패로 센다(soft models_empty_breaker).
+  const getModels = createModelLookup({ fetch: fetchFn, key: dataKey, sleep, emptyRetryMs: config.applyhome?.modelsEmptyRetryMs ?? null, emptyBreaker: config.applyhome?.modelsEmptyBreaker ?? 3 });
   // 같은 단지 창 확대와 시세 상향 검사의 추가 조회(src/window-reader.js). 기본 창 조회기와 따로 만들어 장애 상태와 분양권 시간 예산을 나눈다.
   // 실행당 market.sameComplex.windowMaxCalls건(달 단위), windowBudgetMs까지. 첫 장애 뒤에는 넓히지 않는다(soft same_window_*).
   const sameComplex = config.market.sameComplex ?? {};
@@ -751,6 +753,8 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
           getFactModels,
           // 관심을 체크한 행은 신청할 수 없는 공고여도 저장하므로 분양가 사실도 조회한다.
           interest: Boolean((previous ?? dryRunRows?.get(notice.key))?.interest),
+          // 저장된 행에 주택형별 분양가가 있었는지. 주택형 빈 응답을 장애(조회 실패)로 볼지 자료 없음으로 볼지 가른다.
+          storedModelPrices: Boolean(storedRow(notice.key)?.modelPrices),
           getTrades: (code, months) => molit.getTrades(code, months),
           getPresale: (code, months) => presale.getTrades(code, months),
           aptInfo,

@@ -271,6 +271,15 @@ export async function evaluateLotto(notice, options) {
     try {
       models = await source(target);
     } catch (error) {
+      // 청약홈 주택형이 재시도 뒤에도 비었을 때(applyhome_models_empty). 저장된 행에 주택형별 분양가가 있었으면(storedModelPrices)
+      // 있던 자료가 사라진 것이라 장애로 보고 조회 실패로 둔다. 없었으면 철회됐거나 원래 없는 공고일 수 있어 이 기능 전처럼 빈 목록(자료 없음)이다.
+      // 빈 응답이 연이어 조회기의 차단기가 걸린 뒤(error.breaker)는 장애로 보고 조회 실패다. 어느 쪽이든 models_empty로 센다.
+      if (error?.kind === MODELS_EMPTY && error.breaker) (options.onSoftOnce ?? options.onSoft ?? (() => {}))('models_empty_breaker');
+      if (error?.kind === MODELS_EMPTY && !error.breaker && !options.storedModelPrices) {
+        (options.onSoft ?? (() => {}))('models_empty');
+        models = Object.assign([], { emptyResponse: true });
+        return models;
+      }
       modelsFailed = true;
       throw error;
     }
@@ -809,7 +818,8 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
     models = await getModels(notice);
   } catch (error) {
     lookupFailed = true;
-    // 오류 없이 빈 주택형 응답이 재시도 뒤에도 이어지면 조회 실패처럼 이전 값(저장된 분양가, 이전 로또)을 두되 오류 메일은 보내지 않는다.
+    // 오류 없이 빈 주택형 응답이 재시도 뒤에도 이어지고 저장된 분양가가 있었거나 차단기가 걸렸으면(evaluateLotto의 getModels)
+    // 조회 실패처럼 이전 값(저장된 분양가, 이전 로또)을 두되 오류 메일은 보내지 않는다.
     modelsEmpty = error?.kind === MODELS_EMPTY;
     if (modelsEmpty) onSoft('models_empty');
     else onError(safeError(error));
@@ -819,7 +829,10 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
   let best = null;
   let estimated = {};
   let undetermined = models ? null : modelsEmpty ? '주택형 정보 빈 응답' : '주택형 정보 조회 실패';
-  if (models) {
+  if (models?.emptyResponse) {
+    // 빈 주택형 응답인데 저장된 분양가가 없던 공고는 자료 없음이다(조회 실패가 아니라 이전 로또를 두지 않는다). 주택형이 없어 시세도 볼 수 없다.
+    undetermined = '주택형 정보 빈 응답(저장된 분양가 없음)';
+  } else if (models) {
     // 신뢰도 중 이상 주택형을 먼저 본다. 조건형이든 일반 공고든 같은 기준이다.
     estimated = await estimateNotice(notice, models, { config, today, getTrades, getPresale, aptInfo, windowReader, walkMinutes, preferConfident: true, onError, onSoft, onValuation });
     ({ best, undetermined } = estimated);

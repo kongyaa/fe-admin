@@ -8,10 +8,11 @@
   "cleanupMaxShare": 0.5,
   "lookbackDays": 60,
   "applyhome": {
-    "note": "청약홈이 오류 없이 빈 결과를 줄 때의 짧은 재시도(밀리초 목록, 목록 길이가 재시도 횟수). 그래도 비면 저장된 값을 두고 collect_empty_*, models_empty로 센다.",
+    "note": "청약홈이 오류 없이 빈 결과를 줄 때의 짧은 재시도(밀리초 목록, 목록 길이가 재시도 횟수). 그래도 비면 저장된 값을 두고 collect_empty_*, models_empty로 센다. 주택형 빈 응답은 저장된 분양가가 있던 공고만 조회 실패로 보고, modelsEmptyBreaker번 연이어 비면 그 실행의 나머지는 재시도 없이 조회 실패로 센다.",
     "emptyRetryKinds": ["apt", "remainder", "arbitrary"],
     "emptyRetryMs": [3000, 10000],
-    "modelsEmptyRetryMs": [2000, 5000]
+    "modelsEmptyRetryMs": [2000, 5000],
+    "modelsEmptyBreaker": 3
   },
   "excludeRental": true,
   "rentalKeywords": ["임대", "행복주택", "국민임대", "영구임대", "공공임대", "매입임대", "전세임대", "분양전환", "장기전세"],

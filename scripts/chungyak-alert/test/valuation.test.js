@@ -544,7 +544,7 @@ test('an error-free empty applyhome kind is retried after short waits and report
   assert.equal(plain.calls.getAPTLttotPblancDetail, 1);
 });
 
-test('an empty model list is retried, then fails like a lookup failure so stored values and a previous 로또 are kept', async () => {
+test('an empty model list is retried, then is a lookup failure only when the stored row had model prices', async () => {
   const notice = { ...apt(), houseManageNo: '9', pblancNo: '9', mdlOp: 'getAPTLttotPblancMdl' };
   const waits = [];
   const priced = [{ HOUSE_MANAGE_NO: '9', HOUSE_TY: '084.0000A', LTTOT_TOP_AMOUNT: '100,000' }];
@@ -554,20 +554,84 @@ test('an empty model list is retried, then fails like a lookup failure so stored
   assert.deepEqual(waits, [2000]);
   const empty = odcloud({});
   const failing = createModelLookup({ fetch: empty.fetch, key: 'k', sleep: async () => {}, emptyRetryMs: [2000, 5000] });
-  await assert.rejects(failing(notice), { kind: 'applyhome_models_empty' });
+  await assert.rejects(failing(notice), { kind: 'applyhome_models_empty', breaker: false });
   assert.equal(empty.calls.getAPTLttotPblancMdl, 3);
-  // 판정에서는 오류 메일이 아니라 soft models_empty로 세고, 조회 실패라 이전 로또를 둔다.
-  const soft = [];
-  const errors = [];
-  const evaluation = await evaluateLotto(apt(), { config, today, getModels: failing, getTrades: async () => [], onSoft: (kind) => soft.push(kind), onError: (kind) => errors.push(kind) });
-  assert.deepEqual(soft, ['models_empty']);
-  assert.deepEqual(errors, []);
-  assert.equal(evaluation.status, STATUS.UNDETERMINED);
-  assert.equal(evaluation.lookupFailed, true);
-  assert.equal(keepPreviousLotto(evaluation, STATUS.LOTTO).status, STATUS.LOTTO);
+  const evaluate = async (storedModelPrices) => {
+    const soft = [];
+    const errors = [];
+    const trades = [];
+    const getModels = createModelLookup({ fetch: odcloud({}).fetch, key: 'k', sleep: async () => {}, emptyRetryMs: [2000, 5000] });
+    const evaluation = await evaluateLotto(apt(), {
+      config, today, getModels, storedModelPrices, getTrades: async (code, months) => { trades.push(code); return []; }, onSoft: (kind) => soft.push(kind), onError: (kind) => errors.push(kind),
+    });
+    return { evaluation, soft, errors, trades };
+  };
+  // 저장된 분양가가 있던 공고: 있던 자료가 사라진 것이라 장애로 본다. 오류 메일이 아니라 soft models_empty로 세고, 조회 실패라 이전 로또를 둔다.
+  const outage = await evaluate(true);
+  assert.deepEqual(outage.soft, ['models_empty']);
+  assert.deepEqual(outage.errors, []);
+  assert.equal(outage.evaluation.status, STATUS.UNDETERMINED);
+  assert.equal(outage.evaluation.lookupFailed, true);
+  assert.equal(outage.evaluation.reason.split('\n')[0], '주택형 정보 빈 응답');
+  assert.equal(keepPreviousLotto(outage.evaluation, STATUS.LOTTO).status, STATUS.LOTTO);
+  // 저장된 분양가가 없던 공고(철회됐거나 원래 없음): 이 기능 전처럼 자료 없음이다. 같은 건수로 세지만 이전 로또를 붙들지 않고, 실거래도 부르지 않는다.
+  const none = await evaluate(false);
+  assert.deepEqual(none.soft, ['models_empty']);
+  assert.deepEqual(none.errors, []);
+  assert.equal(none.evaluation.status, STATUS.UNDETERMINED);
+  assert.equal(none.evaluation.lookupFailed, undefined);
+  assert.equal(none.evaluation.reason.split('\n')[0], '주택형 정보 빈 응답(저장된 분양가 없음)');
+  assert.deepEqual(none.trades, []);
+  assert.equal(keepPreviousLotto(none.evaluation, STATUS.LOTTO).status, STATUS.UNDETERMINED);
+  assert.equal(keepPreviousLotto(none.evaluation, STATUS.UNDETERMINED, { previousWeakAlert: true }).weakEvidenceAlert, undefined);
   // 설정이 없으면 예전처럼 빈 목록을 그대로 돌려준다.
   const old = createModelLookup({ fetch: odcloud({}).fetch, key: 'k', sleep: async () => {} });
   assert.deepEqual(await old(notice), []);
+});
+
+test('after N consecutive empty model lists the lookup stops waiting and the rest of the run counts them as lookup failures', async () => {
+  const notice = (no) => ({ ...apt({ key: `${no}-1` }), houseManageNo: String(no), pblancNo: '1', mdlOp: 'getAPTLttotPblancMdl' });
+  const waits = [];
+  // 공고 5만 주택형이 있다. 나머지는 모두 빈 응답이다.
+  const api = odcloud({ getAPTLttotPblancMdl: () => [] });
+  const byNotice = [];
+  const fetch = async (url) => {
+    const no = new URL(String(url)).searchParams.get('cond[HOUSE_MANAGE_NO::EQ]');
+    byNotice.push(no);
+    if (no === '5') return Response.json({ totalCount: 1, data: [{ HOUSE_MANAGE_NO: '5', HOUSE_TY: '084.0000A', LTTOT_TOP_AMOUNT: '100,000' }] });
+    return api.fetch(url);
+  };
+  const lookup = createModelLookup({ fetch, key: 'k', sleep: async (ms) => { waits.push(ms); }, emptyRetryMs: [2000, 5000], emptyBreaker: 3 });
+  // 1·2번째 빈 응답 뒤 주택형이 있는 응답이 오면 연속 횟수가 0으로 돌아간다.
+  for (const no of [1, 2]) await assert.rejects(lookup(notice(no)), { kind: 'applyhome_models_empty', breaker: false });
+  assert.equal((await lookup(notice(5))).length, 1);
+  // 3번 연이어 비면(3·4·6) 차단기가 걸린다. 그때까지는 쉬며 다시 읽는다.
+  for (const no of [3, 4, 6]) await assert.rejects(lookup(notice(no)), { kind: 'applyhome_models_empty', breaker: false });
+  assert.equal(waits.length, 10);
+  assert.equal(byNotice.length, 16);
+  // 그 뒤로는 쉬지 않고 한 번만 읽고, 비면 차단기 표시를 단다. 주택형이 오면 그대로 돌려준다.
+  await assert.rejects(lookup(notice(7)), { kind: 'applyhome_models_empty', breaker: true });
+  assert.equal((await lookup(notice(5))).length, 1);
+  await assert.rejects(lookup(notice(8)), { kind: 'applyhome_models_empty', breaker: true });
+  assert.equal(waits.length, 10);
+  assert.equal(byNotice.length, 19);
+
+  // 판정에서는 저장된 분양가가 없어도 조회 실패로 세고(장애로 봄), 차단기는 실행당 한 번만 soft로 남긴다.
+  const soft = [];
+  const run = (no) => evaluateLotto(notice(no), { config, today, getModels: lookup, storedModelPrices: false, getTrades: async () => [], onSoft: (kind) => soft.push(kind), onSoftOnce: (kind) => { if (!soft.includes(kind)) soft.push(kind); } });
+  const first = await run(9);
+  const second = await run(10);
+  for (const evaluation of [first, second]) {
+    assert.equal(evaluation.status, STATUS.UNDETERMINED);
+    assert.equal(evaluation.lookupFailed, true);
+  }
+  assert.deepEqual(soft, ['models_empty_breaker', 'models_empty', 'models_empty']);
+  assert.equal(waits.length, 10);
+  // 차단기를 끄면(0) 예전처럼 매번 쉬며 다시 읽는다.
+  const plainWaits = [];
+  const plain = createModelLookup({ fetch: odcloud({}).fetch, key: 'k', sleep: async (ms) => { plainWaits.push(ms); }, emptyRetryMs: [2000, 5000], emptyBreaker: 0 });
+  for (const no of [1, 2, 3, 4]) await assert.rejects(plain(notice(no)), { breaker: false });
+  assert.equal(plainWaits.length, 8);
 });
 
 test('suspectEmptyKinds keeps only empty kinds that still have open stored 청약홈 rows', () => {

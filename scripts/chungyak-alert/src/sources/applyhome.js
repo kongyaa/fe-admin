@@ -256,21 +256,33 @@ const hasPricedModel = (models) => models.some((model) => model.area > 0 && mode
 // 실행마다 하나씩 만든다. 첫 시간 초과나 네트워크 실패 뒤에는 잡 제한 시간을 아끼려고 호출하지 않는다.
 // fetchOptions는 이 조회기의 모든 호출에 쓴다. 판정용과 분양가 사실용은 조회기를 따로 만들어 장애 상태를 나눈다.
 // emptyRetryMs(밀리초 목록)가 있으면 분양가가 있는 주택형이 하나도 없을 때 그만큼 쉬고 다시 읽는다(빈 응답이 이어진 때가 있었다).
-// 재시도 뒤에도 행이 하나도 없으면 applyhome_models_empty를 던져 조회 실패처럼 다룬다(저장된 값과 이전 로또를 둔다). 행은 있지만 분양가가 없으면 그대로 돌려준다.
-export function createModelLookup({ fetch, key, sleep, fetchOptions, emptyRetryMs = null }) {
+// 재시도 뒤에도 행이 하나도 없으면 applyhome_models_empty를 던진다. 행은 있지만 분양가가 없으면 그대로 돌려준다.
+// 빈 응답을 조회 실패로 볼지(저장된 값과 이전 로또를 둠) 자료 없음으로 볼지는 부르는 쪽이 저장된 분양가로 가른다(src/lotto.js의 evaluateLotto).
+// emptyBreaker(기본 3)번 연이어 비면 이번 실행의 나머지 조회는 쉬며 다시 읽지 않고 한 번만 읽는다. 그 뒤의 빈 응답은 error.breaker가 true이고
+// 장애로 본다(조회 실패). 철회된 공고마다 대기(2초+5초)와 호출 3번이 쌓이지 않게 한다. 빈 응답이 아닌 응답은 연속 횟수를 0으로 되돌린다.
+export function createModelLookup({ fetch, key, sleep, fetchOptions, emptyRetryMs = null, emptyBreaker = 3 }) {
   let outage = null;
   const delays = retryDelays(emptyRetryMs);
+  const breakerAt = Number.isInteger(emptyBreaker) && emptyBreaker > 0 ? emptyBreaker : null;
+  let emptyStreak = 0;
+  let tripped = false;
   return async (notice) => {
     if (outage) throw outage;
     try {
       let models = await fetchModels(notice, { fetch, key, sleep, fetchOptions });
       if (emptyRetryMs === null) return models;
-      for (const delay of delays) {
+      const breaker = tripped;
+      for (const delay of breaker ? [] : delays) {
         if (hasPricedModel(models)) break;
         await sleep(delay);
         models = await fetchModels(notice, { fetch, key, sleep, fetchOptions });
       }
-      if (models.length === 0) throw new AppError('applyhome_models_empty');
+      if (models.length === 0) {
+        emptyStreak += 1;
+        if (breakerAt !== null && emptyStreak >= breakerAt) tripped = true;
+        throw Object.assign(new AppError('applyhome_models_empty'), { breaker });
+      }
+      emptyStreak = 0;
       return models;
     } catch (error) {
       if (error.kind === 'applyhome_timeout' || error.kind === 'applyhome_network') outage = error;
