@@ -32,29 +32,22 @@ test('urgent selection needs lotto, alert region and a stage starting today', ()
   assert.equal(selectUrgent([base], '2026-11-06', regions).length, 0);
 });
 
-test('with a profile loaded an urgent alert also needs a recommended track, and the 로또 status is untouched', () => {
+test('a 로또 urgent alert is never blocked by eligibility: no recommended track still alerts (2026-12)', () => {
   const track = { track: '특별(생애최초)', date: THU, end: THU };
   const base = { notice: notice(), status: '로또', urgentDate: null, pageId: 'p' };
-  const options = { requireTrack: true };
-  // 추천 전형이 있으면 알림 대상이다.
-  assert.equal(selectUrgent([{ ...base, recommendation: track }], THU, regions, options).length, 1);
-  // 추천 전형이 없으면(null) 로또여도 알림 대상이 아니다.
-  assert.equal(selectUrgent([{ ...base, recommendation: null }], THU, regions, options).length, 0);
-  // 아직 모르는 값(undefined: 조회 실패로 이전 추천 유지, 판정 안 함)은 막지 않는다.
-  assert.equal(selectUrgent([base], THU, regions, options).length, 1);
+  // 추천 전형이 있든 없든(null: 프로필 기준 자격 없음), 아직 모르든 로또면 알림 대상이다.
+  for (const recommendation of [track, null, undefined]) assert.equal(selectUrgent([{ ...base, recommendation }], THU, regions).length, 1, String(recommendation));
   // 다른 조건은 그대로다. 로또가 아니거나 지역 밖이거나 오늘 시작이 아니거나 이미 보낸 공고는 추천 전형이 있어도 뺀다.
-  assert.equal(selectUrgent([{ ...base, status: '확인 필요', recommendation: track }], THU, regions, options).length, 0);
-  assert.equal(selectUrgent([{ ...base, notice: notice({ region: '부산' }), recommendation: track }], THU, regions, options).length, 0);
-  assert.equal(selectUrgent([{ ...base, recommendation: track }], '2026-11-06', regions, options).length, 0);
-  assert.equal(selectUrgent([{ ...base, urgentDate: THU, recommendation: track }], THU, regions, options).length, 0);
-  // 프로필이 없으면(requireTrack을 주지 않으면) 추천 전형을 보지 않는다. 예전과 같다.
-  assert.equal(selectUrgent([{ ...base, recommendation: null }], THU, regions).length, 1);
-  assert.equal(selectUrgent([{ ...base, recommendation: null }], THU, regions, { requireTrack: false }).length, 1);
+  assert.equal(selectUrgent([{ ...base, status: '확인 필요', recommendation: track }], THU, regions).length, 0);
+  assert.equal(selectUrgent([{ ...base, notice: notice({ region: '부산' }), recommendation: track }], THU, regions).length, 0);
+  assert.equal(selectUrgent([{ ...base, recommendation: track }], '2026-11-06', regions).length, 0);
+  assert.equal(selectUrgent([{ ...base, urgentDate: THU, recommendation: track }], THU, regions).length, 0);
   // 고른 기록에는 오늘 시작하는 단계가 붙고, 입력은 바뀌지 않는다.
   const records = [{ ...base, recommendation: track }, { ...base, notice: notice({ key: '2-2' }), recommendation: null }];
-  const [picked] = selectUrgent(records, THU, regions, options);
+  const [picked, second] = selectUrgent(records, THU, regions);
   assert.equal(picked.stage.start, THU);
   assert.equal(picked.notice.key, '1-1');
+  assert.equal(second.notice.key, '2-2');
   assert.equal(records.length, 2);
   assert.equal(records[0].stage, undefined);
 });
@@ -95,7 +88,7 @@ test('weekly mail escapes HTML, marks lotto, carries the disclaimer and drops ba
     items: [{
       notice: notice({ name: '<script>x</script>', url: 'javascript:alert(1)' }),
       status: '로또',
-      grade: '로또청약',
+      grade: '로또',
       weekStages: [{ name: '접수', start: THU, end: THU }],
     }],
     monday: '2026-11-02',
@@ -103,7 +96,7 @@ test('weekly mail escapes HTML, marks lotto, carries the disclaimer and drops ba
   });
   assert.ok(!mail.html.includes('<script>'));
   assert.ok(mail.html.includes('&lt;script&gt;'));
-  assert.ok(mail.html.includes('<h3>로또청약 1건</h3>'));
+  assert.ok(mail.html.includes('<h3>로또 1건</h3>'));
   assert.ok(!mail.html.includes('javascript:'));
   assert.ok(mail.html.includes('추정치'));
 });
@@ -235,7 +228,7 @@ test('error mail escapes kinds and Notion properties skip empty values', () => {
       '접수 종료일': { date: null },
     },
   });
-  assert.deepEqual(parsed, { id: 'p', key: '1-1', lotto: '로또', grade: '로또청약', weakEvidenceAlert: false, urgentDate: THU, end: null, start: null, interest: false, name: '', typeLabel: null, region: null, source: null, link: null, walkMinutes: null, receptionStatus: null, modelPrices: null, judgedArea: null, margin: null, marginRate: null, special: null, rank1: null, rank2: null, recommendTrack: null, recommendDate: null, recommendEnd: null });
+  assert.deepEqual(parsed, { id: 'p', key: '1-1', lotto: '로또', grade: '로또', gradeReason: null, weakEvidenceAlert: false, urgentDate: THU, end: null, start: null, interest: false, name: '', typeLabel: null, region: null, source: null, link: null, walkMinutes: null, receptionStatus: null, modelPrices: null, judgedArea: null, margin: null, marginRate: null, special: null, rank1: null, rank2: null, recommendTrack: null, recommendDate: null, recommendEnd: null });
 });
 
 function notionFake(children = []) {
@@ -436,7 +429,7 @@ test('run sends one Kakao and stamps; a same-day rerun does not resend', async (
 
 test('a row that got a weak-evidence alert this morning and is 로또 in the evening gets one [로또 청약] alert', async () => {
   // 이 파일의 재공급 공고는 가격 확인을 꺼 늘 로또다. 저장된 행은 오늘 근거 약함 알림을 보낸 판정 보류 행이다(합성 값).
-  const morning = new Map([['7-7', { id: 'page-7-7', key: '7-7', lotto: '판별 불가', grade: '판정 보류', weakEvidenceAlert: true, urgentDate: THU, end: THU }]]);
+  const morning = new Map([['7-7', { id: 'page-7-7', key: '7-7', lotto: '판별 불가', grade: '보류', weakEvidenceAlert: true, urgentDate: THU, end: THU }]]);
   const h = harness({ store: fakeStore(morning) });
   assert.equal(await run({ env: h.env, deps: h.deps }), 0);
   assert.equal(h.kakao.length, 1);
@@ -444,7 +437,7 @@ test('a row that got a weak-evidence alert this morning and is 로또 in the eve
   assert.deepEqual(h.store.state.stamps, [{ id: 'page-7-7', date: THU }]);
   assert.equal(h.store.state.upserts[0].evaluation.status, '로또');
   // 그 뒤 같은 날 실행은 저장된 행이 로또라 다시 보내지 않는다.
-  const evening = new Map([['7-7', { id: 'page-7-7', key: '7-7', lotto: '로또', grade: '로또청약', weakEvidenceAlert: false, urgentDate: THU, end: THU }]]);
+  const evening = new Map([['7-7', { id: 'page-7-7', key: '7-7', lotto: '로또', grade: '로또', weakEvidenceAlert: false, urgentDate: THU, end: THU }]]);
   const later = harness({ store: fakeStore(evening) });
   await run({ env: later.env, deps: later.deps });
   assert.equal(later.kakao.length, 0);
@@ -542,7 +535,7 @@ test('weekly mail is sent on Monday and stamped, then skipped once stamped', asy
   assert.equal(await run({ env: h.env, deps: h.deps }), 0);
   const weekly = h.mails.filter((mail) => mail.subject.includes('금주 일정'));
   assert.equal(weekly.length, 1);
-  assert.ok(weekly[0].html.includes('<h3>로또청약 1건</h3>'));
+  assert.ok(weekly[0].html.includes('<h3>로또 1건</h3>'));
   assert.equal(h.store.state.weekly, '2026-11-02');
 
   const again = harness({ nowIso: monday, fetch: apiFetch({ rows }), store: fakeStore(new Map(), '2026-11-02') });
@@ -1260,74 +1253,76 @@ test('urgent selection never includes 확인 필요', () => {
   assert.equal(selectUrgent([{ ...base, status: '로또' }, { ...base, status: '확인 필요' }], THU, regions).length, 1);
 });
 
-test('weekly selection carries the status, grade and grade detail of a 판정 보류 notice, and no unused margin fields', () => {
+test('weekly selection carries the status, grade and grade reason of a 보류 notice, and no unused margin fields', () => {
   const record = {
     notice: notice({ stages: [{ name: '접수', start: THU, end: THU }] }),
     status: '확인 필요',
-    grade: '판정 보류',
-    gradeDetail: '시세 신뢰도 하',
+    grade: '보류',
+    gradeDetail: '시세 근거 약함',
+    gradeReason: '시세 근거 약함; 안전 마진 0.5억',
   };
   const [item] = selectWeekly([record], '2026-11-02', '2026-11-08', regions);
   assert.equal(item.status, '확인 필요');
-  assert.equal(item.grade, '판정 보류');
-  assert.equal(item.gradeDetail, '시세 신뢰도 하');
-  // 메일이 쓰지 않는 마진율, 신뢰도, 사유는 싣지 않는다. 보류의 까닭은 gradeDetail이다.
-  assert.deepEqual(Object.keys(item).sort(), ['grade', 'gradeDetail', 'notice', 'status', 'weekStages']);
+  assert.equal(item.grade, '보류');
+  assert.equal(item.gradeReason, '시세 근거 약함; 안전 마진 0.5억');
+  // 메일이 쓰지 않는 마진율, 신뢰도, 사유는 싣지 않는다. 보류의 까닭은 등급 사유다.
+  assert.deepEqual(Object.keys(item).sort(), ['grade', 'gradeDetail', 'gradeReason', 'notice', 'status', 'weekStages']);
   // 판정하지 않은 공고는 근거 요약이 없다.
   const [bare] = selectWeekly([{ notice: record.notice, status: null }], '2026-11-02', '2026-11-08', regions);
-  assert.deepEqual([bare.grade, bare.gradeDetail], [null, null]);
+  assert.deepEqual([bare.grade, bare.gradeDetail, bare.gradeReason], [null, null, null]);
 });
 
-test('weekly mail groups items by grade, hides 패스 and keeps the 판정 보류 wording understandable', () => {
+test('weekly mail groups items by grade (로또, 시세차익형, 실거주형, 보류), hides 패스 and shows the grade reason', () => {
   const week = [{ name: '접수', start: THU, end: THU }];
   const mail = buildWeeklyMail({
     items: [
-      { notice: notice({ key: 'a', name: '합성로또단지' }), status: '로또', grade: '로또청약', gradeDetail: '마진율 +12.0%', weekStages: week },
-      { notice: notice({ key: 'd', name: '합성고려단지' }), status: '아님', grade: '고려', gradeDetail: '마진율 -1.2%, 입지 ✓ 서울', weekStages: week },
-      { notice: notice({ key: 'e', name: '합성안전단지' }), status: '아님', grade: '안전마진 없음', gradeDetail: '마진율 -5.0%', weekStages: week },
+      { notice: notice({ key: 'a', name: '합성로또단지' }), status: '로또', grade: '로또', gradeReason: '안전 마진 1.2억, 마진율 12%', weekStages: week },
+      { notice: notice({ key: 'u', name: '합성차익단지' }), status: '아님', grade: '시세차익형', gradeReason: '안전 마진 -0.2억, 마진율 -2%; 신호: 같은 지구 앞 블록 1순위 15:1', weekStages: week },
+      { notice: notice({ key: 'd', name: '합성실거주단지' }), status: '아님', grade: '실거주형', gradeReason: '안전 마진 -0.1억, 마진율 -1.2%; 그룹 그 외', weekStages: week },
       {
         notice: notice({ key: 'b', name: '합성<보류>단지', region: '경기' }),
         status: '확인 필요',
-        grade: '판정 보류',
-        gradeDetail: '시세 신뢰도 하',
+        grade: '보류',
+        gradeReason: '시세 근거 약함',
         weekStages: week,
       },
-      { notice: notice({ key: 'c', name: '합성패스단지' }), status: '아님', grade: '패스', gradeDetail: '마진율 -20.0%', weekStages: week },
+      { notice: notice({ key: 'c', name: '합성패스단지' }), status: '아님', grade: '패스', gradeReason: '안전 마진 -2억, 마진율 -20%', weekStages: week },
     ],
     monday: '2026-11-02',
     sunday: '2026-11-08',
   });
-  // 구역 순서는 로또청약, 고려, 안전마진 없음, 판정 보류다. 패스는 싣지 않고 건수만 적는다. HTML은 이스케이프한다.
-  const order = ['<h3>로또청약 1건</h3>', '<h3>고려 1건</h3>', '<h3>안전마진 없음 1건</h3>', '<h3>판정 보류 1건</h3>'].map((head) => mail.html.indexOf(head));
+  // 구역 순서는 로또, 시세차익형, 실거주형, 보류다. 패스는 싣지 않고 건수만 적는다. HTML은 이스케이프한다.
+  const order = ['<h3>로또 1건</h3>', '<h3>시세차익형 1건</h3>', '<h3>실거주형 1건</h3>', '<h3>보류 1건</h3>'].map((head) => mail.html.indexOf(head));
   assert.ok(order.every((index) => index >= 0), mail.html);
   assert.deepEqual([...order].sort((x, y) => x - y), order);
   assert.ok(mail.html.includes('합성&lt;보류&gt;단지'));
   assert.ok(!mail.html.includes('<보류>'));
-  assert.ok(mail.html.includes('근거 부족, 공고문과 시세 직접 확인'));
-  assert.ok(mail.html.includes('<td>마진율 -1.2%, 입지 ✓ 서울</td>'));
+  assert.ok(mail.html.includes('<th>등급 사유</th>'));
+  assert.ok(mail.html.includes('공고문과 시세를 직접 확인하세요'));
+  assert.ok(mail.html.includes('<td>안전 마진 -0.1억, 마진율 -1.2%; 그룹 그 외</td>'));
   assert.ok(!mail.html.includes('합성패스단지') && !mail.text.includes('합성패스단지'));
   assert.ok(mail.html.includes('패스 1건은 싣지 않았습니다.') && mail.text.includes('패스 1건은 싣지 않았습니다.'));
-  assert.ok(mail.html.indexOf('판정 보류 1건') < mail.html.indexOf('추정치'));
+  assert.ok(mail.html.indexOf('보류 1건') < mail.html.indexOf('추정치'));
   assert.equal(mail.subject, '[청약] 금주 일정 2026-11-02 ~ 2026-11-08 (4건)');
   // 텍스트판
-  assert.ok(mail.text.includes('로또청약 1건\n- 합성로또단지 (서울) 접수 2026-11-05 / 마진율 +12.0%'), mail.text);
-  assert.ok(mail.text.includes('- 합성<보류>단지 (경기) 접수 2026-11-05 / 시세 신뢰도 하'));
+  assert.ok(mail.text.includes('로또 1건\n- 합성로또단지 (서울) 접수 2026-11-05 / 안전 마진 1.2억, 마진율 12%'), mail.text);
+  assert.ok(mail.text.includes('- 합성<보류>단지 (경기) 접수 2026-11-05 / 시세 근거 약함'));
 
   // 비어 있는 구역은 싣지 않는다. 패스만 있으면 일정이 없다고 적고 패스 건수를 알린다.
   const none = buildWeeklyMail({
-    items: [{ notice: notice(), status: '로또', grade: '로또청약', weekStages: week }],
+    items: [{ notice: notice(), status: '로또', grade: '로또', weekStages: week }],
     monday: '2026-11-02',
     sunday: '2026-11-08',
   });
-  assert.ok(none.html.includes('<h3>로또청약 1건</h3>'));
-  for (const title of ['고려', '안전마진 없음', '판정 보류']) assert.ok(!none.html.includes(`<h3>${title}`) && !none.text.includes(`${title} 1건`), title);
+  assert.ok(none.html.includes('<h3>로또 1건</h3>'));
+  for (const title of ['시세차익형', '실거주형', '보류']) assert.ok(!none.html.includes(`<h3>${title}`) && !none.text.includes(`${title} 1건`), title);
   assert.ok(!none.html.includes('싣지 않았습니다'));
   const onlyPass = buildWeeklyMail({ items: [{ notice: notice(), status: '아님', grade: '패스', weekStages: week }], monday: '2026-11-02', sunday: '2026-11-08' });
   assert.ok(!onlyPass.html.includes('<h3>') && onlyPass.html.includes('금주 알릴 접수 일정이 없습니다.') && onlyPass.html.includes('패스 1건은 싣지 않았습니다.'));
   assert.ok(onlyPass.subject.includes('(0건)'));
   const empty = buildWeeklyMail({ items: [], monday: '2026-11-02', sunday: '2026-11-08' });
   assert.ok(!empty.html.includes('<h3>') && empty.html.includes('금주 알릴 접수 일정이 없습니다.'));
-  // 등급이 없는 행(판정하지 않았고 옛 아님만 저장된 행)은 근거가 없다는 뜻으로 판정 보류에 둔다. 내부 판정만 있는 행은 거기서 옮긴다.
+  // 등급이 없는 행(판정하지 않았고 옛 아님만 저장된 행)은 근거가 없다는 뜻으로 보류에 둔다. 내부 판정만 있는 행은 거기서 옮긴다.
   const carried = buildWeeklyMail({
     items: [
       { notice: notice({ name: '합성이월' }), status: null, weekStages: week },
@@ -1337,54 +1332,60 @@ test('weekly mail groups items by grade, hides 패스 and keeps the 판정 보�
     monday: '2026-11-02',
     sunday: '2026-11-08',
   });
-  assert.ok(carried.html.includes('<h3>판정 보류 2건</h3>') && carried.html.includes('<h3>로또청약 1건</h3>'), carried.html);
+  assert.ok(carried.html.includes('<h3>보류 2건</h3>') && carried.html.includes('<h3>로또 1건</h3>'), carried.html);
 });
 
-test('weekly mail caps long sections with a count note but never cuts 로또청약', () => {
+test('weekly mail caps long sections with a count note but never cuts 로또', () => {
   const week = [{ name: '접수', start: THU, end: THU }];
   const many = (grade, count) => Array.from({ length: count }, (_, index) => ({ notice: notice({ key: `${grade}-${index}`, name: `합성${grade}${index}` }), grade, weekStages: week }));
-  const mail = buildWeeklyMail({ items: [...many('로또청약', 25), ...many('고려', 23)], monday: '2026-11-02', sunday: '2026-11-08' });
-  assert.ok(mail.html.includes('<h3>로또청약 25건</h3>') && mail.html.includes('합성로또청약24'));
+  const mail = buildWeeklyMail({ items: [...many('로또', 25), ...many('실거주형', 23)], monday: '2026-11-02', sunday: '2026-11-08' });
+  assert.ok(mail.html.includes('<h3>로또 25건</h3>') && mail.html.includes('합성로또24'));
   // 상한에 걸린 구역은 제목에 전체 건수와 싣는 건수를 함께 적는다. 제목의 전체 건수와 메일 제목의 건수는 상한과 무관하게 공고 수다.
-  assert.ok(mail.html.includes('<h3>고려 23건 (앞 20건만 표시)</h3>') && mail.html.includes('합성고려19') && !mail.html.includes('합성고려20'));
-  assert.ok(mail.text.includes('고려 23건 (앞 20건만 표시)\n'));
-  assert.ok(mail.html.includes('<h3>로또청약 25건</h3>'));
+  assert.ok(mail.html.includes('<h3>실거주형 23건 (앞 20건만 표시)</h3>') && mail.html.includes('합성실거주형19') && !mail.html.includes('합성실거주형20'));
+  assert.ok(mail.text.includes('실거주형 23건 (앞 20건만 표시)\n'));
+  assert.ok(mail.html.includes('<h3>로또 25건</h3>'));
   assert.ok(mail.html.includes('외 3건은 Notion 표에서 확인하세요.') && mail.text.includes('외 3건은 Notion 표에서 확인하세요.'));
   assert.equal(mail.subject.includes('(48건)'), true);
 });
 
-test('Notion writes 판정 보류 for 확인 필요 and reads old and new column values back as internal statuses', async () => {
+test('Notion writes 보류 for 확인 필요 and reads old and new column values back as internal statuses', async () => {
   const props = buildProperties(notice(), { status: '확인 필요', reason: '사유' }, THU);
-  assert.deepEqual(props['청약 등급'], { select: { name: '판정 보류' } });
+  assert.deepEqual(props['청약 등급'], { select: { name: '보류' } });
   assert.equal(props['로또 여부'], undefined);
-  // main이 정한 등급이 있으면 그 값을 쓴다.
-  assert.deepEqual(buildProperties(notice(), { status: '아님', grade: '고려' }, THU)['청약 등급'], { select: { name: '고려' } });
-  const parsed = parseExistingPage({ id: 'p', properties: { '청약 등급': { select: { name: '판정 보류' } } } });
-  assert.equal(parsed.grade, '판정 보류');
-  // 옛 열의 값도 읽는다. 확인 필요는 내부 판정으로 남고, 등급은 판정 보류다.
+  // main이 정한 등급과 등급 사유가 있으면 그 값을 쓴다.
+  const graded = buildProperties(notice(), { status: '아님', grade: '실거주형', gradeReason: '안전 마진 -0.1억, 마진율 -1%' }, THU);
+  assert.deepEqual(graded['청약 등급'], { select: { name: '실거주형' } });
+  assert.deepEqual(graded['등급 사유'], { rich_text: [{ type: 'text', text: { content: '안전 마진 -0.1억, 마진율 -1%' } }] });
+  // 옛 등급 값(판정 보류)은 보류로 읽는다.
+  const parsed = parseExistingPage({ id: 'p', properties: { '청약 등급': { select: { name: '판정 보류' } }, '등급 사유': { rich_text: [{ plain_text: '시세 근거 약함' }] } } });
+  assert.equal(parsed.grade, '보류');
+  assert.equal(parsed.gradeReason, '시세 근거 약함');
+  // 옛 열의 값도 읽는다. 확인 필요는 내부 판정으로 남고, 등급은 보류다.
   const legacy = parseExistingPage({ id: 'p', properties: { '로또 여부': { select: { name: '확인 필요' } } } });
-  assert.deepEqual([legacy.lotto, legacy.grade], ['확인 필요', '판정 보류']);
+  assert.deepEqual([legacy.lotto, legacy.grade], ['확인 필요', '보류']);
 
   const fresh = notionFake();
   const store = createNotionStore({ key: 'k', parentPageId: 'parent', config: notionConfig, sources: ['a'], fetch: fresh.fetch, minIntervalMs: 0 });
   await store.init();
   const created = fresh.calls.find((call) => call.path === '/databases');
   assert.deepEqual(created.body.properties['청약 등급'].select.options, [
-    { name: '로또청약', color: 'orange' },
-    { name: '고려', color: 'green' },
-    { name: '안전마진 없음', color: 'yellow' },
-    { name: '패스', color: 'red' },
-    { name: '판정 보류', color: 'gray' },
+    { name: '로또', color: 'green' },
+    { name: '시세차익형', color: 'blue' },
+    { name: '실거주형', color: 'yellow' },
+    { name: '패스', color: 'gray' },
+    { name: '보류', color: 'default' },
   ]);
+  assert.deepEqual(created.body.properties['등급 사유'], { rich_text: {} });
   assert.equal(created.body.properties['로또 여부'], undefined);
+  assert.equal(created.body.properties['할 일'], undefined);
 });
 
-test('urgent selection alerts only the internal 로또 status, never 고려, 안전마진 없음, 패스 or 판정 보류', () => {
+test('urgent selection alerts only the internal 로또 status, never 시세차익형, 실거주형, 패스 or 보류', () => {
   const base = { notice: notice(), urgentDate: null, pageId: 'p' };
-  for (const grade of ['고려', '안전마진 없음', '패스', '판정 보류']) {
+  for (const grade of ['시세차익형', '실거주형', '패스', '보류', '고려', '안전마진 없음', '판정 보류']) {
     assert.equal(selectUrgent([{ ...base, status: '아님', grade }, { ...base, status: '확인 필요', grade }], THU, regions).length, 0, grade);
   }
-  assert.equal(selectUrgent([{ ...base, status: '로또', grade: '로또청약' }], THU, regions).length, 1);
+  assert.equal(selectUrgent([{ ...base, status: '로또', grade: '로또' }], THU, regions).length, 1);
 });
 
 test('weekly selection carries the grade and its detail, derives a grade from a bare status, and keeps 패스 for the mail to count', () => {
@@ -1397,12 +1398,12 @@ test('weekly selection carries the grade and its detail, derives a grade from a 
     { notice: notice({ key: 'e', stages }), status: '아님', grade: '패스' },
   ];
   const items = selectWeekly(records, '2026-11-02', '2026-11-08', regions);
-  assert.deepEqual(items.map((item) => item.grade), ['고려', '로또청약', '판정 보류', null, '패스']);
+  assert.deepEqual(items.map((item) => item.grade), ['고려', '로또', '보류', null, '패스']);
   assert.equal(items[0].gradeDetail, '마진율 -1.2%');
   assert.equal(items[1].gradeDetail, null);
-  // 패스는 메일(buildWeeklyMail)이 싣지 않고 건수만 적는다. 등급을 모르는 항목은 거기서 판정 보류에 둔다.
-  const mail = buildWeeklyMail({ items, monday: '2026-11-02', sunday: '2026-11-08' });
-  assert.ok(mail.html.includes('<h3>판정 보류 2건</h3>') && mail.html.includes('패스 1건은 싣지 않았습니다.'));
+  // 패스는 메일(buildWeeklyMail)이 싣지 않고 건수만 적는다. 등급을 모르는 항목은 거기서 보류에 둔다.
+  const mail = buildWeeklyMail({ items: items.map((item) => (item.grade === '고려' ? { ...item, grade: '실거주형' } : item)), monday: '2026-11-02', sunday: '2026-11-08' });
+  assert.ok(mail.html.includes('<h3>보류 2건</h3>') && mail.html.includes('패스 1건은 싣지 않았습니다.'), mail.html);
 });
 
 test('an applyhome kind that stays empty while open stored rows exist defers the weekly mail, archives nothing and is counted', async () => {
