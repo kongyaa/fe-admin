@@ -149,12 +149,21 @@ test('a short same complex widens to 12 then 24 months, lowering the confidence 
   assert.equal(at24.result.confidence, CONFIDENCE.LOW);
   assert.deepEqual(at24.valuation, ['same_window_read_12', 'same_window_read_24']);
   assert.equal(at24.reader.calls, 36);
-  // 신뢰도 하라 패스·안전마진 없음 대신 판정 보류(같은 단지 표본 부족: 24개월 창)다.
+  // 2026-12부터 근거 충분은 같은 단지 표본 수(APT 3건 이상)로 본다. 24개월 창으로 넓혀 표시 신뢰도가 하여도 같은 단지 5건이면 근거 충분이다.
+  assert.equal(at24.result.evidenceSufficient, true);
+  assert.equal(at24.result.status, STATUS.LOTTO);
   const graded = gradeNotice({ evaluation: at24.result, notice: apt(), config });
-  assert.equal(graded.grade, GRADE.HOLD);
-  assert.equal(graded.holdCode, HOLD.LOW_CONFIDENCE);
-  assert.equal(graded.holdSub, HOLD_LOW.SAME_SAMPLES);
-  assert.ok(graded.detail.includes('같은 단지 표본 부족: 24개월 창'), graded.detail);
+  assert.equal(graded.grade, GRADE.LOTTO);
+  assert.ok(graded.gradeReason.includes('같은 단지 매매 5건, 24개월'), graded.gradeReason);
+  // 표본이 3건 미만이면 근거 부족이고 등급은 보류(같은 단지 표본 부족)다.
+  const thin = [...sale(2, { aptName: '합성공고단지', jibun: '1', month: '202501', unit: 2500 }), ...sale(1, { aptName: '비교단지', jibun: '7' })];
+  const few = await evaluateIn(apt(), thin);
+  if (few.result.evidence?.path === 'same') {
+    assert.equal(few.result.evidenceSufficient, false);
+    const held = gradeNotice({ evaluation: few.result, notice: apt(), config });
+    assert.equal(held.grade, GRADE.HOLD);
+    assert.equal(held.holdSub, HOLD_LOW.SAME_SAMPLES);
+  }
 });
 
 test('a stale same-complex hit from a widened window does not override a firmer comparables estimate', async () => {
@@ -356,11 +365,14 @@ test('evaluationOrder gives alert candidates with the soonest upcoming stage the
   assert.deepEqual(order, ['7-1', '2-1', '8-1', '9-1', '4-1', '6-1', '3-1', '5-1']);
   // 입력 순서와 무관하다.
   assert.deepEqual(evaluationOrder([...notices].reverse(), today, candidate, (notice) => facts.has(notice.key)).map((notice) => notice.key), order);
-  // 실제 후보 판정: 알림 지역의 APT와 조건형만, 제한 유형은 빠진다.
+  // 실제 후보 판정: 알림 지역의 APT와 조건형만, 제외 유형(토지임대부·지분적립형)은 빠진다.
+  // 2026-12부터 임의공급(includeArbitrary)과 나눔형·신혼희망타운도 판정한다.
   assert.equal(alertPriceCheck(apt(), config), true);
   assert.equal(alertPriceCheck(apt({ region: '부산' }), config), false);
-  assert.equal(alertPriceCheck(apt({ kind: 'arbitrary', houseSecd: '' }), config), false);
-  assert.equal(alertPriceCheck(apt({ name: '합성 나눔형 단지' }), config), false);
+  assert.equal(alertPriceCheck(apt({ kind: 'arbitrary', houseSecd: '' }), config), true);
+  assert.equal(alertPriceCheck(apt({ kind: 'arbitrary', houseSecd: '' }), { ...config, lotto: { ...config.lotto, includeArbitrary: false } }), false);
+  assert.equal(alertPriceCheck(apt({ name: '합성 나눔형 단지' }), config), true);
+  assert.equal(alertPriceCheck(apt({ name: '합성 토지임대부 단지' }), config), false);
   assert.equal(alertPriceCheck(apt({ kind: 'remainder', houseSecd: '04' }), config), true);
 });
 
@@ -436,7 +448,7 @@ test('upsideCheck flags a comparables estimate far below same-시군구 분양�
   assert.equal(upsideCheck({ rows: rows(4000), best, lotto, market: { ...market, upsideCheck: { ...market.upsideCheck, enabled: false } } }), null);
 });
 
-test('an upside flag turns 패스 and 안전마진 없음 into 판정 보류 but leaves 로또청약 and 고려', async () => {
+test('an upside flag is a 시세차익형 signal for an APT within -10%, and leaves 로또 alone', async () => {
   // 비교 단지는 법정동 안 2곳(중). 분양가가 시세보다 높아 마진이 음수(패스)다. 같은 시군구 분양권은 ㎡당 1.5배다.
   const rows = [
     ...sale(5, { aptName: '구축가', jibun: '7', unit: 1000 }), ...sale(5, { aptName: '구축나', jibun: '8', unit: 1000 }),
@@ -455,15 +467,19 @@ test('an upside flag turns 패스 and 안전마진 없음 into 판정 보류 but
   // 같은 단지 창(12개월, 매매·분양권 12건)을 이미 읽어 시세 상향 검사는 더 부르지 않는다.
   assert.deepEqual(valuation, ['same_window_read_12', 'same_window_read_24']);
   assert.equal(reader.calls, 36);
+  // 마진율이 -10% 아래면 신호가 있어도 시세차익형이 아니라 보류(비싼데 신호만 있음)다.
   const graded = gradeNotice({ evaluation: result, notice: apt(), config });
+  assert.ok(result.marginRate < -0.1, String(result.marginRate));
   assert.equal(graded.grade, GRADE.HOLD);
-  assert.equal(graded.holdCode, HOLD.UPSIDE);
-  assert.ok(graded.detail.startsWith(`시세 상향 가능성(같은 시군구 분양권·입주권 ㎡당 중위가가 추정의 ${times}배, 3건), 직접 확인; 마진율 `), graded.detail);
+  assert.equal(graded.holdCode, HOLD.EXPENSIVE_SIGNAL);
+  assert.ok(graded.gradeReason.includes(`신호: 같은 구 분양권·입주권 시세가 추정의 ${times}배`), graded.gradeReason);
+  // -10% 이상이면 시세차익형이다.
+  assert.equal(gradeNotice({ evaluation: { ...result, margin: -3000, marginRate: -0.03 }, notice: apt(), config }).grade, GRADE.UPSIDE);
   // 같은 평가에서 상향 표시가 없으면 패스다.
   assert.equal(gradeNotice({ evaluation: { ...result, upside: undefined }, notice: apt(), config }).grade, GRADE.PASS);
-  // 로또청약과 고려는 그대로다.
+  // 로또는 그대로다. 신호가 없고 -5% 이상이면 실거주형이다.
   assert.equal(gradeNotice({ evaluation: { ...result, status: STATUS.LOTTO }, notice: apt(), config }).grade, GRADE.LOTTO);
-  assert.equal(gradeNotice({ evaluation: { ...result, margin: 20000, marginRate: 0.2 }, notice: apt(), config }).grade, GRADE.CONSIDER);
+  assert.equal(gradeNotice({ evaluation: { ...result, upside: undefined, margin: 2000, marginRate: 0.02 }, notice: apt(), config }).grade, GRADE.REAL_HOME);
 });
 
 test('upside reads only the 분양권 months it still needs when the same complex was not widened', async () => {
@@ -486,20 +502,20 @@ test('hold reasons carry a code, the 신뢰도 하 sub-reason and a counter name
   assert.equal(grade({ status: STATUS.UNDETERMINED }).holdCode, HOLD.UNDETERMINED);
   assert.equal(grade({ status: STATUS.NOT, margin: null }).holdCode, HOLD.NO_ESTIMATE);
   assert.equal(grade({ status: STATUS.NOT, margin: 1 }, { name: '합성 토지임대부 단지' }).holdCode, HOLD.RESTRICTED);
-  const low = (evidence) => grade({ status: STATUS.NOT, margin: -1000, marginRate: -0.1, confidence: '하', evidence });
-  // 근거 요약이 없는 예전 값은 사유 문구가 예전 그대로다.
-  assert.deepEqual([low(undefined).holdCode, low(undefined).holdSub, low(undefined).detail], [HOLD.LOW_CONFIDENCE, null, '시세 신뢰도 하']);
+  const low = (evidence) => grade({ status: STATUS.NOT, margin: -1000, marginRate: -0.1, confidence: '하', evidenceSufficient: false, evidence });
+  // 근거 요약이 없는 예전 값은 세부 없이 근거 약함이다.
+  assert.deepEqual([low(undefined).holdCode, low(undefined).holdSub, low(undefined).gradeReason], [HOLD.LOW_CONFIDENCE, null, '시세 근거 약함; 안전 마진 -0.1억, 마진율 -10%; 그룹 그 외']);
   assert.equal(low({ path: 'same', windowMonths: 24 }).holdSub, HOLD_LOW.SAME_SAMPLES);
   const mismatch = low({ path: 'comparables', gate: ['localShare', 'scope'], local: 0, total: 3 });
   assert.equal(mismatch.holdSub, HOLD_LOW.LOCAL_MISMATCH);
-  assert.equal(mismatch.detail, '시세 신뢰도 하(비교 단지 동네 불일치: 공고 동 소속 0/3, 시군구 범위)');
+  assert.ok(mismatch.gradeReason.startsWith('시세 근거 약함(비교 단지 동네 불일치, 시군구 범위); '), mismatch.gradeReason);
   assert.equal(low({ path: 'comparables', gate: ['scope'] }).holdSub, HOLD_LOW.SIGUNGU_SCOPE);
   assert.equal(low({ path: 'comparables', gate: ['age'] }).holdSub, HOLD_LOW.AGE);
   assert.equal(low({ path: 'comparables', gate: ['noLocality'] }).holdSub, HOLD_LOW.JIBUN);
   assert.equal(low({ path: 'comparables', gate: [], jibun: 'unparsed' }).holdSub, HOLD_LOW.JIBUN);
   assert.equal(low({ path: 'comparables', gate: [] }).holdSub, HOLD_LOW.OTHER);
   assert.deepEqual(lowConfidenceCauses({ path: 'comparables', gate: ['localShare', 'scope', 'age'] }), [HOLD_LOW.LOCAL_MISMATCH, HOLD_LOW.SIGUNGU_SCOPE, HOLD_LOW.AGE]);
-  // 로또청약이 아닌 등급에는 사유 코드가 없다.
+  // 보류가 아닌 등급에는 사유 코드가 없다.
   assert.equal(grade({ status: STATUS.NOT, margin: -50000, marginRate: -0.5, confidence: '중' }).holdCode, undefined);
   // 모든 코드와 세부에 건수 이름이 있다.
   for (const code of Object.values(HOLD)) assert.ok(HOLD_COUNT_NAMES.includes(`grade_hold_${code}`), code);

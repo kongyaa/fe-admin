@@ -34,13 +34,14 @@ const evaluate = (notice, price, settings = config) => evaluateLotto(notice, {
 
 const recordOf = (notice, evaluation) => ({ notice, status: evaluation.status, weakEvidenceAlert: evaluation.weakEvidenceAlert === true, shortReason: evaluation.shortReason, urgentDate: null, pageId: 'p' });
 
-test('the weak bar is never looser than the 로또 bar: each value takes the larger of the two, and both must hold', () => {
-  // 실제 설정: 로또 기준 1억·10%, 근거 약함 기준 1억·20%
-  assert.deepEqual([config.lotto.minMarginManwon, config.lotto.minMarginRate], [10000, 0.1]);
+test('the weak bar is never looser than the 로또 bar in amount, keeps its own rate bar, and both must hold', () => {
+  // 실제 설정: 로또 기준 1억(마진율 조건 없음, 2026-12), 근거 약함 기준 1억·20%
+  assert.equal(config.lotto.minMarginManwon, 10000);
+  assert.equal(Object.hasOwn(config.lotto, 'minMarginRate'), false);
   assert.deepEqual(weakAlertBar(config.lotto), { minMarginManwon: 10000, minMarginRate: 0.2 });
-  // 로또 기준보다 느슨한 값은 로또 기준으로 올린다.
-  assert.deepEqual(weakAlertBar(withLotto({ weakEvidenceAlert: { enabled: true, minMarginManwon: 0, minMarginRate: 0.05 } }).lotto), { minMarginManwon: 10000, minMarginRate: 0.1 });
-  assert.deepEqual(weakAlertBar(withLotto({ weakEvidenceAlert: { enabled: true, minMarginManwon: 30000, minMarginRate: 0.05 } }).lotto), { minMarginManwon: 30000, minMarginRate: 0.1 });
+  // 로또 기준보다 느슨한 금액은 로또 기준으로 올린다. 마진율은 근거 약함 알림만의 기준이라 그대로 쓴다.
+  assert.deepEqual(weakAlertBar(withLotto({ weakEvidenceAlert: { enabled: true, minMarginManwon: 0, minMarginRate: 0.05 } }).lotto), { minMarginManwon: 10000, minMarginRate: 0.05 });
+  assert.deepEqual(weakAlertBar(withLotto({ weakEvidenceAlert: { enabled: true, minMarginManwon: 30000, minMarginRate: 0.05 } }).lotto), { minMarginManwon: 30000, minMarginRate: 0.05 });
   // 끄거나 없거나 값이 틀리면 알림 대상이 없다. 틀린 값만 soft로 알린다.
   assert.equal(weakAlertBar(withLotto({ weakEvidenceAlert: { ...config.lotto.weakEvidenceAlert, enabled: false } }).lotto), null);
   assert.equal(weakAlertBar(withLotto({ weakEvidenceAlert: undefined }).lotto), null);
@@ -95,12 +96,13 @@ test('a same-day upgrade from a weak-evidence alert to 로또 sends one more ale
   assert.equal(selectUrgent([{ ...lotto, urgentDate: '2026-11-04', weakUpgrade: true }], today, regions).length, 1);
 });
 
-test('the same selection rules apply: region, recommended track, stage starting today and already sent today', async () => {
+test('the same selection rules apply: region, stage starting today and already sent today; eligibility never blocks it', async () => {
   const notice = apt();
   const record = recordOf(notice, await evaluate(notice, 100000));
   assert.equal(selectUrgent([{ ...record, notice: { ...notice, region: '부산' } }], today, regions).length, 0);
-  assert.equal(selectUrgent([{ ...record, recommendation: null }], today, regions, { requireTrack: true }).length, 0);
-  assert.equal(selectUrgent([{ ...record, recommendation: { track: '일반 1순위' } }], today, regions, { requireTrack: true }).length, 1);
+  // 추천 전형이 없어도(자격 판단 결과 없음) 보낸다(2026-12).
+  assert.equal(selectUrgent([{ ...record, recommendation: null }], today, regions).length, 1);
+  assert.equal(selectUrgent([{ ...record, recommendation: { track: '일반 1순위' } }], today, regions).length, 1);
   assert.equal(selectUrgent([record], '2026-11-06', regions).length, 0);
   assert.equal(selectUrgent([{ ...record, urgentDate: today }], today, regions).length, 0);
   // 표시만 있고 상태가 확인 필요가 아니면 근거 약함 알림이 아니다.
@@ -121,21 +123,24 @@ test('weak evidence with a margin rate between the 로또 bar and the weak bar g
   assert.equal((await evaluate(notice, 140000, ungated)).status, STATUS.LOTTO);
 });
 
-test('a looser weak config is clamped to the 로또 bar', async () => {
-  // 마진율 약 9%(1.3억). 근거 약함 기준을 5%로 낮춰도 로또 기준 10%로 올려 쓰므로 표시가 없다.
-  const loose = withLotto({ weakEvidenceAlert: { enabled: true, minMarginManwon: 0, minMarginRate: 0.05 } });
-  const result = await evaluate(apt(), 150000, loose);
-  assert.ok(result.marginRate > 0.05 && result.marginRate < 0.1, String(result.marginRate));
+test('a looser weak config is clamped to the 로또 amount bar', async () => {
+  // 근거 약함 금액 기준을 0으로 낮춰도 로또 기준 1억으로 올려 쓰므로, 1억 미만 마진은 표시가 없다.
+  const loose = withLotto({ weakEvidenceAlert: { enabled: true, minMarginManwon: 0, minMarginRate: 0.01 } });
+  const result = await evaluate(apt(), 156000, loose);
+  assert.ok(result.margin > 0 && result.margin < 10000, String(result.margin));
+  assert.ok(result.marginRate > 0.01, String(result.marginRate));
   assert.equal(result.status, STATUS.CHECK);
   assert.equal(result.weakEvidenceAlert, undefined);
+  // 1억을 넘으면(1.3억, 마진율 약 9%) 낮춘 마진율 기준으로 표시가 붙는다.
+  assert.equal((await evaluate(apt(), 150000, loose)).weakEvidenceAlert, true);
   // 끈 설정은 마진이 커도 표시가 없다.
   const off = withLotto({ weakEvidenceAlert: { ...config.lotto.weakEvidenceAlert, enabled: false } });
   assert.equal((await evaluate(apt(), 100000, off)).weakEvidenceAlert, undefined);
 });
 
-test('확인 필요 because a margin bar was missed at confidence 중 gets no flag', async () => {
+test('확인 필요 because the 1억 bar was missed at confidence 중 gets no flag', async () => {
   const notice = apt();
-  const result = await evaluate(notice, 150000, ungated);
+  const result = await evaluate(notice, 156000, ungated);
   assert.equal(result.confidence, '중');
   assert.equal(result.status, STATUS.CHECK);
   assert.ok(result.reason.startsWith('마진이 기준에 못 미침'), result.reason);
@@ -234,7 +239,7 @@ test('an interest alert is not sent again for a notice that got a weak-evidence 
   assert.deepEqual(selectInterest(rows, today, handledKeys).map((row) => row.notice.key), ['9-9']);
 });
 
-test('the weekly mail tags a weak-evidence 판정 보류 item and says which 보류 items get an alert', async () => {
+test('the weekly mail tags a weak-evidence 보류 item and says which 보류 items get an alert', async () => {
   const notice = apt();
   const weak = await evaluate(notice, 100000);
   const plain = await evaluate(apt({ key: '3-3', name: '합성보류단지' }), 140000);
@@ -243,8 +248,8 @@ test('the weekly mail tags a weak-evidence 판정 보류 item and says which 보
   assert.equal(items[0].weakEvidenceAlert, true);
   assert.equal('weakEvidenceAlert' in items[1], false);
   const mail = buildWeeklyMail({ items, monday: '2026-11-02', sunday: '2026-11-08' });
-  assert.ok(mail.text.includes('- 합성공고단지 (서울) 1순위 2026-11-05 / 큰 마진·근거 약함; 시세 신뢰도 하('), mail.text);
-  assert.ok(mail.text.includes('- 합성보류단지 (서울) 1순위 2026-11-05 / 시세 신뢰도 하('), mail.text);
+  assert.ok(mail.text.includes('- 합성공고단지 (서울) 1순위 2026-11-05 / 큰 마진·근거 약함; 시세 근거 약함('), mail.text);
+  assert.ok(mail.text.includes('- 합성보류단지 (서울) 1순위 2026-11-05 / 시세 근거 약함('), mail.text);
   assert.ok(mail.text.includes('긴급 알림은 "큰 마진·근거 약함" 표시 공고에만 접수 시작일에 보냅니다.'), mail.text);
   assert.ok(mail.html.includes('표시 공고에만 접수 시작일에 보냅니다'), mail.html);
 });
