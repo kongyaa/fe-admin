@@ -23,7 +23,7 @@ export function createGmailSender({ user, password, to, createTransport = nodema
   };
 }
 
-// 주간 메일의 등급별 구역. 패스는 싣지 않고 건수만 적는다. 로또청약은 접수 시작일에 긴급 알림이 가고, 나머지는 메일과 Notion 표에만 남는다.
+// 주간 메일의 등급별 구역. 패스는 싣지 않고 건수만 적는다. 로또청약은 접수 시작일에 긴급 알림이 가고(판정 보류 중 근거 약함·큰 마진 알림 대상도), 나머지는 메일과 Notion 표에만 남는다.
 const SECTIONS = [
   { grade: GRADE.LOTTO, note: null },
   { grade: GRADE.CONSIDER, note: '시세보다 낮거나, 시세 수준이어도 입지·규모·브랜드가 받쳐 줍니다. 가격, 입지, 환금성, 대안을 함께 따져 보세요.' },

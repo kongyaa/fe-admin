@@ -704,7 +704,7 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
         if (evidence.gate?.length > 0) countValuation('evidence_gate');
       }
       if (evaluation.upside) countValuation('upside_flagged');
-      // 확인 필요로 정한 공고 수. 긴급 알림은 가지 않으니 건수로만 남긴다.
+      // 확인 필요로 정한 공고 수. 근거 약함·큰 마진 알림 대상 말고는 긴급 알림이 가지 않으니 건수로만 남긴다.
       if (evaluation.status === STATUS.CHECK) counts.check_needed += 1;
       if (evaluation.confidence) marketCounts[evaluation.confidence] += 1;
       if (evaluation.stationState) marketCounts[stationCountNames[evaluation.stationState]] += 1;
