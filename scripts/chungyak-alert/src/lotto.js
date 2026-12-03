@@ -417,6 +417,20 @@ function weakAlertOf(best, lotto, cause) {
   return Boolean(bar) && meetsMarginRule(best, bar);
 }
 
+// 저장된 행의 근거 약함·큰 마진 알림 표시(판별 근거의 WEAK_ALERT_MARK, src/notion-store.js의 weakEvidenceAlert)를 지금 설정으로 다시 본다.
+// 이번 실행에서 다시 판정하지 않은 행(carriedStatus)과 조회 실패로 이전 판정을 유지하는 행(keepPreviousLotto)이 쓴다.
+// - 지금 설정의 기준(weakAlertBar)이 없으면(꺼짐, 설정 오류) 표시가 있어도 알림 대상이 아니다.
+// - 저장된 안전 마진(margin)과 마진율(marginRate)이 있으면 각각 지금 기준 이상이어야 한다. 기준을 올렸으면 예전 표시로 알리지 않는다.
+// - 값이 없으면(옛 행, 조회 실패로 값을 쓰지 않은 행) 표시만 본다.
+export function storedWeakAlert(row, lotto) {
+  if (row?.weakEvidenceAlert !== true) return false;
+  const bar = weakAlertBar(lotto);
+  if (!bar) return false;
+  if (Number.isFinite(row.margin) && row.margin < bar.minMarginManwon) return false;
+  if (Number.isFinite(row.marginRate) && row.marginRate < bar.minMarginRate) return false;
+  return true;
+}
+
 // 조회 실패로 낮아진 신뢰도를 되돌려 판정했으면 판별 근거 끝에 밝힐 말.
 function lookupNoteOf(best) {
   const level = effectiveConfidence(best);
@@ -836,7 +850,8 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
 // 자료가 없어서 모르는 경우(실거래 표본 부족, 시군구 코드 미매핑, 주택형 없음)는 실패가 아니라 유지하지 않는다. 아니면 로또가 영영 남는다.
 // 시세로 정한 판정은 유지하지 않는다. 신뢰도 하 추정이 만든 아님·확인 필요, 신뢰도 중 이상 추정의 아님·확인 필요,
 // 무순위 반복 공급으로 정한 아님이 모두 그렇다. 약한 추정이 이전 로또를 붙들어 로또가 아닌 공고에 긴급 알림이 가던 것을 없앤다.
-// 이전 판정이 근거 약함·큰 마진 알림 대상이었으면(previousWeakAlert, 저장된 판별 근거로 읽음) 같은 까닭으로 그 표시를 유지한다. 상태는 확인 필요이고 로또로 올리지 않는다.
+// 이전 판정이 근거 약함·큰 마진 알림 대상이었으면(previousWeakAlert) 같은 까닭으로 그 표시를 유지한다. 상태는 확인 필요이고 로또로 올리지 않는다.
+// previousWeakAlert는 저장된 표시를 지금 설정으로 다시 본 값(storedWeakAlert)을 넘긴다. 알림을 껐거나 기준을 저장된 마진보다 올렸으면 false라 유지하지 않는다.
 // 넓혀야 할 같은 단지 창을 이번 실행의 한도·장애로 못 읽은 판정(windowIncomplete)은 기본 창만 본 것이라 아님이어도 다 본 판정이 아니다.
 // 이때는 아님도 유지 대상이다. 넓힌 창을 읽은 실행이 시세로 정하면 그 판정을 따른다.
 export function keepPreviousLotto(evaluation, previousStatus, { previousWeakAlert = false } = {}) {

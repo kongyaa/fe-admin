@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { GRADE, gradeNotice, weakAlertFromStored } from '../src/grade.js';
-import { STATUS, WEAK_ALERT_MARK, badWeakAlertConfig, evaluateLotto, keepPreviousLotto, weakAlertBar } from '../src/lotto.js';
+import { STATUS, WEAK_ALERT_MARK, badWeakAlertConfig, evaluateLotto, keepPreviousLotto, storedWeakAlert, weakAlertBar } from '../src/lotto.js';
 import { isWeakAlert, selectInterest, selectUrgent, selectWeekly } from '../src/main.js';
 import { buildWeeklyMail } from '../src/notify-gmail.js';
 import { WEAK_ALERT_NOTE, WEAK_ALERT_PREFIX, buildKakaoText, buildWeakAlertText } from '../src/notify-kakao.js';
@@ -169,6 +169,27 @@ test('the flag survives in the stored 판별 근거 text, only for a 판정 보�
   assert.equal(parseExistingPage({ id: 'p', properties: {} }).weakEvidenceAlert, false);
   assert.equal(weakAlertFromStored('확인 필요', `x; ${WEAK_ALERT_MARK}`), true);
   assert.equal(weakAlertFromStored('고려', `x; ${WEAK_ALERT_MARK}`), false);
+});
+
+test('a stored weak-evidence flag is re-checked against the current config and the stored margin and rate', () => {
+  const row = { weakEvidenceAlert: true, margin: 30000, marginRate: 0.3 };
+  assert.equal(storedWeakAlert(row, config.lotto), true);
+  // 표시가 없거나 알림을 끈 설정이면 아니다.
+  assert.equal(storedWeakAlert({ ...row, weakEvidenceAlert: false }, config.lotto), false);
+  assert.equal(storedWeakAlert(row, withLotto({ weakEvidenceAlert: { ...config.lotto.weakEvidenceAlert, enabled: false } }).lotto), false);
+  assert.equal(storedWeakAlert(row, withLotto({ weakEvidenceAlert: undefined }).lotto), false);
+  // 기준을 저장된 값보다 올렸으면 아니다. 안전 마진과 마진율을 각각 본다.
+  assert.equal(storedWeakAlert(row, withLotto({ weakEvidenceAlert: { enabled: true, minMarginManwon: 40000, minMarginRate: 0.2 } }).lotto), false);
+  assert.equal(storedWeakAlert(row, withLotto({ weakEvidenceAlert: { enabled: true, minMarginManwon: 10000, minMarginRate: 0.4 } }).lotto), false);
+  // 값이 없으면 표시만 본다. 하나만 있으면 그 값만 본다.
+  assert.equal(storedWeakAlert({ weakEvidenceAlert: true, margin: null, marginRate: null }, config.lotto), true);
+  assert.equal(storedWeakAlert({ weakEvidenceAlert: true, margin: 5000, marginRate: null }, config.lotto), false);
+  assert.equal(storedWeakAlert(null, config.lotto), false);
+  // 저장된 마진율은 새 열과 옛 열(차익률)에서 읽는다.
+  const page = (properties) => parseExistingPage({ id: 'p', properties: { '고유 키': { rich_text: [{ plain_text: '1-1' }] }, ...properties } });
+  assert.equal(page({ 마진율: { number: 0.25 } }).marginRate, 0.25);
+  assert.equal(page({ 차익률: { number: 0.15 } }).marginRate, 0.15);
+  assert.equal(page({}).marginRate, null);
 });
 
 test('a lookup failure keeps a stored weak-evidence alert as 확인 필요 with the flag, like a stored 로또', () => {

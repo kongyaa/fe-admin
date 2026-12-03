@@ -235,7 +235,7 @@ test('error mail escapes kinds and Notion properties skip empty values', () => {
       '접수 종료일': { date: null },
     },
   });
-  assert.deepEqual(parsed, { id: 'p', key: '1-1', lotto: '로또', grade: '로또청약', weakEvidenceAlert: false, urgentDate: THU, end: null, start: null, interest: false, name: '', typeLabel: null, region: null, source: null, link: null, walkMinutes: null, receptionStatus: null, modelPrices: null, judgedArea: null, margin: null, special: null, rank1: null, rank2: null, recommendTrack: null, recommendDate: null, recommendEnd: null });
+  assert.deepEqual(parsed, { id: 'p', key: '1-1', lotto: '로또', grade: '로또청약', weakEvidenceAlert: false, urgentDate: THU, end: null, start: null, interest: false, name: '', typeLabel: null, region: null, source: null, link: null, walkMinutes: null, receptionStatus: null, modelPrices: null, judgedArea: null, margin: null, marginRate: null, special: null, rank1: null, rank2: null, recommendTrack: null, recommendDate: null, recommendEnd: null });
 });
 
 function notionFake(children = []) {
@@ -842,6 +842,30 @@ test('undetermined evaluation keeps an existing 로또 and alerts', async () => 
   assert.equal(h.store.state.upserts[0].evaluation.status, '로또');
   assert.equal(h.kakao.length, 1);
   assert.ok(h.mails.some((mail) => mail.text.includes('molit_http_500')));
+
+  // 저장된 근거 약함·큰 마진 알림 표시도 조회 실패로 유지하되, 지금 설정의 기준으로 다시 본다(합성 값).
+  const weakRow = (extra = {}) => new Map([['7-7', { id: 'x', key: '7-7', lotto: '판별 불가', weakEvidenceAlert: true, margin: 30000, marginRate: 0.3, urgentDate: null, end: THU, ...extra }]]);
+  const withWeak = (setting) => ({ ...runConfig, lotto: { ...runConfig.lotto, weakEvidenceAlert: { ...runConfig.lotto.weakEvidenceAlert, ...setting } } });
+  const runWeak = async (rows, config = runConfig) => {
+    const w = harness({ fetch: fetchApt, store: fakeStore(rows) });
+    w.deps.config = config;
+    await run({ env: w.env, deps: w.deps });
+    return w;
+  };
+  const kept = await runWeak(weakRow());
+  assert.equal(kept.store.state.upserts[0].evaluation.status, '확인 필요');
+  assert.equal(kept.store.state.upserts[0].evaluation.weakEvidenceAlert, true);
+  assert.equal(kept.kakao.length, 1);
+  assert.ok(kept.kakao[0].text.startsWith('[로또 후보·근거 약함]'), kept.kakao[0].text);
+  // 저장된 마진·마진율이 없으면 표시만 본다.
+  assert.equal((await runWeak(weakRow({ margin: null, marginRate: null }))).kakao.length, 1);
+  // 알림을 끈 설정에서는 저장된 표시로 알리지 않는다.
+  const off = await runWeak(weakRow(), withWeak({ enabled: false }));
+  assert.equal(off.kakao.length, 0);
+  assert.notEqual(off.store.state.upserts[0].evaluation.weakEvidenceAlert, true);
+  // 기준을 저장된 안전 마진(3억)이나 마진율(30%)보다 올렸으면 알리지 않는다.
+  assert.equal((await runWeak(weakRow(), withWeak({ minMarginManwon: 40000 }))).kakao.length, 0);
+  assert.equal((await runWeak(weakRow(), withWeak({ minMarginRate: 0.4 }))).kakao.length, 0);
 });
 
 test('dry-run writes and sends nothing and needs only the data key', async () => {

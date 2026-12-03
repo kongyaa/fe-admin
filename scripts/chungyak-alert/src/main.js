@@ -7,7 +7,7 @@ import { createShapeLog, enrichLhNotices, formatShapeLine } from './lh-detail-ma
 import { createAptInfoClient } from './sources/apt-info.js';
 import { createMolitClient, createPresaleClient } from './sources/molit.js';
 import { GRADE, GRADE_COUNT_NAMES, HOLD, HOLD_COUNT_NAMES, appendGradeLine, gradeFromStatus, gradeNotice } from './grade.js';
-import { STATUS, alertPriceCheck, evaluateLotto, keepPreviousLotto } from './lotto.js';
+import { STATUS, alertPriceCheck, evaluateLotto, keepPreviousLotto, storedWeakAlert } from './lotto.js';
 import { restrictedType } from './market-estimate.js';
 import { createFactLookup } from './price-facts.js';
 import { selectStatusUpdates } from './reception.js';
@@ -252,14 +252,15 @@ function carriedGrade(notice, previous, config) {
 
 // 이번 실행에서 판정하지 않은 공고의 상태. 제한 유형은 이전 로또 기록을 되살리지 않는다.
 // 근거 약함·큰 마진 알림 대상은 등급 열에 판정 보류로만 남아 판별 불가로 읽히므로, 판별 근거의 표시로 읽은 값(weakEvidenceAlert)이면 확인 필요로 되살린다.
+// 표시는 지금 설정으로 다시 본다(storedWeakAlert). 알림을 껐거나 기준을 저장된 마진보다 올렸으면 표시가 없는 행처럼 저장된 상태를 쓴다.
 function carriedStatus(notice, previous, config) {
   if (restrictedType(notice, config.market)) return STATUS.OUT_OF_SCOPE;
-  if (previous?.weakEvidenceAlert === true) return STATUS.CHECK;
+  if (storedWeakAlert(previous, config.lotto)) return STATUS.CHECK;
   return previous?.lotto ?? null;
 }
 
-// 이번 실행에서 판정하지 않은 공고가 근거 약함·큰 마진 알림 대상인지. 로또처럼 저장된 값으로 고르게 한다.
-const carriedWeakAlert = (notice, previous, config) => !restrictedType(notice, config.market) && previous?.weakEvidenceAlert === true;
+// 이번 실행에서 판정하지 않은 공고가 근거 약함·큰 마진 알림 대상인지. 로또처럼 저장된 값으로 고르되 지금 설정의 기준을 따른다.
+const carriedWeakAlert = (notice, previous, config) => !restrictedType(notice, config.market) && storedWeakAlert(previous, config.lotto);
 
 // 저장된 행의 청약홈 수집 종류. 유형 라벨로 가른다(src/sources/applyhome.js의 HOUSE_LABELS). 모르면 null이다.
 const STORED_KINDS = { APT: 'apt', 민간사전청약: 'apt', 신혼희망타운: 'apt', 무순위: 'remainder', '불법행위 재공급': 'remainder', 임의공급: 'arbitrary' };
@@ -715,9 +716,9 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
       if (isLhItem(notice) && evaluation.recommendation) counts.lh_recommended += 1;
       if (evaluation.referenceMargin) counts.reference_margin += 1;
       // dry-run도 읽어 둔 행의 이전 상태로 같은 보호를 적용해 일반 실행과 건수가 같게 한다.
-      // 근거 약함·큰 마진 알림 대상이었던 공고도 조회 실패 하나로 알림이 사라지지 않게 같은 규칙으로 둔다.
+      // 근거 약함·큰 마진 알림 대상이었던 공고도 조회 실패 하나로 알림이 사라지지 않게 같은 규칙으로 둔다. 저장된 표시는 지금 설정으로 다시 본다.
       const before = previous ?? dryRunRows?.get(notice.key);
-      evaluation = keepPreviousLotto(evaluation, before?.lotto, { previousWeakAlert: before?.weakEvidenceAlert === true });
+      evaluation = keepPreviousLotto(evaluation, before?.lotto, { previousWeakAlert: storedWeakAlert(before, config.lotto) });
       // 청약 등급은 내부 판정에서 파생한 값이다. 알림과 이전 로또 유지는 위의 판정(status)만 본다. 역 도보(분)은 저장된 행의 값이다.
       const graded = gradeNotice({ evaluation, notice, walkMinutes: (previous ?? dryRunRows?.get(notice.key))?.walkMinutes ?? null, config });
       evaluation = { ...evaluation, grade: graded.grade, gradeDetail: graded.detail, holdCode: graded.holdCode ?? null, holdSub: graded.holdSub ?? null, reason: appendGradeLine(evaluation.reason, graded.line) };

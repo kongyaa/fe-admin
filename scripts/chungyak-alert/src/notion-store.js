@@ -180,6 +180,8 @@ export function parseExistingPage(page) {
     modelPrices: (props[P.modelPrices]?.rich_text ?? []).map((part) => part.plain_text).join('') || null,
     judgedArea: finiteNumber(props[P.judgedArea]?.number),
     margin: finiteNumber(props[P.margin]?.number ?? props[LEGACY.margin]?.number),
+    // 분양가 대비 비율(0.25 = 25%). 저장된 근거 약함·큰 마진 알림 표시를 지금 기준으로 다시 볼 때 쓴다(src/lotto.js의 storedWeakAlert).
+    marginRate: finiteNumber(props[P.marginRate]?.number ?? props[LEGACY.marginRate]?.number),
     // LH 행의 접수 시작일을 믿을 수 있는지 가르는 데 쓴다(src/reception.js).
     special: props[P.special]?.date?.start?.slice(0, 10) ?? null,
     rank1: props[P.rank1]?.date?.start?.slice(0, 10) ?? null,
