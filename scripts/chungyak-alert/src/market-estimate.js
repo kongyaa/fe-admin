@@ -347,19 +347,32 @@ const isNewRow = (row, subject) => {
   return year !== null && Number.isFinite(row.buildYear) && row.buildYear >= year - 1;
 };
 
-// 입주 전 공고에서 같은 지번의 옛 건물 매매인지. 입주 예정월이 오늘 뒤이고 건축년도가 입주 예정 연도 - 1 미만인 매매다(분양권·입주권은 남긴다).
+// 옛 건물로 볼 최소 연식(년). 리모델링은 준공 15년, 재건축은 30년이 지나야 하므로 입주 예정 연도보다 이만큼 이상 앞서 지은 건물만 헐린 옛 건물일 수 있다.
+export const OLD_BUILDING_MIN_AGE_YEARS = 15;
+const oldBuildingMinAge = (market) => {
+  const value = market?.sameComplex?.oldBuildingMinAgeYears;
+  return Number.isInteger(value) && value >= 2 ? value : OLD_BUILDING_MIN_AGE_YEARS;
+};
+
+// 입주 전 공고에서 같은 지번의 옛 건물 매매인지. 입주 예정월이 오늘 뒤이고, 건축년도가 입주 예정 연도보다 oldBuildingMinAgeYears(15년) 이상 앞선 매매다
+// (분양권·입주권은 남긴다). 무순위·재공급·임의공급의 입주 예정월은 이미 지은 단지에서도 당첨자 입주 달이라 오늘 뒤일 수 있다.
+// 그런 단지의 매매(입주 예정 연도보다 몇 해 앞서 지은 공고 단지 자신)는 옛 건물이 아니다.
 const isPreCompletionSale = (row, subject) => {
   const year = moveInYearOf(subject);
-  return subject.beforeMoveIn === true && year !== null && !row.presale && Number.isFinite(row.buildYear) && row.buildYear < year - 1;
+  if (subject.beforeMoveIn !== true || year === null || row.presale || !Number.isFinite(row.buildYear)) return false;
+  const minAge = Number.isInteger(subject.oldBuildingMinAge) ? subject.oldBuildingMinAge : OLD_BUILDING_MIN_AGE_YEARS;
+  return row.buildYear <= year - minAge;
 };
 
 // 공고 단지의 같은 단지 거래. 매매, 분양권, 입주권을 모두 합치는 곳은 여기뿐이다.
 // 입주 전 공고는 같은 지번에 있던 옛 건물의 매매(isPreCompletionSale)를 뺀다.
 // 공고 위치(법정동·읍면)를 모르면 이름의 부분 일치는 새 거래 행(isNewRow)에만 쓰고, 이름 일치는 블록·단지 표시(blockTokens)가 같을 때만 받는다.
+// 같은 단지 거래에서 위치를 가져온 공고(adoptLocality, subject.adopted)도 이름 일치는 블록·단지 표시가 같을 때만 받는다.
+// 블록 주소의 공고는 같은 동에 다른 블록 단지가 붙어 있어, 가져온 동으로 이름 일부 일치를 열면 다른 블록이 섞인다.
 export function sameComplexRows(rows, subject, area, { market, lotto }) {
   const place = subjectLocality(subject);
   const known = Boolean(finestPlace(place));
-  const blocks = known ? null : blockTokens(subject.name);
+  const blocks = known && subject.adopted !== true ? null : blockTokens(subject.name);
   const nameRule = {
     minLength: market.sameComplex.minNameLength,
     minDistinctive: market.sameComplex.minDistinctiveLength,
@@ -374,6 +387,7 @@ export function sameComplexRows(rows, subject, area, { market, lotto }) {
       if (blockTokens(row.aptName) !== blocks) return false;
       return sameName(subject.name, row.aptName, { ...nameRule, allowSubstring: isNewRow(row, subject) });
     }
+    if (blocks !== null && blockTokens(row.aptName) !== blocks) return false;
     // 포함 관계는 같은 곳임을 아는 행에만 쓴다. 다른 읍의 리만 적힌 행이 이름 일부로 묶이지 않게 한다.
     return sameName(subject.name, row.aptName, { ...nameRule, allowSubstring: sharesPlace(place, rowPlace) });
   });
@@ -804,9 +818,10 @@ export function normalizeMoveIn(value) {
   return month >= 1 && month <= 12 ? `${match[1]}-${String(month).padStart(2, '0')}` : null;
 }
 
-// moveIn은 입주 예정월, today는 판정일(YYYY-MM-DD)이다. 입주 예정월이 판정일의 달보다 뒤면 입주 전(beforeMoveIn)이다.
+// moveIn은 입주 예정월, today는 판정일(YYYY-MM-DD, YYYYMMDD도 읽는다)이다. 둘 다 'YYYY-MM'으로 맞춘 뒤 입주 예정월이 판정일의 달보다 뒤면 입주 전(beforeMoveIn)이다.
 export function buildSubject({ name, builder, umd, village = null, jibun, walkMinutes = null, moveIn = null, today = null, market }) {
   const moveInYm = normalizeMoveIn(moveIn);
+  const todayYm = today ? normalizeMoveIn(today) : null;
   return {
     name,
     builder,
@@ -815,7 +830,8 @@ export function buildSubject({ name, builder, umd, village = null, jibun, walkMi
     jibun: jibun ?? null,
     moveIn: moveInYm,
     moveInYear: moveInYm ? Number(moveInYm.slice(0, 4)) : null,
-    beforeMoveIn: Boolean(moveInYm && today && moveInYm > String(today).slice(0, 7)),
+    beforeMoveIn: Boolean(moveInYm && todayYm && moveInYm > todayYm),
+    oldBuildingMinAge: oldBuildingMinAge(market),
     brandTier: brandTier({ name, builder }, market.adjustment.brand),
     // 공고 단지는 입주 전이므로 신축으로 본다.
     ageYears: 0,
