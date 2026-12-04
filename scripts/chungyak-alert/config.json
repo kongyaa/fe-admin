@@ -19,10 +19,12 @@
   "excludeRental": true,
   "rentalKeywords": ["임대", "행복주택", "국민임대", "영구임대", "공공임대", "매입임대", "전세임대", "분양전환", "장기전세"],
   "rentalExceptKeywords": ["토지임대부"],
-  "rentalNameKeywordsNote": "분양 유형 라벨(청약홈 APT 등)이어도 공고 이름이 임대 공고면 뺀다(src/rental.js). rentalNameKeywords는 그것만으로 임대, rentalNameConditionalKeywords는 rentalNameMarkers가 함께 있을 때만 임대, rentalNameVetoKeywords가 있으면 임대로 보지 않는다.",
+  "rentalNameKeywordsNote": "분양 유형 라벨(청약홈 APT 등)이어도 공고 이름이 임대 공고면 뺀다(src/rental.js). rentalNameKeywords는 그것만으로 임대(거부어보다 먼저), rentalNameHousingKeywords는 rentalNameHousingMarkers와 함께면 임대, rentalNameConditionalKeywords는 rentalNameMarkers가 함께 있을 때만 임대, rentalNameVetoKeywords가 있으면 조건어 규칙으로는 임대로 보지 않는다.",
   "rentalNameKeywords": ["임차인모집"],
   "rentalNameConditionalKeywords": ["공공임대", "분양전환", "임대주택"],
   "rentalNameMarkers": ["임차인", "임대 입주자", "임대주택 입주자모집"],
+  "rentalNameHousingKeywords": ["공공임대", "임대주택"],
+  "rentalNameHousingMarkers": ["입주자모집"],
   "rentalNameVetoKeywords": ["잔여", "일반분양", "일반공급", "부지", "분양전환가능"],
   "lh": {
     "lookaheadDays": 90,

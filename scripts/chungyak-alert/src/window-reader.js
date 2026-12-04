@@ -70,6 +70,8 @@ export function createWindowReader({ getTrades, getPresale, maxCalls, budgetMs, 
     async read(codes, months, { trades = true } = {}) {
       if (months.length === 0) return [];
       const plan = codes.map((code) => ({ code, months: monthsForCode(code, months) })).filter((item) => item.months.length > 0);
+      // 코드가 있는데 그 코드가 쓰이던 달이 하나도 없으면 읽은 것이 아니다. 빈 결과(거래 0건)로 돌려주지 않고 null(못 읽음)이다.
+      if (codes.length > 0 && plan.length === 0) return null;
       const keys = [...new Set(plan.flatMap(({ code, months: valid }) => valid.flatMap((ym) => [...(trades ? [keyOf('t', code, ym)] : []), keyOf('p', code, ym)])))];
       const missing = keys.filter((key) => !cache.has(key));
       if (missing.length > 0) {
