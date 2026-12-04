@@ -1,7 +1,7 @@
 // 거래사례 비교 방식의 시세와 안전 마진 계산. 외부 호출과 파일 입출력이 없는 순수 함수만 둔다.
 // 금액은 만원, 단가는 만원/㎡다. 계수의 의미는 docs/SETUP.md의 10장을 참고한다.
 import { median } from './util.js';
-import { monthsForCode } from './sgg-codes.js';
+import { monthsForCode, reformPartners } from './sgg-codes.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DAYS_PER_MONTH = 30.4375;
@@ -328,9 +328,17 @@ export function localityFormat(text) {
 }
 
 // 단지명의 블록·단지·차수 표시(A51-1, A-12BL → a12, 3블록 → b3, 1단지 → d1, 2차·Ⅱ·끝의 숫자 → p2). 공백을 빼고 소문자로 본다.
-// 블록·단지 표시는 괄호 안도 보지만 차수는 괄호 밖에서만 읽는다. 같은 이름의 다른 차수 단지('포레나'와 '포레나2차')를 같은 단지로 보지 않게 한다.
-const SUPPLY_ROUND = /(무순위|사후|잔여세대|잔여|임의공급|재공급|추가모집|추가)\d{1,2}차/g;
-export function blockTokens(name) {
+// 블록·단지 표시는 괄호 안도 본다. 차수는 공고 이름에서는 괄호 밖에서만 읽고(괄호의 '(9차)'는 공급 차수), 거래 단지명(parenPhase)은
+// 괄호 안도 읽는다(국토부 '검단센트럴포레나(2차)'). 같은 이름의 다른 차수 단지('포레나'와 '포레나2차')를 같은 단지로 보지 않게 한다.
+// 공급 차수('무순위 14차', '무순위(사후) 3차', '2차 무순위', '제2차 임의공급', '계약취소주택 3차')는 단지 차수가 아니라 뺀다.
+const SUPPLY_WORDS = '무순위|사후|잔여세대|잔여|임의공급|재공급|추가모집|추가|계약취소주택|계약취소|취소주택|취소분';
+const PAREN = String.raw`(?:\([^)]*\))*`;
+const SUPPLY_ROUND = new RegExp(String.raw`(?:${SUPPLY_WORDS})${PAREN}\d{1,2}차|\d{1,2}차${PAREN}(?:${SUPPLY_WORDS})|제\d{1,2}차`, 'g');
+// 영문 로마 숫자(II, III, IV)도 차수다. 앞뒤가 영문자가 아닐 때만 본다.
+const ASCII_ROMAN = { ii: '2', iii: '3', iv: '4' };
+// 거래 단지명의 블록 표시 읽기(괄호 안 차수도 읽음).
+const ROW_NAME = { parenPhase: true };
+export function blockTokens(name, { parenPhase = false } = {}) {
   let text = compact(name).replace(DASHES, '-');
   const tokens = [];
   text = text.replace(/(?<![a-z])([a-z]{1,2})-?(\d{1,3}(?:-\d{1,2})?)(?![0-9-]|단지)/g, (all, letters, number) => {
@@ -341,8 +349,8 @@ export function blockTokens(name) {
     tokens.push(`${kind === '단지' ? 'd' : 'b'}${number}`);
     return ' ';
   });
-  // 차수는 괄호 밖에서만 읽고, 공급 차수('(9차)', '무순위 14차', '임의공급2차')는 단지 차수가 아니라 뺀다.
-  const outside = text.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(SUPPLY_ROUND, ' ');
+  const stripped = text.replace(SUPPLY_ROUND, ' ').replace(/(?<![a-z])(iii|ii|iv)(?![a-z])/g, (all) => ASCII_ROMAN[all]);
+  const outside = parenPhase ? stripped.replace(/[()[\]]/g, ' ') : stripped.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ');
   const phases = [...outside.matchAll(/(\d{1,2})차/g)].map((match) => `p${match[1]}`);
   const trailing = /[가-힣a-z](\d{1,2})$/.exec(outside.replace(/(\d{1,2})차/g, ' ').trim());
   tokens.push(...phases, ...(trailing ? [`p${trailing[1]}`] : []));
@@ -403,14 +411,14 @@ export function sameComplexRows(rows, subject, area, { market, lotto }) {
       if (subject.umdUnverified !== true) return false;
       const name = normalizeComplexName(subject.name);
       return name.length >= nameRule.minLength && distinctiveLength(name, nameRule.brand) >= nameRule.minDistinctive
-        && blockTokens(row.aptName) === blockTokens(subject.name) && sameName(subject.name, row.aptName, { ...nameRule, allowSubstring: false });
+        && blockTokens(row.aptName, ROW_NAME) === blockTokens(subject.name) && sameName(subject.name, row.aptName, { ...nameRule, allowSubstring: false });
     }
     if (subject.jibun && row.jibun && subject.jibun === row.jibun && sameFinestPlace(place, rowPlace)) return true;
     if (!known) {
-      if (blockTokens(row.aptName) !== blocks) return false;
+      if (blockTokens(row.aptName, ROW_NAME) !== blocks) return false;
       return sameName(subject.name, row.aptName, { ...nameRule, allowSubstring: isNewRow(row, subject) });
     }
-    if (blocks !== null && blockTokens(row.aptName) !== blocks) return false;
+    if (blocks !== null && blockTokens(row.aptName, ROW_NAME) !== blocks) return false;
     // 포함 관계는 같은 곳임을 아는 행에만 쓴다. 다른 읍의 리만 적힌 행이 이름 일부로 묶이지 않게 한다.
     return sameName(subject.name, row.aptName, { ...nameRule, allowSubstring: sharesPlace(place, rowPlace) });
   });
@@ -1191,7 +1199,11 @@ export async function readTradesFor(getTrades, { codes, fallbackCode = null }, m
     return { rows: [], codes, crossWard: false };
   }
   if (codes.length === 1) return { rows: all, codes, crossWard: false };
-  const matching = byCode.filter((item) => rowsHaveSubjectPlace(item.rows, subject) === true);
+  // 인천 개편 전후 코드(폐지 코드 ↔ 새 코드)는 한 곳의 거래가 달에 따라 나뉜 것이라 한쪽에 공고 동이 나오면 짝 코드도 함께 쓴다.
+  // 짝을 빼면 넓힌 창이 짝 코드의 달을 모두 걸러 빈 결과가 된다.
+  const hit = new Set(byCode.filter((item) => rowsHaveSubjectPlace(item.rows, subject) === true).map((item) => item.code));
+  for (const code of [...hit]) for (const partner of reformPartners(code)) if (codes.includes(partner)) hit.add(partner);
+  const matching = byCode.filter((item) => hit.has(item.code));
   if (matching.length > 0) return { rows: mergeCodeRows(matching.map((item) => item.rows)), codes: matching.map((item) => item.code), crossWard: false };
   return { rows: all, codes, crossWard: rowsHaveSubjectPlace(all, subject) === false };
 }

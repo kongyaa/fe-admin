@@ -56,7 +56,7 @@ test('blockTokens reads phase marks: N차, roman numerals and a trailing number'
   assert.equal(blockTokens('고촌센트럴자이(9차)'), '');
   assert.equal(blockTokens('합성센트럴 무순위 14차'), '');
   assert.equal(blockTokens('합성센트럴 임의공급 2차'), '');
-  assert.equal(blockTokens('합성센트럴 2차 무순위(사후)(3차)'), 'p2');
+  assert.equal(blockTokens('합성센트럴2차 아파트 무순위(사후)(3차)'), 'p2');
   // 블록·단지 표시는 예전과 같다.
   assert.equal(blockTokens('파주운정3 A-12BL'), 'a12');
   assert.equal(blockTokens('합성단지2단지'), 'd2');
@@ -152,8 +152,8 @@ test('rental-by-name: 임차인모집 alone, other rental words only with a rent
   assert.equal(rule('이천시 장호원읍 5년 공공건설임대주택(카사펠리스이천) 임차인모집'), 'name_strong');
   // 규칙대로면 임대 표시(임차인, 임대 입주자, 임대주택 입주자모집)가 없어 분양으로 남는다. 4차 보정 보고서에 적었다.
   assert.equal(rule('군포대야미지구 A-1블록 6년 분양전환공공임대주택(본청약)'), null);
-  // 거부어는 임차인모집보다 먼저다.
-  assert.equal(rule('합성 공공임대 잔여세대 임차인모집'), null);
+  // 임차인모집은 거부어보다 먼저다(5차 보정).
+  assert.equal(rule('합성 공공임대 잔여세대 임차인모집'), 'name_strong');
 });
 
 // ---- 7. 입주 전 옛 건물: 처음 분양과 반복 공급 ----

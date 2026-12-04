@@ -76,13 +76,27 @@ export function monthsForCode(code, months) {
   return months;
 }
 
+// 개편 전후로 이어진 코드 쌍(폐지 코드 ↔ 새 코드). 한 곳의 거래가 달에 따라 두 코드에 나뉘어 있으므로 함께 쓰거나 함께 뺀다
+// (src/market-estimate.js의 readTradesFor). 개편과 무관한 코드는 빈 목록이다.
+const REFORM_LINKS = new Map();
+for (const table of [SUCCESSORS.인천, PREDECESSORS.인천]) {
+  for (const [name, linked] of Object.entries(table)) {
+    const own = CODES.인천[name];
+    for (const code of linked) {
+      REFORM_LINKS.set(own, [...new Set([...(REFORM_LINKS.get(own) ?? []), code])]);
+      REFORM_LINKS.set(code, [...new Set([...(REFORM_LINKS.get(code) ?? []), own])]);
+    }
+  }
+}
+export const reformPartners = (code) => REFORM_LINKS.get(code) ?? [];
+
 const linkedCodes = (region, name) => SUCCESSORS[region]?.[name] ?? PREDECESSORS[region]?.[name] ?? null;
 
 // 시도 없이 시군 이름으로 시작하거나 시군 이름이 낱말 앞에 붙은 주소("김포 풍무역세권…", "파주메디컬클러스터…", "고양창릉 S-5")의 시군.
 // 시와 군만 본다(구 이름은 시도마다 겹친다). 구로 나뉜 시(수원, 성남, 안양, 안산, 고양, 용인 등)도 본다.
 // 첫 낱말(시도 뒤 첫 낱말)만 본다. 뒤 낱말은 동·도로명(시흥동, 하남대로)일 수 있어서다.
-// 이름 줄기(김포, 파주)가 2자 이상이고 낱말이 그 줄기로 시작하면 그 시군이다. 줄기 바로 뒤가 동·리·로·대로·길이면
-// 동이나 도로 이름(양평동, 이천로, 과천대로)이라 받지 않는다. 가장 긴 줄기를 고른다(남양주 > 양주). 결과는 { index, name }이고 없으면 null이다.
+// 이름 줄기(김포, 파주)가 2자 이상이고 낱말이 그 줄기로 시작하면 그 시군이다. 줄기 뒤가 동·리·로·대로·길로 끝나면
+// 동이나 도로 이름(양평동, 이천로, 과천대로)이라 받지 않는다(지구 이름 화성동탄2, 용인동백은 받는다). 가장 긴 줄기를 고른다(남양주 > 양주). 결과는 { index, name }이고 없으면 null이다.
 function findCityToken(tokens, table, wards) {
   const keys = [
     ...Object.keys(table).filter((key) => !key.includes(' ') && /(시|군)$/.test(key) && key.length >= 3),
@@ -101,7 +115,8 @@ function findCityToken(tokens, table, wards) {
 }
 
 // 시군 줄기 뒤에 오면 동·리·도로 이름인 말.
-const NOT_CITY_TAIL = /^(동|리|로|대로|길)/;
+// 낱말이 그 말로 끝날 때만 본다(화성동, 용인로). 화성동탄2, 용인동백, 평택동삭 같은 지구 이름은 시군이다.
+const NOT_CITY_TAIL = /^(동|리|로|대로|길)(\d+가)?$/;
 
 // 구로 나뉜 시의 구 코드들. 표의 `시 구` 키에서 만든다(예: 부천시 → 원미구, 소사구, 오정구 코드).
 const childCodesOf = (table) => {

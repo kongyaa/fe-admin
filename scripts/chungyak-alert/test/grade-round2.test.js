@@ -116,17 +116,18 @@ test('readTradesFor picks the codes that hold the repaired 법정동 and drops t
   const byCode = {
     28260: [trade('청라동'), trade('청라동', { floor: 9 })],
     28275: [trade('청라동'), trade('청라동', { floor: 12 })],
-    28290: [trade('당하동')],
+    28290: [trade('당하동', { floor: 3 })],
   };
   const asked = {};
   const getTrades = async (code, months) => { asked[code] = months; return byCode[code]; };
   const read = await readTradesFor(getTrades, { codes: ['28260', '28275', '28290'] }, ['202610', '202606'], { umd: '청라1동' });
-  assert.deepEqual(read.codes, ['28260', '28275']);
+  // 28290(검단구)은 동이 없지만 서구 옛 코드(28260)와 한 묶음이라 함께 남는다(5차 보정).
+  assert.deepEqual(read.codes, ['28260', '28275', '28290']);
   // 폐지된 서구 코드는 개편 전 달만, 새 코드는 개편 달부터만 읽는다.
   assert.deepEqual(asked, { 28260: ['202606'], 28275: ['202610'], 28290: ['202610'] });
   assert.equal(read.crossWard, false);
   // 옛 코드와 새 코드에 같은 거래가 있으면 한 번만 센다. 층이 다르면 다른 거래다.
-  assert.deepEqual(read.rows.map((row) => row.floor), [5, 9, 12]);
+  assert.deepEqual(read.rows.map((row) => row.floor), [5, 9, 12, 3]);
   // 거래일·금액이 없는 행은 같은 거래인지 몰라 그대로 둔다.
   assert.equal(mergeCodeRows([[{ code: 1 }], [{ code: 1 }]]).length, 2);
 });
