@@ -131,14 +131,15 @@ test('findCityToken reads only the first token, ward-split cities resolve to the
 
 // ---- 8. 인천 개편 전후 코드 ----
 
-test('a new-address 인천 notice reads the predecessor code for months before 2026-07 and its own code from 2026-07', async () => {
+test('a new-address 인천 notice reads the predecessor code for months before 2026-07 and its own code for every month', async () => {
   const notice = apt({ region: '인천', address: '인천광역시 검단구 당하동 1', name: '합성검단단지' });
   const rows = [...sale(5, { aptName: '합성검단단지', umd: '당하동', jibun: '1', month: '202606' }), ...sale(5, { aptName: '비교단지', umd: '당하동', jibun: '7', month: '202610' })];
   const { base } = await evaluateIn(notice, rows);
   const byCode = new Map();
   for (const [code, ...months] of base.asked) byCode.set(code, [...(byCode.get(code) ?? []), ...months]);
   assert.ok(byCode.get('28260').every((ym) => ym < '202607'), byCode.get('28260').join());
-  assert.ok(byCode.get('28290').every((ym) => ym >= '202607'), byCode.get('28290').join());
+  // 새 코드는 개편 전 달도 읽는다(국토부가 개편 전 거래도 새 코드로 준다, 6차 보정).
+  assert.ok(byCode.get('28290').includes('202606') && byCode.get('28290').includes('202610'), byCode.get('28290').join());
   assert.ok(byCode.get('28260').includes('202606'));
 });
 

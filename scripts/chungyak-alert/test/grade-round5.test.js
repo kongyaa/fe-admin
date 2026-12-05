@@ -36,11 +36,12 @@ test('a window read whose codes were all filtered out by month is not a successf
     getPresale: async () => { calls += 1; return { rows: [], ok: true }; },
     maxCalls: 100, budgetMs: 60000,
   });
-  // 28290(검단구)은 2026-07부터, 28260(옛 서구)은 2026-06까지만 쓰인 코드다.
-  assert.equal(await reader.read(['28290'], ['202601', '202602']), null);
-  assert.equal(await reader.read(['28260'], ['202608'], { trades: false }), null);
+  // 28260(옛 서구)은 2026-06까지만 읽는 코드다.
+  assert.equal(await reader.read(['28260'], ['202608', '202609']), null);
+  assert.equal(await reader.read(['28260', '28140'], ['202608'], { trades: false }), null);
   assert.equal(calls, 0);
-  // 쓰이던 달이 하나라도 있으면 읽고, 거래가 없으면 빈 결과다.
+  // 쓰이던 달이 하나라도 있으면 읽고, 거래가 없으면 빈 결과다. 새 코드(28290)는 개편 전 달도 읽는다.
+  assert.deepEqual(await reader.read(['28290'], ['202601', '202602']), []);
   assert.deepEqual(await reader.read(['28290', '28260'], ['202601', '202608']), []);
   assert.deepEqual(await reader.read([], ['202601']), []);
 });

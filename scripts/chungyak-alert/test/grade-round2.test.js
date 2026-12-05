@@ -72,14 +72,14 @@ test('the abolished 인천 중구·동구·서구 read their own code plus the s
   assert.deepEqual(resolveAddress('인천광역시 동구 송림동 1').codes, ['28140', '28125']);
   assert.equal(resolveAddress('인천광역시 서구 청라동 1').fallbackCode, null);
   assert.equal(resolveAddress('인천광역시 서구 청라동 1').umd, '청라동');
-  // 새 구 주소는 새 코드와 이어받은 옛 코드를 함께 담는다(4차 보정). 옛 코드는 2026-07 전 달만, 새 코드는 2026-07부터 읽는다.
+  // 새 구 주소는 새 코드와 이어받은 옛 코드를 함께 담는다(4차 보정). 옛 코드는 2026-07 전 달만 읽고, 새 코드는 모든 달을 읽는다(6차 보정).
   assert.deepEqual(resolveAddress('인천광역시 서해구 청라동 1').codes, ['28275', '28260']);
   assert.deepEqual(resolveAddress('인천광역시 검단구 당하동 1').codes, ['28290', '28260']);
   assert.deepEqual(resolveAddress('인천광역시 제물포구 송림동 1').codes, ['28125', '28110', '28140']);
   assert.deepEqual(resolveAddress('인천광역시 영종구 운서동 1').codes, ['28155', '28110']);
   assert.equal(resolveAddress('인천광역시 검단구 당하동 1').fallbackCode, null);
   assert.deepEqual(monthsForCode('28260', ['202605', '202606', '202607', '202608']), ['202605', '202606']);
-  assert.deepEqual(monthsForCode('28290', ['202605', '202606', '202607', '202608']), ['202607', '202608']);
+  assert.deepEqual(monthsForCode('28290', ['202605', '202606', '202607', '202608']), ['202605', '202606', '202607', '202608']);
   assert.deepEqual(monthsForCode('28177', ['202605', '202608']), ['202605', '202608']);
 });
 
@@ -123,8 +123,8 @@ test('readTradesFor picks the codes that hold the repaired 법정동 and drops t
   const read = await readTradesFor(getTrades, { codes: ['28260', '28275', '28290'] }, ['202610', '202606'], { umd: '청라1동' });
   // 28290(검단구)은 동이 없지만 서구 옛 코드(28260)와 한 묶음이라 함께 남는다(5차 보정).
   assert.deepEqual(read.codes, ['28260', '28275', '28290']);
-  // 폐지된 서구 코드는 개편 전 달만, 새 코드는 개편 달부터만 읽는다.
-  assert.deepEqual(asked, { 28260: ['202606'], 28275: ['202610'], 28290: ['202610'] });
+  // 폐지된 서구 코드는 개편 전 달만 읽고, 새 코드는 개편 전 달도 읽는다(6차 보정).
+  assert.deepEqual(asked, { 28260: ['202606'], 28275: ['202610', '202606'], 28290: ['202610', '202606'] });
   assert.equal(read.crossWard, false);
   // 옛 코드와 새 코드에 같은 거래가 있으면 한 번만 센다. 층이 다르면 다른 거래다.
   assert.deepEqual(read.rows.map((row) => row.floor), [5, 9, 12, 3]);

@@ -64,19 +64,20 @@ const PREDECESSORS = {
   인천: { 제물포구: ['28110', '28140'], 영종구: ['28110'], 서해구: ['28260'], 검단구: ['28260'] },
 };
 
-// 개편 기준 달(YYYYMM). 폐지 코드는 이 달 전의 거래만, 새 코드는 이 달부터의 거래만 읽는다(monthsForCode).
+// 개편 기준 달(YYYYMM). 폐지 코드는 이 달 전의 거래만 읽는다(monthsForCode). 새 코드는 모든 달을 읽는다.
+// 국토부 실거래 API는 개편 전 달의 거래도 새 코드로 준다(2026-12 백테스트: 새 코드를 개편 달부터만 읽자 2026-07 전 공고의
+// 서구·중구 거래가 통째로 사라졌다. 4차 보정의 달 나누기는 개편 전 거래가 옛 코드에만 있다고 본 것이었다).
+// 옛 코드와 새 코드에 같은 거래가 있으면 mergeCodeRows가 한 번만 센다.
 export const INCHEON_REFORM_MONTH = '202607';
 const RETIRED_CODES = new Set(['28110', '28140', '28260']);
-const REFORM_NEW_CODES = new Set(['28125', '28155', '28275', '28290']);
 
-// 코드로 읽을 달. 인천 폐지 코드는 개편 전 달만, 새 코드는 개편 달부터만 남긴다. 다른 코드는 그대로다. months는 'YYYYMM' 목록이다.
+// 코드로 읽을 달. 인천 폐지 코드는 개편 전 달만 남긴다. 새 코드와 다른 코드는 그대로다. months는 'YYYYMM' 목록이다.
 export function monthsForCode(code, months) {
   if (RETIRED_CODES.has(code)) return months.filter((ym) => String(ym) < INCHEON_REFORM_MONTH);
-  if (REFORM_NEW_CODES.has(code)) return months.filter((ym) => String(ym) >= INCHEON_REFORM_MONTH);
   return months;
 }
 
-// 개편 전후로 이어진 코드 쌍(폐지 코드 ↔ 새 코드). 한 곳의 거래가 달에 따라 두 코드에 나뉘어 있으므로 함께 쓰거나 함께 뺀다
+// 개편 전후로 이어진 코드 쌍(폐지 코드 ↔ 새 코드). 한 곳의 거래가 두 코드에 걸쳐 있으므로 함께 쓰거나 함께 뺀다
 // (src/market-estimate.js의 readTradesFor). 개편과 무관한 코드는 빈 목록이다.
 const REFORM_LINKS = new Map();
 for (const table of [SUCCESSORS.인천, PREDECESSORS.인천]) {
@@ -142,7 +143,7 @@ const WARDS = new Map(Object.entries(CODES).map(([name, table]) => [name, childC
 // 공백 단위 토큰이 키와 정확히 같을 때만 매핑한다. 서구가 강서구에 걸리지 않는다.
 // 특례시(화성특례시)는 시로 읽는다. 시도로 시작하지 않아도 표의 시군 이름이 앞에 오거나 낱말 앞에 붙어 있으면 그 시군이다(findCityToken).
 // 폐지된 인천 중구·동구·서구는 옛 코드와 뒤를 잇는 코드를 모두 담는다(SUCCESSORS). 새 구(제물포·영종·서해·검단)는 새 코드와 옛 코드를 담는다(PREDECESSORS).
-// 옛 코드는 2026-07 전 달만, 새 코드는 2026-07부터의 달만 읽는다(monthsForCode).
+// 옛 코드는 2026-07 전 달만 읽고, 새 코드는 개편 전 달도 읽는다(monthsForCode).
 // 법정동·읍·면은 지번 주소 자리에서만 읽는다: 시군구 바로 뒤 낱말, 뒤에 지번(숫자, 산, 일원·일대·번지)이나 리가 오는 낱말, 괄호 안 첫 낱말.
 // 단지명·도로명 주소 속 낱말("e편한세상 강동 프레스티지원"의 강동)은 법정동으로 읽지 않는다.
 const UMD = /^[가-힣0-9]+(동|읍|면|가)$/;
