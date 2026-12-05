@@ -1199,7 +1199,7 @@ export async function readTradesFor(getTrades, { codes, fallbackCode = null }, m
     return { rows: [], codes, crossWard: false };
   }
   if (codes.length === 1) return { rows: all, codes, crossWard: false };
-  // 인천 개편 전후 코드(폐지 코드 ↔ 새 코드)는 한 곳의 거래가 달에 따라 나뉜 것이라 한쪽에 공고 동이 나오면 짝 코드도 함께 쓴다.
+  // 인천 개편 전후 코드(폐지 코드 ↔ 새 코드)는 한 곳의 거래가 두 코드에 걸친 것이라 한쪽에 공고 동이 나오면 짝 코드도 함께 쓴다.
   // 짝을 빼면 넓힌 창이 짝 코드의 달을 모두 걸러 빈 결과가 된다.
   const hit = new Set(byCode.filter((item) => rowsHaveSubjectPlace(item.rows, subject) === true).map((item) => item.code));
   for (const code of [...hit]) for (const partner of reformPartners(code)) if (codes.includes(partner)) hit.add(partner);
