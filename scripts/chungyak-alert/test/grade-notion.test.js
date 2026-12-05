@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { GRADE_COLORS } from '../src/grade.js';
 import { buildProperties, createNotionStore, parseExistingPage } from '../src/notion-store.js';
 
 // 청약 등급 열의 이름 변경과 선택지 색, 쓰기와 읽기. Notion 가짜는 속성 이름 변경(id 유지)과 선택지 교체를 흉내 낸다.
 const THU = '2026-11-05';
 const noSleep = async () => {};
-const GRADES = ['로또청약', '고려', '안전마진 없음', '패스', '판정 보류'];
-const COLORS = { 로또청약: 'orange', 고려: 'green', '안전마진 없음': 'yellow', 패스: 'red', '판정 보류': 'gray' };
-const NEW_OPTIONS = GRADES.map((name) => ({ name, color: COLORS[name] }));
+const GRADES = ['로또', '시세차익형', '실거주형', '패스', '보류'];
+const NEW_OPTIONS = GRADES.map((name) => ({ name, color: GRADE_COLORS[name] }));
+// 옛 `로또 여부` 선택지에 이미 로또가 있어 더하는 것은 나머지 넷이다.
+const ADDED_TO_LEGACY = NEW_OPTIONS.filter((option) => option.name !== '로또');
 
 // 배치가 이 테스트에서 건드리지 않게 다른 열은 모두 갖춘 스키마다.
 const OTHERS = {
@@ -23,6 +25,7 @@ const OTHERS = {
   '접수 상태': { type: 'select', select: {} },
   '역 도보(분)': { type: 'number', number: {} },
   관심: { type: 'checkbox', checkbox: {} },
+  '등급 사유': { type: 'rich_text', rich_text: {} },
 };
 
 // 사용자의 옛 `로또 여부` 열: id가 있고, 사용자가 색을 바꾼 선택지가 있다.
@@ -100,7 +103,7 @@ test('rename: 로또 여부 exists and 청약 등급 does not: renamed by name, 
           { id: 'o3', name: '판별 불가', color: 'gray' },
           { id: 'o4', name: '대상 외', color: 'brown' },
           { id: 'o5', name: '확인 필요', color: 'yellow' },
-          ...NEW_OPTIONS,
+          ...ADDED_TO_LEGACY,
         ],
       },
     },
@@ -108,12 +111,12 @@ test('rename: 로또 여부 exists and 청약 등급 does not: renamed by name, 
   // 같은 속성이다: id가 그대로이고 옛 선택지가 하나도 지워지지 않았다.
   assert.equal(fake.state.properties['로또 여부'], undefined);
   assert.equal(fake.state.properties['청약 등급'].id, 'prop-id-1');
-  assert.deepEqual(fake.state.properties['청약 등급'].select.options.map((option) => option.name), ['로또', '아님', '판별 불가', '대상 외', '확인 필요', ...GRADES]);
+  assert.deepEqual(fake.state.properties['청약 등급'].select.options.map((option) => option.name), ['로또', '아님', '판별 불가', '대상 외', '확인 필요', ...ADDED_TO_LEGACY.map((option) => option.name)]);
   assert.deepEqual(store.schemaIssues(), []);
   // 이번 실행은 새 이름으로 쓴다.
-  await store.upsert(notice, { status: '아님', grade: '고려', reason: 'r' }, undefined, THU);
+  await store.upsert(notice, { status: '아님', grade: '실거주형', reason: 'r' }, undefined, THU);
   const written = rowWrite(fake).body.properties;
-  assert.deepEqual(written['청약 등급'], { select: { name: '고려' } });
+  assert.deepEqual(written['청약 등급'], { select: { name: '실거주형' } });
   assert.equal(Object.hasOwn(written, '로또 여부'), false);
 });
 
@@ -133,15 +136,15 @@ test('rename: a second run, and a database already renamed with every grade opti
 });
 
 test('rename: an existing 청약 등급 column missing some grade options gets only those added, keeping every existing option', async () => {
-  const fake = schemaFake({ ...OTHERS, '청약 등급': { id: 'p', type: 'select', select: { options: [{ id: 'a', name: '고려', color: 'pink' }, { id: 'b', name: '내가 만든 값', color: 'brown' }] } } });
+  const fake = schemaFake({ ...OTHERS, '청약 등급': { id: 'p', type: 'select', select: { options: [{ id: 'a', name: '실거주형', color: 'pink' }, { id: 'b', name: '내가 만든 값', color: 'brown' }] } } });
   await storeOf(fake).init();
   assert.deepEqual(schemaPatches(fake), [{
     '청약 등급': {
       select: {
         options: [
-          { id: 'a', name: '고려', color: 'pink' },
+          { id: 'a', name: '실거주형', color: 'pink' },
           { id: 'b', name: '내가 만든 값', color: 'brown' },
-          ...NEW_OPTIONS.filter((option) => option.name !== '고려'),
+          ...NEW_OPTIONS.filter((option) => option.name !== '실거주형'),
         ],
       },
     },
@@ -153,8 +156,8 @@ test('rename: neither column exists: the column is added with the five colored o
   const store = storeOf(fake);
   await store.init();
   assert.deepEqual(schemaPatches(fake), [{ '청약 등급': { select: { options: NEW_OPTIONS } } }]);
-  await store.upsert(notice, { status: '로또', grade: '로또청약', reason: 'r' }, undefined, THU);
-  assert.deepEqual(rowWrite(fake).body.properties['청약 등급'], { select: { name: '로또청약' } });
+  await store.upsert(notice, { status: '로또', grade: '로또', reason: 'r' }, undefined, THU);
+  assert.deepEqual(rowWrite(fake).body.properties['청약 등급'], { select: { name: '로또' } });
 });
 
 test('rename: both names present never renames onto the existing one; the new column is written and the old one is left alone', async () => {
@@ -197,9 +200,9 @@ test('rename failure: writes keep going under 로또 여부, the issue is report
   await store.init();
   assert.deepEqual(store.schemaIssues(), ['notion_rename_failed']);
   assert.equal(schemaPatches(fake).length, 1);
-  await store.upsert(notice, { status: '아님', grade: '고려', reason: 'r' }, undefined, THU);
+  await store.upsert(notice, { status: '아님', grade: '실거주형', reason: 'r' }, undefined, THU);
   const written = rowWrite(fake).body.properties;
-  assert.deepEqual(written['로또 여부'], { select: { name: '고려' } });
+  assert.deepEqual(written['로또 여부'], { select: { name: '실거주형' } });
   assert.equal(Object.hasOwn(written, '청약 등급'), false);
 });
 
@@ -212,8 +215,8 @@ test('color failure: the rename stays, writes use the new name, and the issue na
   assert.deepEqual(store.schemaIssues(), ['notion_grade_options_failed']);
   assert.equal(fake.state.properties['청약 등급'].id, 'prop-id-1');
   assert.deepEqual(fake.state.properties['청약 등급'].select.options.map((option) => option.name), ['로또', '아님', '판별 불가', '대상 외', '확인 필요']);
-  await store.upsert(notice, { status: '로또', grade: '로또청약', reason: 'r' }, undefined, THU);
-  assert.deepEqual(rowWrite(fake).body.properties['청약 등급'], { select: { name: '로또청약' } });
+  await store.upsert(notice, { status: '로또', grade: '로또', reason: 'r' }, undefined, THU);
+  assert.deepEqual(rowWrite(fake).body.properties['청약 등급'], { select: { name: '로또' } });
 });
 
 test('a failed schema read writes no grade column, and createMissing false leaves the schema alone', async () => {
@@ -223,7 +226,7 @@ test('a failed schema read writes no grade column, and createMissing false leave
   const store = storeOf(unread);
   await store.init();
   assert.deepEqual(store.schemaIssues(), ['notion_schema_read_failed']);
-  await store.upsert(notice, { status: '아님', grade: '고려', reason: 'r' }, undefined, THU);
+  await store.upsert(notice, { status: '아님', grade: '실거주형', reason: 'r' }, undefined, THU);
   const written = rowWrite(unread).body.properties;
   assert.equal(Object.hasOwn(written, '청약 등급'), false);
   assert.equal(Object.hasOwn(written, '로또 여부'), false);
@@ -248,21 +251,21 @@ test('a new database is created with 청약 등급 and its five colored options,
   assert.equal(Object.hasOwn(created, '로또 여부'), false);
 });
 
-test('written values: each grade as is, internal statuses without a grade map to 판정 보류, a row not re-judged keeps its stored value', () => {
+test('written values: each grade as is, internal statuses without a grade map to 보류, a row not re-judged keeps its stored value', () => {
   const grade = (evaluation) => buildProperties(notice, evaluation, THU)['청약 등급'];
   for (const name of GRADES) assert.deepEqual(grade({ status: '아님', grade: name }), { select: { name } });
   // 계산한 등급이 우선이다. 확인 필요도 근거가 약하지 않으면 마진율로 정한 등급이다.
-  assert.deepEqual(grade({ status: '확인 필요', grade: '안전마진 없음' }), { select: { name: '안전마진 없음' } });
-  // 등급 없이 내부 판정만 오면 판별 불가, 대상 외, 확인 필요는 판정 보류, 로또는 로또청약이다.
-  for (const status of ['판별 불가', '대상 외', '확인 필요']) assert.deepEqual(grade({ status }), { select: { name: '판정 보류' } }, status);
-  assert.deepEqual(grade({ status: '로또' }), { select: { name: '로또청약' } });
+  assert.deepEqual(grade({ status: '확인 필요', grade: '실거주형' }), { select: { name: '실거주형' } });
+  // 등급 없이 내부 판정만 오면 판별 불가, 대상 외, 확인 필요는 보류, 로또는 로또다.
+  for (const status of ['판별 불가', '대상 외', '확인 필요']) assert.deepEqual(grade({ status }), { select: { name: '보류' } }, status);
+  assert.deepEqual(grade({ status: '로또' }), { select: { name: '로또' } });
   // 아님은 어느 등급인지 몰라 보내지 않는다. 다시 판정하지 않은 행(평가 없음)도 보내지 않아 옛 값이 남는다.
   assert.equal(grade({ status: '아님' }), undefined);
   assert.equal(grade(null), undefined);
   // 열을 쓸 수 없으면(없음, 다른 타입) 보내지 않는다.
-  assert.equal(Object.hasOwn(buildProperties(notice, { status: '로또', grade: '로또청약' }, THU, { margin: null, marginRate: null, confidence: null, grade: null }), '청약 등급'), false);
+  assert.equal(Object.hasOwn(buildProperties(notice, { status: '로또', grade: '로또' }, THU, { margin: null, marginRate: null, confidence: null, grade: null }), '청약 등급'), false);
   // 이름 변경이 실패한 실행의 열 이름
-  assert.deepEqual(buildProperties(notice, { status: '로또', grade: '고려' }, THU, { margin: null, marginRate: null, confidence: null, grade: '로또 여부' })['로또 여부'], { select: { name: '고려' } });
+  assert.deepEqual(buildProperties(notice, { status: '로또', grade: '실거주형' }, THU, { margin: null, marginRate: null, confidence: null, grade: '로또 여부' })['로또 여부'], { select: { name: '실거주형' } });
 });
 
 test('reading rows: the new column, the legacy column and legacy values all give the internal status that alerts and demotion counts use', () => {
@@ -271,12 +274,15 @@ test('reading rows: the new column, the legacy column and legacy values all give
   // 새 열: 로또청약과 옛 값 로또는 로또다. 그 밖의 등급은 로또가 아니다.
   assert.equal(read({ '청약 등급': select('로또청약') }).lotto, '로또');
   assert.equal(read({ '청약 등급': select('로또') }).lotto, '로또');
-  for (const name of ['고려', '안전마진 없음', '패스']) assert.equal(read({ '청약 등급': select(name) }).lotto, '아님', name);
-  assert.equal(read({ '청약 등급': select('판정 보류') }).lotto, '판별 불가');
+  for (const name of ['시세차익형', '실거주형', '패스', '고려', '안전마진 없음']) assert.equal(read({ '청약 등급': select(name) }).lotto, '아님', name);
+  for (const name of ['보류', '판정 보류', '직접 확인']) assert.equal(read({ '청약 등급': select(name) }).lotto, '판별 불가', name);
+  // 옛 등급 값은 새 등급으로 읽는다.
+  assert.equal(read({ '청약 등급': select('고려') }).grade, '실거주형');
+  assert.equal(read({ '청약 등급': select('판정 보류') }).grade, '보류');
   // 옛 열(이름 변경 전, 또는 변경이 실패한 DB)
   for (const name of ['로또', '아님', '확인 필요', '판별 불가', '대상 외']) assert.equal(read({ '로또 여부': select(name) }).lotto, name, name);
-  assert.equal(read({ '로또 여부': select('로또') }).grade, '로또청약');
-  assert.equal(read({ '로또 여부': select('확인 필요') }).grade, '판정 보류');
+  assert.equal(read({ '로또 여부': select('로또') }).grade, '로또');
+  assert.equal(read({ '로또 여부': select('확인 필요') }).grade, '보류');
   assert.equal(read({ '로또 여부': select('아님') }).grade, null);
   // 둘 다 있으면 새 열이 먼저다. 모르는 값과 빈 값은 null이다.
   assert.equal(read({ '청약 등급': select('고려'), '로또 여부': select('로또') }).lotto, '아님');
@@ -305,9 +311,9 @@ test('rename retry ambiguity: the rename was applied but the request failed, so 
   // 실패는 알리되, 스키마를 다시 읽어 있는 이름(청약 등급)으로 쓴다.
   assert.deepEqual(store.schemaIssues(), ['notion_rename_failed']);
   assert.equal(fake.calls.filter((call) => call.method === 'GET' && call.path === '/databases/db').length, 2);
-  await store.upsert(notice, { status: '아님', grade: '고려', reason: 'r' }, undefined, THU);
+  await store.upsert(notice, { status: '아님', grade: '실거주형', reason: 'r' }, undefined, THU);
   const written = rowWrite(fake).body.properties;
-  assert.deepEqual(written['청약 등급'], { select: { name: '고려' } });
+  assert.deepEqual(written['청약 등급'], { select: { name: '실거주형' } });
   assert.equal(Object.hasOwn(written, '로또 여부'), false);
 });
 
@@ -316,8 +322,8 @@ test('rename retry ambiguity: a failed rename that was not applied is written un
   const notApplied = schemaFake({ ...OTHERS, '로또 여부': legacyColumn() }, { intercept: denied });
   const store = storeOf(notApplied);
   await store.init();
-  await store.upsert(notice, { status: '아님', grade: '고려', reason: 'r' }, undefined, THU);
-  assert.deepEqual(rowWrite(notApplied).body.properties['로또 여부'], { select: { name: '고려' } });
+  await store.upsert(notice, { status: '아님', grade: '실거주형', reason: 'r' }, undefined, THU);
+  assert.deepEqual(rowWrite(notApplied).body.properties['로또 여부'], { select: { name: '실거주형' } });
 
   // 다시 읽기도 실패하면 어느 이름이 맞는지 몰라 어느 쪽에도 쓰지 않는다. 다른 열은 그대로 저장한다.
   let reads = 0;
@@ -333,7 +339,7 @@ test('rename retry ambiguity: a failed rename that was not applied is written un
   const blind = storeOf(unreadable);
   await blind.init();
   assert.deepEqual(blind.schemaIssues(), ['notion_rename_failed']);
-  await blind.upsert(notice, { status: '아님', grade: '고려', reason: 'r', estimate: 1 }, undefined, THU);
+  await blind.upsert(notice, { status: '아님', grade: '실거주형', reason: 'r', estimate: 1 }, undefined, THU);
   const written = rowWrite(unreadable).body.properties;
   assert.equal(Object.hasOwn(written, '청약 등급'), false);
   assert.equal(Object.hasOwn(written, '로또 여부'), false);
@@ -343,19 +349,19 @@ test('rename retry ambiguity: a failed rename that was not applied is written un
 test('an existing option without a color is sent without a color key, and the others keep theirs', async () => {
   const fake = schemaFake({
     ...OTHERS,
-    '청약 등급': { id: 'p', type: 'select', select: { options: [{ id: 'a', name: '직접 만든 값' }, { id: 'b', name: '고려', color: 'pink' }, { name: '패스' }] } },
+    '청약 등급': { id: 'p', type: 'select', select: { options: [{ id: 'a', name: '직접 만든 값' }, { id: 'b', name: '실거주형', color: 'pink' }, { name: '패스' }] } },
   });
   await storeOf(fake).init();
   const [patch] = schemaPatches(fake);
   assert.deepEqual(patch['청약 등급'].select.options.slice(0, 3), [
     { id: 'a', name: '직접 만든 값' },
-    { id: 'b', name: '고려', color: 'pink' },
+    { id: 'b', name: '실거주형', color: 'pink' },
     { name: '패스' },
   ]);
   assert.ok(!Object.hasOwn(patch['청약 등급'].select.options[0], 'color'));
   // 없는 등급만 색과 함께 더한다.
-  assert.deepEqual(patch['청약 등급'].select.options.slice(3).map((option) => option.name), ['로또청약', '안전마진 없음', '판정 보류']);
-  assert.deepEqual(patch['청약 등급'].select.options.slice(3).map((option) => option.color), ['orange', 'yellow', 'gray']);
+  assert.deepEqual(patch['청약 등급'].select.options.slice(3).map((option) => option.name), ['로또', '시세차익형', '보류']);
+  assert.deepEqual(patch['청약 등급'].select.options.slice(3).map((option) => option.color), ['green', 'blue', 'default']);
 });
 
 test('both columns on one row: the new column wins when it has a value, the legacy one is read only when the new one is empty', () => {
@@ -364,5 +370,5 @@ test('both columns on one row: the new column wins when it has a value, the lega
   assert.equal(read({ '청약 등급': select('패스'), '로또 여부': select('로또') }).lotto, '아님');
   assert.equal(read({ '청약 등급': select('로또청약'), '로또 여부': select('아님') }).lotto, '로또');
   assert.equal(read({ '청약 등급': { select: null }, '로또 여부': select('로또') }).lotto, '로또');
-  assert.equal(read({ '청약 등급': { select: null }, '로또 여부': select('로또') }).grade, '로또청약');
+  assert.equal(read({ '청약 등급': { select: null }, '로또 여부': select('로또') }).grade, '로또');
 });

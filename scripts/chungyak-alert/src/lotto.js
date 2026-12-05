@@ -1,28 +1,35 @@
 import {
-  CONFIDENCE,
   STATION,
+  adoptLocality,
   badSharedGainConfig,
   buildSubject,
   cleanTrades,
   effectiveConfidence,
   estimateBestMargin,
+  evidenceSufficient,
+  excludedType,
+  firstRedevelopmentReference,
   lookupCandidates,
   marginRateOf,
   matchApartment,
+  meetsMarginAndRate,
   meetsMarginRule,
   qualifiesAsLotto,
   readPresaleByCodes,
   readTradesFor,
-  restrictedType,
+  repairDong,
+  sameComplexRows,
   sameComplexShortModels,
   sameComplexWindows,
   sharedGainOf,
+  stressSettings,
   upsideCheck,
   upsideSettings,
+  validLottoConfig,
   validMarginConfig,
 } from './market-estimate.js';
+import { GRADE_TYPE, GROUP, groupOf, gradeTypeOf } from './notice-class.js';
 import { hasLhModels } from './lh-detail-map.js';
-import { lhTypeClass } from './lh-scope.js';
 import { priceFactsOf, topPriceOf } from './price-facts.js';
 import { lhRecommendPending, recommendForProfile, unapplicableReason } from './recommend.js';
 import { resolveAddress } from './sgg-codes.js';
@@ -69,10 +76,10 @@ function flagTrigger(notice, lotto) {
   return null;
 }
 
-// 로또 판별(시세 추정)을 거쳐 긴급 알림이 갈 수 있는 공고인지. 알림 지역이고 제한 유형이 아니며 APT이거나 조건형 후보다(evaluatePrice와 같은 갈래).
+// 로또 판별(시세 추정)을 거쳐 긴급 알림이 갈 수 있는 공고인지. 알림 지역이고 제외 유형(토지임대·지분적립)이 아니며 APT이거나 조건형 후보다(evaluatePrice와 같은 갈래).
 // 판정 순서(src/main.js의 evaluationOrder)가 같은 단지 창 추가 조회를 이 공고들에 먼저 쓰게 하는 데 쓴다. 대상 외 경로는 분양가 사실 조회를 쓴다.
 export function alertPriceCheck(notice, config) {
-  if (!config.alertRegions.includes(notice.region) || restrictedType(notice, config.market)) return false;
+  if (!config.alertRegions.includes(notice.region) || excludedType(notice, config.market)) return false;
   return notice.kind === 'apt' || Boolean(flagTrigger(notice, config.lotto));
 }
 
@@ -84,6 +91,15 @@ export function alertPriceCheck(notice, config) {
 export function parseRemainderRound(name) {
   const text = String(name ?? '');
   const match = /(?:무순위|사후|잔여)\D{0,10}?(\d{1,3})\s*차/.exec(text) ?? /\((\d{1,3})\s*차\)\s*$/.exec(text);
+  const round = match ? Number(match[1]) : null;
+  return round > 0 ? round : null;
+}
+
+// 임의공급 공고명의 차수. 무순위처럼 공고명(HOUSE_NM)에서만 읽는다. "임의공급 2차", "임의공급(3차)"처럼 임의 뒤의 숫자를 먼저 보고,
+// 없으면 이름 끝 괄호의 차수를 본다. 단지 차수를 "단지(2차)"처럼 이름 끝 괄호로 적은 이름은 차수로 잘못 읽는다(무순위와 같은 한계).
+export function parseArbitraryRound(name) {
+  const text = String(name ?? '');
+  const match = /임의\D{0,10}?(\d{1,3})\s*차/.exec(text) ?? /\((\d{1,3})\s*차\)\s*$/.exec(text);
   const round = match ? Number(match[1]) : null;
   return round > 0 ? round : null;
 }
@@ -328,26 +344,31 @@ const isPlainObject = (value) => value !== null && typeof value === 'object' && 
 // lotto.triggerPriceCheck가 일반 객체가 아니면 없는 것(예전 동작)으로 보고, true인 조건만 가격을 확인한다.
 const priceCheckOn = (lotto, key) => isPlainObject(lotto.triggerPriceCheck) && lotto.triggerPriceCheck[key] === true;
 
-// remainderMaxRound가 양의 정수일 때만 반복 공급 규칙을 쓴다. null이면 끈다.
-const maxRoundOf = (lotto) => (Number.isInteger(lotto.remainderMaxRound) && lotto.remainderMaxRound > 0 ? lotto.remainderMaxRound : null);
+// remainderMaxRound(무순위)와 arbitraryMaxRound(임의공급)가 양의 정수일 때만 반복 공급 규칙을 쓴다. null이면 끈다.
+const roundSetting = (value) => (Number.isInteger(value) && value > 0 ? value : null);
+const maxRoundOf = (lotto, key = 'remainder') => roundSetting(key === 'arbitrary' ? lotto.arbitraryMaxRound : lotto.remainderMaxRound);
 
-// 판별 근거용 비율 표기. 0.1 → "10%", -0.025 → "-2.5%".
-const ratePercent = (rate) => `${Math.round(rate * 1000) / 10}%`;
+// 반복 공급 차수를 읽는 조건과 읽는 법. 불법행위 재공급에는 차수가 없다.
+const ROUND_READERS = { remainder: (name) => parseRemainderRound(name), arbitrary: (name) => parseArbitraryRound(name) };
 
-// 기준 미만임을 보이는 비율 표기. 소수 첫째 자리까지 내림해 9.96%가 "10% < 10%"로 찍히지 않게 한다.
-const floorPercent = (rate) => `${Math.floor(rate * 1000 + 1e-9) / 10}%`;
+// 반복 공급(무순위 remainderMaxRound차, 임의공급 arbitraryMaxRound차 이상)이면 그 차수, 아니면 null이다. 시세를 보지 않는 조건이면 null이다.
+function repeatedRoundOf(trigger, notice, lotto) {
+  if (!trigger || !priceCheckOn(lotto, trigger.key) || !ROUND_READERS[trigger.key]) return null;
+  const round = ROUND_READERS[trigger.key](notice.name);
+  const maxRound = maxRoundOf(lotto, trigger.key);
+  return round !== null && maxRound !== null && round >= maxRound ? round : null;
+}
 
 // 있는데 형식이 틀린 조건형 설정. 예전 동작으로 돌아가므로 로그의 soft=bad_trigger_config로 알린다.
 export function badTriggerConfig(lotto) {
   const checks = lotto.triggerPriceCheck;
-  const maxRound = lotto.remainderMaxRound;
-  return (checks !== undefined && !isPlainObject(checks))
-    || (maxRound !== undefined && maxRound !== null && maxRoundOf(lotto) === null);
+  const badRound = (value) => value !== undefined && value !== null && roundSetting(value) === null;
+  return (checks !== undefined && !isPlainObject(checks)) || badRound(lotto.remainderMaxRound) || badRound(lotto.arbitraryMaxRound);
 }
 
-// 로또 마진 기준(lotto.minMarginManwon 0 이상, lotto.minMarginRate 0 이상 1 미만)이 틀리면 어떤 공고도 로또가 될 수 없다. 로그의 soft=bad_margin_config로 알린다.
-// 10%를 10으로 적은 것처럼 단위가 틀린 값도 여기에 걸린다.
-export const badMarginConfig = (lotto) => !validMarginConfig(lotto);
+// 로또 마진 기준(lotto.minMarginManwon 0 이상)이 틀리면 어떤 공고도 로또가 될 수 없다. 로그의 soft=bad_margin_config로 알린다.
+// 마진율 조건은 없어 lotto.minMarginRate는 보지 않는다.
+export const badMarginConfig = (lotto) => !validLottoConfig(lotto);
 
 // 비교 범위를 넓혀 쓴 추정이면 판별 근거에 덧붙일 말. 읍·면 주소가 같은 읍·면 단지를 못 찾아 시군구로 넓힌 경우가 가장 위험하다.
 // 더 좁은 범위를 실제로 볼 수 있었을 때만 적는다(basis.widened).
@@ -360,34 +381,30 @@ function scopeNote(basis) {
   return notes.length > 0 ? notes.join(', ') : null;
 }
 
-// 시세 추정의 등급. 마진이 0 이하면 아님, 로또 조건(신뢰도 중 이상, 안전 마진, 마진율)을 모두 넘으면 로또,
-// 마진은 양수인데 하나라도 못 넘으면 확인 필요다.
-const gradeOf = (best, lotto) => {
+// 시세 추정의 판정. 마진이 0 이하면 아님, 로또 조건(로또가 될 수 있는 근거, 안전 마진 1억 이상)을 넘으면 로또,
+// 마진은 양수인데 못 넘으면 확인 필요다. rule은 로또 근거 규칙(임의공급은 같은 단지 경로만, src/market-estimate.js의 lottoEvidence)이다.
+const gradeOf = (best, lotto, rule = {}) => {
   if (!(best.margin > 0)) return 'not';
-  return qualifiesAsLotto(best, lotto) ? 'lotto' : 'check';
+  return qualifiesAsLotto(best, lotto, rule) ? 'lotto' : 'check';
 };
 
-// 로또 조건 중 넘지 못한 마진 기준. 근거에는 실제 값을, 주간 메일용 사유에는 기준만 적는다. 마진율을 모르면 마진율 기준도 못 넘은 것이다.
+// 로또 조건 중 넘지 못한 마진 기준. 근거에는 실제 값을, 주간 메일용 사유에는 기준만 적는다.
 function missedMargins(best, lotto) {
   // 기준 설정이 틀렸으면 값을 찍지 않는다(NaN이 근거에 나오지 않게).
-  if (!validMarginConfig(lotto)) return [{ actual: '로또 기준 설정 오류', bound: '로또 기준 설정 오류' }];
-  const missed = [];
-  if (!(best.margin >= lotto.minMarginManwon)) {
-    // 실제 값은 만 원 단위로 적는다. 억 단위로 줄이면 9,999만 원이 "1.0억 < 1.0억"으로 읽힌다.
-    missed.push({ actual: `안전 마진 ${best.margin}만 원 < ${lotto.minMarginManwon}만 원`, bound: `안전 마진 ${eok(lotto.minMarginManwon)} 미만` });
-  }
-  if (!(Number.isFinite(best.marginRate) && best.marginRate >= lotto.minMarginRate)) {
-    const actual = Number.isFinite(best.marginRate) ? `마진율 ${floorPercent(best.marginRate)} < ${ratePercent(lotto.minMarginRate)}` : '마진율 없음';
-    missed.push({ actual, bound: `마진율 ${ratePercent(lotto.minMarginRate)} 미만` });
-  }
-  return missed;
+  if (!validLottoConfig(lotto)) return [{ actual: '로또 기준 설정 오류', bound: '로또 기준 설정 오류' }];
+  // 실제 값은 만 원 단위로 적는다. 억 단위로 줄이면 9,999만 원이 "1.0억 < 1.0억"으로 읽힌다.
+  return [{ actual: `안전 마진 ${best.margin}만 원 < ${lotto.minMarginManwon}만 원`, bound: `안전 마진 ${eok(lotto.minMarginManwon)} 미만` }];
 }
 
-// 확인 필요인 까닭. 신뢰도가 하(조회 실패로만 내려간 값은 되돌려 본다)이면 시세 근거가 약하다는 것을, 아니면 넘지 못한 마진 기준을 적는다.
+// 확인 필요인 까닭. 근거가 약하면(evidenceSufficient가 아님, 비교 단지 실효 신뢰도 하) 시세 근거가 약하다는 것을,
+// 임의공급이 비교 단지만으로 기준을 넘었으면 같은 단지 거래가 없다는 것을, 아니면 넘지 못한 마진 기준을 적는다.
 // note는 주간 메일의 확인 필요 항목에 쓰는 짧은 사유다. 마진과 신뢰도는 메일에서 따로 적는다.
-// low는 신뢰도 하 때문인지다. 근거 약함·큰 마진 알림(weakAlertOf)은 이 경우만 본다.
-function checkCause(best, lotto) {
-  if (effectiveConfidence(best) === CONFIDENCE.LOW) {
+// low는 근거가 약해서인지다. 근거 약함·큰 마진 알림(weakAlertOf)은 이 경우만 본다.
+function checkCause(best, lotto, rule = {}) {
+  if (rule.sameOnly && best.basis?.kind !== 'same' && evidenceSufficient(best, rule) && meetsMarginRule(best, lotto)) {
+    return { sameOnly: true, reason: '임의공급은 같은 단지 거래로만 로또 판정(비교 단지 추정만 있음)', note: '임의공급, 같은 단지 거래 없음(비교 단지 추정만)' };
+  }
+  if (!evidenceSufficient(best, rule)) {
     const scope = scopeNote(best.basis);
     return { low: true, reason: `시세 근거가 약함(신뢰도 하${scope ? `, ${scope}` : ''})`, note: `시세 근거가 약함${scope ? `(${scope})` : ''}` };
   }
@@ -398,16 +415,16 @@ function checkCause(best, lotto) {
   };
 }
 
-// 근거 약함·큰 마진 알림(lotto.weakEvidenceAlert)의 실효 기준. 보통 로또 기준보다 느슨해지지 않게 값마다 로또 기준과 큰 쪽을 쓴다.
-// 로또 기준처럼(meetsMarginRule) 안전 마진과 마진율을 모두 넘어야 한다. 설정이 없거나 enabled가 false이거나,
-// 이 설정이나 로또 기준의 값이 틀리면(validMarginConfig와 같은 범위) null이라 알림 대상이 없다.
+// 근거 약함·큰 마진 알림(lotto.weakEvidenceAlert)의 실효 기준. 안전 마진은 로또 기준보다 느슨해지지 않게 로또 기준과 큰 쪽을 쓴다.
+// 로또에는 마진율 조건이 없어졌지만 이 알림은 자기 마진율 기준(minMarginRate)을 그대로 쓴다. 안전 마진과 마진율을 모두 넘어야 한다.
+// 설정이 없거나 enabled가 false이거나, 이 설정(validMarginConfig)이나 로또 기준(validLottoConfig)의 값이 틀리면 null이라 알림 대상이 없다.
 export function weakAlertBar(lotto) {
   const setting = lotto?.weakEvidenceAlert;
   if (!isPlainObject(setting) || setting.enabled === false) return null;
-  if (!validMarginConfig(setting) || !validMarginConfig(lotto)) return null;
+  if (!validMarginConfig(setting) || !validLottoConfig(lotto)) return null;
   return {
     minMarginManwon: Math.max(setting.minMarginManwon, lotto.minMarginManwon),
-    minMarginRate: Math.max(setting.minMarginRate, lotto.minMarginRate),
+    minMarginRate: setting.minMarginRate,
   };
 }
 
@@ -419,11 +436,14 @@ export function badWeakAlertConfig(lotto) {
   return setting.enabled !== false && !validMarginConfig(setting);
 }
 
-// 확인 필요의 까닭이 신뢰도 하이고(마진 기준 미달이 아니고) 안전 마진과 마진율이 근거 약함 알림 기준을 모두 넘는지.
-function weakAlertOf(best, lotto, cause) {
+// 확인 필요의 까닭이 근거 약함이고(마진 기준 미달이 아니고) 안전 마진과 마진율이 근거 약함 알림 기준을 모두 넘는지.
+// 읍·면 공고를 시군구 전체 단지로 잰 추정(townWide)과 비교 단지 추정만 있는 임의공급(rule.sameOnly)은 알리지 않는다.
+function weakAlertOf(best, lotto, cause, rule = {}) {
   if (!cause.low) return false;
+  if (best.basis?.townWide === true) return false;
+  if (rule.sameOnly && best.basis?.kind !== 'same') return false;
   const bar = weakAlertBar(lotto);
-  return Boolean(bar) && meetsMarginRule(best, bar);
+  return Boolean(bar) && meetsMarginAndRate(best, bar);
 }
 
 // 저장된 행의 근거 약함·큰 마진 알림 표시(판별 근거의 WEAK_ALERT_MARK, src/notion-store.js의 weakEvidenceAlert)를 지금 설정으로 다시 본다.
@@ -454,10 +474,11 @@ function lookupNoteOf(best) {
 //    다만 신뢰도 하 때문이고 마진이 근거 약함 알림 기준(weakAlertBar)을 넘으면 weakEvidenceAlert를 붙여 [로또 후보·근거 약함] 알림을 보낸다.
 // 4) 추정이 없으면 확인 필요다. 시세를 모르는 채로 로또라고 알리지 않는다.
 // 5) 무순위(재공급에는 차수가 없다)가 remainderMaxRound차 이상이면 확인 필요가 될 공고도, 추정이 없는 공고도 아님이다(repeatedRound).
-//    로또 조건을 모두 넘는 공고만 차수와 상관없이 로또로 둔다.
+//    임의공급은 arbitraryMaxRound차 이상이 같다. 반복 공급은 같은 단지 거래 근거(스트레스 검사 없이 근거 충분)로 로또 조건을 넘을 때만 로또다.
+//    비교 단지 추정이나 스트레스 검사로만 넘는 공고는 아님(등급 패스)이고 근거 약함 알림도 없다(evaluatePrice의 rule).
 // 신뢰도는 분양권·역 정보 조회 실패로만 내려갔으면 내려가기 전 값으로 본다(effectiveConfidence). 조회 한 번 실패로
 // 중 신뢰도의 로또가 확인 필요가 되어 알림이 사라지지 않게 한다. 표시하는 신뢰도는 하 그대로다.
-function decideTrigger(trigger, { notice, best, undetermined, lookupFailed = false, lotto }) {
+function decideTrigger(trigger, { notice, best, undetermined, lookupFailed = false, lotto, rule = {} }) {
   const { key, label } = trigger;
   const candidate = {
     status: STATUS.LOTTO,
@@ -465,9 +486,8 @@ function decideTrigger(trigger, { notice, best, undetermined, lookupFailed = fal
     shortReason: best ? `${label}; ${shortPriceText(best)}` : label,
   };
   if (!priceCheckOn(lotto, key)) return candidate;
-  const round = key === 'remainder' ? parseRemainderRound(notice.name) : null;
-  const maxRound = maxRoundOf(lotto);
-  const repeated = round !== null && maxRound !== null && round >= maxRound;
+  const round = repeatedRoundOf(trigger, notice, lotto);
+  const repeated = round !== null;
   const repeatedResult = () => {
     const head = `${label} ${round}차 반복 공급`;
     return {
@@ -492,17 +512,19 @@ function decideTrigger(trigger, { notice, best, undetermined, lookupFailed = fal
     return checkResult(head, head);
   }
   const lookupNote = lookupNoteOf(best);
-  const grade = gradeOf(best, lotto);
+  const grade = gradeOf(best, lotto, rule);
   if (grade === 'not') {
     return {
       status: STATUS.NOT,
       reason: `${label} 해당이나 시세 대비 이점 없음; ${priceText(best)}${lookupNote}`,
       shortReason: `${label} 해당이나 시세 이점 없음; ${shortPriceText(best)}`,
+      // 반복 공급이면 등급은 근거와 상관없이 패스다(src/grade.js).
+      ...(repeated ? { repeatedRound: round } : {}),
     };
   }
   if (grade === 'lotto') return lookupNote ? { ...candidate, reason: `${candidate.reason}${lookupNote}` } : candidate;
-  const cause = checkCause(best, lotto);
-  if (!repeated && weakAlertOf(best, lotto, cause)) {
+  const cause = checkCause(best, lotto, rule);
+  if (!repeated && weakAlertOf(best, lotto, cause, rule)) {
     return weakAlertResult({
       reason: `${label} 해당이나 ${cause.reason}; ${WEAK_ALERT_MARK}; ${priceText(best)}${lookupNote}`,
       shortReason: `${label}; ${shortPriceText(best)}; ${cause.reason}`,
@@ -517,14 +539,14 @@ function decideTrigger(trigger, { notice, best, undetermined, lookupFailed = fal
 const weakAlertResult = ({ reason, shortReason, checkNote }) => ({ status: STATUS.CHECK, reason, shortReason, checkNote, weakEvidenceAlert: true });
 
 // 조건 없는 APT의 판정. 조건형 공고와 같은 등급 기준(gradeOf)을 쓴다. 추정이 없는 경우는 부르는 쪽이 판별 불가로 정한다.
-function decideByMargin(best, lotto) {
+function decideByMargin(best, lotto, rule = {}) {
   const reason = `${priceText(best)}${lookupNoteOf(best)}`;
   const shortReason = shortPriceText(best);
-  const grade = gradeOf(best, lotto);
+  const grade = gradeOf(best, lotto, rule);
   if (grade === 'lotto') return { status: STATUS.LOTTO, reason, shortReason };
   if (grade === 'not') return { status: STATUS.NOT, reason, shortReason };
-  const cause = checkCause(best, lotto);
-  if (weakAlertOf(best, lotto, cause)) {
+  const cause = checkCause(best, lotto, rule);
+  if (weakAlertOf(best, lotto, cause, rule)) {
     return weakAlertResult({ reason: `${cause.reason}; ${WEAK_ALERT_MARK}; ${reason}`, shortReason: `${shortReason}; ${cause.reason}`, checkNote: cause.note });
   }
   return { status: STATUS.CHECK, reason: `${cause.reason}; ${reason}`, shortReason: `${cause.reason}; ${shortReason}`, checkNote: cause.note };
@@ -578,8 +600,18 @@ async function checkUpside({ best, windowReader, codes, raw, covered, presaleOk,
   return result ? { ...result, months: setting.months } : null;
 }
 
-async function estimateNotice(notice, models, { config, today, getTrades, getPresale, aptInfo, windowReader = null, walkMinutes, preferConfident, onError, onSoft, onValuation = () => {} }) {
-  const { lotto, market } = config;
+// 공고 유형에 맞춘 시세 설정. 불법행위 재공급은 같은 단지 최소 표본을 market.sameComplex.resupplyMinSamples(2)로 낮춘다.
+// 같은 단지 창 확대(sameComplexShortModels)와 추정(estimateFromSameComplex)이 모두 이 값을 쓴다.
+function marketFor(notice, market) {
+  const min = market.sameComplex?.resupplyMinSamples;
+  if (notice.kind !== 'remainder' || notice.houseSecd !== '06' || !Number.isInteger(min) || min < 1) return market;
+  return { ...market, sameComplex: { ...market.sameComplex, minSamples: min } };
+}
+
+// rule은 로또 근거 규칙(임의공급은 { sameOnly: true }), reference는 첫 재개발 참고 마진을 낼지(검증된 도심 재개발 그룹)다.
+async function estimateNotice(notice, models, { config, today, getTrades, getPresale, aptInfo, windowReader = null, walkMinutes, preferConfident, rule = {}, reference = false, onError, onSoft, onValuation = () => {} }) {
+  const { lotto } = config;
+  const market = marketFor(notice, config.market);
   const { codes, fallbackCode, umd, village } = resolveAddress(notice.address, notice.region);
   if (codes.length === 0) return { best: null, undetermined: '시군구 코드 미매핑', unmapped: true };
   try {
@@ -593,19 +625,38 @@ async function estimateNotice(notice, models, { config, today, getTrades, getPre
     const presale = await readPresaleByCodes(getPresale, read.codes, months);
     const raw = [...trades, ...presale.rows];
     const rows = cleanTrades(raw, { market, lotto, today });
-    const subject = buildSubject({
+    // 공고 주소의 동이 거래 행에 없으면 행정동을 법정동으로 바꾼다(광명1동 → 광명동, src/market-estimate.js의 repairDong).
+    // 그래도 없으면 주소의 동을 그대로 두고 확인하지 못한 동(umdUnverified)으로 표시한다. 같은 단지 거래 찾기만 다른 동의 행을 빼지 않고,
+    // 근거 약함 게이트, 비교 단지, 첫 재개발 참고 마진은 주소의 동을 그대로 쓴다(아파트 거래가 없는 동의 첫 재개발).
+    const repaired = repairDong(umd, raw);
+    const place = repaired ?? umd;
+    const unverified = Boolean(umd) && repaired === null;
+    if (repaired !== umd) onValuation(repaired ? 'umd_repaired' : 'umd_unverified');
+    const context = { market, lotto, today };
+    const subjectOf = (umdUnverified) => buildSubject({
       name: notice.name,
       builder: notice.builder,
-      umd,
+      umd: place,
       village,
       jibun: subjectJibun(notice.address, umd, village),
       walkMinutes,
+      moveIn: notice.moveIn ?? null,
+      today,
+      repeatSale: isRepeatSale(notice),
+      umdUnverified,
       market,
     });
+    // 위치를 모르면 같은 단지 거래(새 거래 행의 이름 일치)의 동·지번을 공고 위치로 쓴다(adoptLocality). 기본 창에서 먼저, 넓힌 창에서 한 번 더 본다.
+    const given = adoptLocality(subjectOf(unverified), rows, models, context);
     const wide = await readSameComplexWindows({
-      windowReader, codes: read.codes, models, rows, raw, subject, presaleOk: presale.ok, lotto, market, today,
+      windowReader, codes: read.codes, models, rows, raw, subject: given, presaleOk: presale.ok, lotto, market, today,
       onWindow: (windowMonths) => onValuation(`same_window_read_${windowMonths}`),
     });
+    const widest = wide.windows.at(-1)?.rows ?? rows;
+    // 넓힌 창의 거래에 주소의 동이 나오면 확인한 동이다.
+    const stillUnverified = unverified && repairDong(umd, wide.raw) !== umd;
+    const subject = adoptLocality(stillUnverified === unverified ? given : subjectOf(stillUnverified), widest, models, context);
+    if (subject.adopted) onValuation('locality_adopted');
     const lookup = await resolveStations({ aptInfo, codes: read.codes, subject, models, rows, windows: wide.windows, lotto, market, today, onSoft });
     const best = estimateBestMargin({
       models,
@@ -617,27 +668,50 @@ async function estimateNotice(notice, models, { config, today, getTrades, getPre
       crossWard: read.crossWard,
       preferConfident,
       windows: wide.windows,
+      rule,
       lotto,
       market,
       today,
     });
     // 넓혀야 할 같은 단지 창을 못 읽었으면(windowIncomplete) 기본 창 결과를 그대로 쓰되 이번 실행에서 다 보지 못한 것으로 표시한다.
     const incomplete = wide.incomplete ? { windowIncomplete: true } : {};
-    if (!best) return { best, undetermined: '실거래 표본 부족', ...incomplete };
+    // 첫 재개발 참고 마진. 같은 단지 거래로 시세를 낸 공고는 보지 않는다(자기 시세가 있다).
+    // 첫 재개발이면 같은 구 신축이 모자라 참고 마진이 없어도 { first: true, margin: null }을 남긴다. 등급이 마진 음수의 첫 재개발을 패스 대신 보류로 둔다.
+    const ref = reference && best?.basis.kind !== 'same'
+      ? firstRedevelopmentReference({ models, rows, subject, lotto, market, today, maxAgeYears: newBuildMaxAge(config) })
+      : null;
+    const refField = ref ? { reference: ref } : {};
+    if (!best) return { best, undetermined: '실거래 표본 부족', ...incomplete, ...refField };
     const upside = await checkUpside({ best, windowReader, codes: read.codes, raw: wide.raw, covered: wide.covered, presaleOk: presale.ok, lotto, market, today });
-    return { best, undetermined: null, upside, jibun: jibunState(notice.address, umd, village), ...incomplete };
+    // unverified: 주소에 동이 분명히 있으나 그 동의 거래가 없어 확인하지 못함(등급 사유 '동네 거래 없음'). 지번 읽기 실패와 다르다.
+    const jibun = subject.adopted ? 'adopted' : subject.umdUnverified ? 'unverified' : !place && !village ? 'noPlace' : jibunState(notice.address, umd, village);
+    // 비교 단지 경로인데 같은 단지 거래가 있었는지(표본 부족으로 같은 단지 경로가 되지 못함). 등급의 오래된 비교 단지 보류가 쓴다(src/grade.js).
+    const sameRows = best.basis.kind === 'same' ? null : sameComplexRows(widest, subject, best.area, context).length;
+    return { best, undetermined: null, upside, jibun, sameRows, ...incomplete, ...refField };
   } catch (error) {
     onError(safeError(error));
     return { best: null, undetermined: '실거래 조회 실패', failed: true };
   }
 }
 
-// 등급(src/grade.js)이 판정 보류 사유의 세부를 가르는 데 쓰는 근거 요약. Notion 열로는 쓰지 않는다.
-const evidenceOf = (best, jibun) => ({
+// 이미 지었을 수 있는 단지의 공고인지. 무순위·재공급·임의공급과, APT 라벨로 올라온 조합원 자격상실·제명 세대나 회차 붙은 재공급이다.
+// 입주 전 옛 건물 매매를 가르는 기준(src/market-estimate.js의 isPreCompletionSale)이 다르다. 처음 분양하는 APT는 입주 예정 연도 - 1보다 앞선 매매를 뺀다.
+const REPEAT_SALE_NAME = /자격\s*상실|제명|잔여\s*세대|\d+\s*회차/;
+export const isRepeatSale = (notice) => notice.kind === 'remainder' || notice.kind === 'arbitrary' || REPEAT_SALE_NAME.test(String(notice.name ?? ''));
+
+// 첫 재개발 참고 마진의 신축 기준(년). config.grade.newBuildMaxAgeYears, 없으면 10년.
+const newBuildMaxAge = (config) => (Number.isFinite(config.grade?.newBuildMaxAgeYears) ? config.grade.newBuildMaxAgeYears : 10);
+
+// 등급(src/grade.js)이 보류 사유의 세부와 등급 사유를 가르는 데 쓰는 근거 요약. Notion 열로는 쓰지 않는다.
+const evidenceOf = (best, jibun, sameRows = null) => ({
   path: best.basis.kind,
   windowMonths: best.basis.windowMonths ?? null,
   windowStep: best.basis.windowStep ?? 0,
   ipjuSamples: best.basis.ipjuSamples ?? 0,
+  // 같은 단지 경로의 거래 종류별 건수. 등급 사유(src/grade.js)가 "같은 단지 입주권 5건"처럼 적는다.
+  samples: best.basis.samples ?? null,
+  saleSamples: best.basis.saleSamples ?? 0,
+  presaleSamples: best.basis.presaleSamples ?? 0,
   gate: best.basis.gate ?? [],
   local: best.basis.local ?? null,
   total: best.basis.total ?? null,
@@ -645,13 +719,16 @@ const evidenceOf = (best, jibun) => ({
   maxAge: best.basis.maxAge ?? null,
   ageStep: best.basis.ageStep ?? 0,
   townWide: Boolean(best.basis.townWide),
+  // 비교 단지의 평균 연식(년)과, 비교 단지 경로일 때 같은 단지 거래 행 수(표본 부족). 등급의 오래된 비교 단지 보류가 쓴다(src/grade.js).
+  meanAge: best.basis.meanAge ?? null,
+  sameRows: Number.isFinite(sameRows) ? sameRows : null,
   jibun: jibun ?? null,
   // 넓힌 창의 같은 단지 추정과 비교 단지 추정을 겨뤘으면 이긴 경로와 두 신뢰도(src/market-estimate.js의 chooseCandidate). 아니면 null이다.
   contest: best.basis.contest ?? null,
 });
 
 // 추정을 Notion 열 값으로 옮긴다. estimated는 estimateNotice의 결과(지번 읽기 상태, 시세 상향 가능성)다.
-const priceFields = (best, estimated = {}) => ({
+const priceFields = (best, estimated = {}, rule = {}) => ({
   topPrice: best.price,
   // 안전 마진과 최고 분양가를 정한 주택형의 전용면적(㎡)
   judgedArea: Number.isFinite(best.area) ? Math.round(best.area * 100) / 100 : null,
@@ -666,8 +743,10 @@ const priceFields = (best, estimated = {}) => ({
   complexOutliers: best.outliers ?? 0,
   // 시세 추정에 쓴 거래 건수(같은 단지 거래 또는 비교 단지 표본). 청약 등급의 환금성에 쓴다(src/grade.js).
   tradeSamples: best.basis.samples ?? null,
-  evidence: evidenceOf(best, estimated.jibun),
-  // 시세 상향 가능성(flagged일 때만). 등급이 패스·안전마진 없음을 판정 보류로 돌린다.
+  evidence: evidenceOf(best, estimated.jibun, estimated.sameRows),
+  // 근거 충분(같은 단지 경로이거나 비교 단지 실효 신뢰도 중 이상). 등급(src/grade.js)이 쓴다.
+  evidenceSufficient: evidenceSufficient(best, rule),
+  // 시세 상향 가능성(flagged일 때만). APT 계열에서는 오를 신호다(src/grade.js).
   ...(estimated.upside?.flagged ? { upside: { ratio: estimated.upside.ratio, samples: estimated.upside.samples, months: estimated.upside.months } } : {}),
 });
 
@@ -687,67 +766,28 @@ const withSourceLines = (reason, best, estimated, market) => {
 // 청약홈 주택형 조회가 재시도 뒤에도 비었을 때의 오류 종류(src/sources/applyhome.js). 오류 메일 대신 soft로 센다.
 const MODELS_EMPTY = 'applyhome_models_empty';
 
-// 참고 마진의 판별 근거 머리말. 신혼희망타운은 수익공유형 대출을 받을 때 차익을 나누므로 대출 조건 확인을 적는다.
-const sharedGainHead = ({ type, factor }) => (type === '신혼희망'
-  ? '참고 마진(신혼희망타운: 수익공유형 대출 조건 확인)'
-  : `참고 마진(차익 공유 유형, 내 몫 ×${factor})`);
-
-// 차익을 나누는 제한 유형(나눔형, 신혼희망타운)의 참고 마진. 로또 판별은 하지 않아 상태는 늘 대상 외이고 알림 대상이 아니다.
-// 보통 공고처럼 추정한 뒤 안전 마진이 양수일 때만 내 몫(market.sharedGain 계수)을 곱한다. 음수 마진은 그대로 둔다.
-// 마진율은 바꾼 마진을 최고 분양가로 나눈 값이다. 추정 시세, 시세 신뢰도, 분양가는 보통 공고와 같다.
-// 자료가 없으면(주택형, 단지 주소, 실거래 표본) 예전처럼 저장된 추정 값을 지우고(clearMarket) 까닭을 적는다.
-// 조회가 실패하면(LH 상세 조회 실패·상한, 주택형·실거래 조회 실패) 이번에는 모르는 것이라 저장된 값을 지우지 않는다.
-async function evaluateSharedGain(notice, shared, { config, today, getModels, getTrades, getPresale, aptInfo, windowReader, walkMinutes, onError, onSoft, onSoftOnce, onValuation }) {
-  const none = (why, { clear = true, models = null } = {}) => ({
-    status: STATUS.OUT_OF_SCOPE,
-    reason: `제한 유형(${shared.type})은 로또 판별 대상이 아님; 참고 마진 없음(${why})`,
-    topPrice: null,
-    estimate: null,
-    margin: null,
-    marginRate: null,
-    confidence: null,
-    ...factFields(models),
-    ...(clear ? { clearMarket: true } : {}),
-  });
-  if (notice.kind === 'lh') {
-    // LH는 분양 유형(공공분양)만 시세를 본다. 보통 LH 판별과 같다(flags.priceCap은 분양 유형에만 켠다).
-    if (!notice.flags?.priceCap && lhTypeClass(notice, config.lh ?? {}) !== 'sale') return none('판별 대상 유형이 아님');
-    const pending = LH_PENDING_REASONS[notice.lhDetailState];
-    if (pending) return none(pending, { clear: false, models: notice.models });
-    if (!hasLhModels(notice.models)) {
-      if (notice.lhDetailState !== 'ok') return none('LH 상세 정보 없음', { models: notice.models });
-      return none(notice.lhModelsUnattached ? 'LH 단지 주소 미매핑' : 'LH 공급 정보 없음', { models: notice.models });
-    }
-  }
-  let models = null;
-  try {
-    models = await getModels(notice);
-  } catch {
-    // 예전 제한 유형처럼 오류 메일 없이 실행당 한 번만 건수로 남긴다.
-    onSoftOnce('average_price_lookup_failed');
-  }
-  if (!models) return none('주택형 정보 조회 실패', { clear: false });
-  if (!models.some((model) => model.area > 0 && model.price > 0)) return none('주택형 정보 없음', { models });
-  const estimated = await estimateNotice(notice, models, { config, today, getTrades, getPresale, aptInfo, windowReader, walkMinutes, preferConfident: false, onError, onSoft, onValuation });
-  const { best, undetermined, failed, unmapped } = estimated;
-  if (!best) {
-    const why = unmapped && notice.kind === 'lh' ? 'LH 단지 주소 미매핑' : undetermined;
-    return none(why, { clear: !failed, models });
-  }
+// 차익 공유 유형(나눔형, 신혼희망타운)의 내 몫을 안전 마진에 반영한다. 양수 마진에만 계수를 곱하고 음수 마진은 그대로 둔다.
+// 마진율은 바꾼 마진을 최고 분양가로 나눈 값이다. 추정 시세, 시세 신뢰도, 분양가, 근거 경로는 그대로다.
+// 바꾸기 전 마진과 마진율은 sharedGain에 남겨 등급 사유와 판별 근거에 함께 적는다. 신혼희망타운은 계수 1.0이라 차감이 없다.
+export function applySharedGain(best, shared) {
   const margin = best.margin > 0 ? Math.round(best.margin * shared.factor) : best.margin;
-  const marginRate = marginRateOf(margin, best.price);
-  // 마진을 바꿨으면 머리말에 바꾼 마진과 마진율을 적고, 뒤의 보통 근거는 바꾸기 전 값이라 (조정 전)을 붙인다.
-  const adjusted = margin !== best.margin;
-  const head = adjusted ? `${sharedGainHead(shared)} ${eok(margin)}, 마진율 ${Number.isFinite(marginRate) ? `${Math.round(marginRate * 100)}%` : '없음'}` : sharedGainHead(shared);
   return {
-    status: STATUS.OUT_OF_SCOPE,
-    reason: withSourceLines(`${head}; ${adjusted ? '(조정 전) ' : ''}${priceText(best)}`, best, estimated, config.market),
-    ...priceFields(best, estimated),
+    ...best,
     margin,
-    marginRate,
-    ...priceFacts(models),
-    referenceMargin: true,
+    marginRate: marginRateOf(margin, best.price),
+    sharedGain: { type: shared.type, factor: shared.factor, marginBefore: best.margin, marginRateBefore: best.marginRate },
   };
+}
+
+// 차익 공유를 반영했으면 판별 근거 앞에 붙이는 머리말. 신혼희망타운은 수익공유형 대출을 받을 때 차익을 나누므로 대출 조건 확인을 적는다.
+function sharedGainHead(best) {
+  const shared = best.sharedGain;
+  if (!shared) return null;
+  if (shared.factor === 1) return shared.type === '신혼희망' ? '신혼희망타운(차익 공유 차감 없음, 수익공유형 대출 조건 확인)' : null;
+  // 음수 마진은 바꾸지 않으므로 머리말도 없다.
+  if (shared.marginBefore === best.margin) return null;
+  const rate = (value) => (Number.isFinite(value) ? `${Math.round(value * 100)}%` : '없음');
+  return `차익 공유(${shared.type}, 내 몫 ×${shared.factor}) 반영: 안전 마진 ${eok(shared.marginBefore)} → ${eok(best.margin)}, 마진율 ${rate(shared.marginRateBefore)} → ${rate(best.marginRate)}`;
 }
 
 async function evaluatePrice(notice, { config, today, getModels, getFactModels, getTrades, getPresale, aptInfo, windowReader = null, walkMinutes = null, onError = () => {}, onSoft = () => {}, onSoftOnce = onSoft, onValuation = () => {} }) {
@@ -763,11 +803,11 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
     return result(STATUS.OUT_OF_SCOPE, '알림 지역이 아님', await facts());
   }
   // 판정 조건보다 먼저 본다. 저장된 추정 값이 남지 않도록 clearMarket으로 지우게 한다.
-  const restricted = restrictedType(notice, market);
   if (badSharedGainConfig(market)) onSoftOnce('bad_shared_gain_config');
-  // 차익을 나누는 제한 유형(나눔형, 신혼희망타운)은 대상 외로 두되 참고 마진을 적는다. 토지임대부, 지분적립형은 아래처럼 비운다.
-  const shared = restricted ? sharedGainOf(notice, market) : null;
-  if (shared) return evaluateSharedGain(notice, shared, { config, today, getModels, getTrades, getPresale, aptInfo, windowReader, walkMinutes, onError, onSoft, onSoftOnce, onValuation });
+  // 차익을 나누는 유형(나눔형, 신혼희망타운)은 보통 공고처럼 판정하고 안전 마진에 내 몫을 곱한다(아래 applySharedGain).
+  // 토지임대부, 지분적립형은 표에서 빼는 유형이라 관심 행만 여기 온다. 예전처럼 판정하지 않고 추정 값을 비운다.
+  const shared = sharedGainOf(notice, market);
+  const restricted = excludedType(notice, market);
   if (restricted) {
     // 평균 분양가는 공고의 사실이라 제한 유형에도 적는다. 실거래는 조회하지 않는다.
     // 표시용 값이라 실패해도 오류 메일 없이 실행당 한 번만 건수로 남긴다.
@@ -800,6 +840,16 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
   }
 
   const trigger = flagTrigger(notice, lotto);
+  // 임의공급은 같은 단지 거래로만 로또가 된다(비교 단지 추정이 1억을 넘어도 확인 필요, 등급 보류).
+  // 불법행위 재공급은 넓힌 창(24개월까지)의 같은 단지 추정도 근거 충분이다. 다른 유형은 넓힌 창 추정이 신뢰도 중 이상일 때만 충분하다.
+  const gradeType = gradeTypeOf(notice, config);
+  // 스트레스 검사(market.stressTest): 근거가 깨끗한 비교 단지 추정과 넓힌 창의 같은 단지 추정은 보수 시세를 15% 더 깎아도 안전 마진이 1억 이상이면 근거 충분이다.
+  const stress = stressSettings(market, lotto);
+  const typeRule = gradeType === GRADE_TYPE.ARBITRARY ? { sameOnly: true } : gradeType === GRADE_TYPE.RESUPPLY ? { widenedSame: true } : {};
+  // 반복 공급(무순위 3차, 임의공급 2차 이상)은 같은 단지 거래로만 로또가 되고 스트레스 검사를 쓰지 않는다. 비교 단지 추정이나 스트레스 검사로만
+  // 로또 조건을 넘으면 확인 필요가 되고, decideTrigger가 반복 공급 아님(등급 패스)으로 둔다. 근거 약함 알림도 없다.
+  const repeatedRule = repeatedRoundOf(trigger, notice, lotto) !== null;
+  const rule = repeatedRule ? { ...typeRule, sameOnly: true } : stress ? { ...typeRule, stress } : typeRule;
   const usesPrice = notice.kind === 'apt' || Boolean(trigger);
   if (badTriggerConfig(lotto)) onSoftOnce('bad_trigger_config');
   if (badMarginConfig(lotto)) onSoftOnce('bad_margin_config');
@@ -833,9 +883,13 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
     // 빈 주택형 응답인데 저장된 분양가가 없던 공고는 자료 없음이다(조회 실패가 아니라 이전 로또를 두지 않는다). 주택형이 없어 시세도 볼 수 없다.
     undetermined = '주택형 정보 빈 응답(저장된 분양가 없음)';
   } else if (models) {
-    // 신뢰도 중 이상 주택형을 먼저 본다. 조건형이든 일반 공고든 같은 기준이다.
-    estimated = await estimateNotice(notice, models, { config, today, getTrades, getPresale, aptInfo, windowReader, walkMinutes, preferConfident: true, onError, onSoft, onValuation });
+    // 근거가 충분한 주택형을 먼저 본다. 조건형이든 일반 공고든 같은 기준이다. 임의공급은 같은 단지 경로만 로또 근거다.
+    // 검증된 도심 재개발 그룹은 첫 재개발 참고 마진도 낸다(오를 신호, src/grade.js).
+    estimated = await estimateNotice(notice, models, {
+      config, today, getTrades, getPresale, aptInfo, windowReader, walkMinutes, preferConfident: true, rule, reference: groupOf(notice, config) === GROUP.REDEVELOPMENT, onError, onSoft, onValuation,
+    });
     ({ best, undetermined } = estimated);
+    if (best && shared) best = applySharedGain(best, shared);
     // 넓혀야 할 같은 단지 창을 이번 실행의 한도·장애로 못 읽었으면(windowIncomplete) 기본 창 결과를 그대로 쓰고 따로 표시한다.
     // lookupFailed와 섞지 않는다. lookupFailed는 decideTrigger에서 반복 공급 규칙보다 먼저 확인 필요로 두는 갈래라, 섞으면 넓힌 창만 못 읽은
     // 3차 이상 무순위(추정 없음)가 아님 대신 확인 필요가 된다. 저장된 로또·근거 약함 알림의 유지는 keepPreviousLotto가 windowIncomplete로 따로 본다.
@@ -844,18 +898,23 @@ async function evaluatePrice(notice, { config, today, getModels, getFactModels, 
   }
 
   const incomplete = estimated.windowIncomplete ? { windowIncomplete: true } : {};
-  const price = { ...(best ? priceFields(best, estimated) : { topPrice }), ...priceFacts(models), ...incomplete };
-  const sourced = (reason) => (best ? withSourceLines(reason, best, estimated, market) : reason);
+  const extras = {
+    ...(best?.sharedGain ? { sharedGain: best.sharedGain } : {}),
+    ...(estimated.reference ? { reference: estimated.reference } : {}),
+  };
+  const price = { ...(best ? priceFields(best, estimated, rule) : { topPrice }), ...priceFacts(models), ...incomplete, ...extras };
+  const head = best ? sharedGainHead(best) : null;
+  const sourced = (reason) => (best ? withSourceLines(head ? `${head}; ${reason}` : reason, best, estimated, market) : reason);
 
   // LH는 비교 단지가 없는 신도시 블록이 많아, 추정이 없으면 다른 분양가상한제 공고와 달리 확인 필요가 아니라 판별 불가다.
   // 추정이 있으면 다른 조건형 공고와 같은 기준이다.
   if (notice.kind === 'lh' && !best) return result(STATUS.UNDETERMINED, `LH 공공분양; 시세 추정 없음(${undetermined})`, { ...price, ...(lookupFailed ? { lookupFailed: true } : {}) });
   if (trigger) {
-    const { status, reason, ...extra } = decideTrigger(trigger, { notice, best, undetermined, lookupFailed, lotto });
+    const { status, reason, ...extra } = decideTrigger(trigger, { notice, best, undetermined, lookupFailed, lotto, rule });
     return result(status, sourced(reason), { ...price, ...extra });
   }
   if (!best) return result(STATUS.UNDETERMINED, undetermined, { ...price, ...(lookupFailed ? { lookupFailed: true } : {}) });
-  const { status, reason, ...extra } = decideByMargin(best, lotto);
+  const { status, reason, ...extra } = decideByMargin(best, lotto, rule);
   return result(status, sourced(reason), { ...price, ...extra });
 }
 

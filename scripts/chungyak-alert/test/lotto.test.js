@@ -32,6 +32,8 @@ const trades = (count, unit, extra = {}) => Array.from({ length: count }, () => 
 
 // 같은 단가의 단지 두 곳. 단지가 4곳 미만이라 오차를 재지 못해 할인하지 않지만, 단지 2곳, 표본 10건, 퍼짐 0이라 신뢰도는 중이다.
 const two = (count, unit, extra = {}) => [...trades(count, unit, { ...extra, jibun: 'a1' }), ...trades(count, unit, { ...extra, jibun: 'a2' })];
+// 공고 단지(역삼동 1) 자신의 거래 5건(같은 단지 경로). 분양가 10억 기준 안전 마진이 marginManwon이다.
+const sameAt = (marginManwon) => trades(5, 0, { amount: 104800 + marginManwon, jibun: '1', aptName: '합성단지' });
 // 분양가 10억 기준 단지 1곳(신뢰도 하)의 마진율: trades(5, 1100)은 -12.4%, trades(5, 1200)은 -4%다. 마진이 0 이하라 어떤 공고든 아님이다.
 
 const evaluate = (notice, { models = [{ houseType: '084A', area: 84, price: 100000 }], data = [], overrides = {} } = {}) => evaluateLotto(notice, {
@@ -149,9 +151,11 @@ test('config switches control each trigger', async () => {
   const off = await evaluate(apt({ kind: 'remainder', houseSecd: '04' }), { data, overrides: { includeRemainder: false } });
   assert.equal(off.status, STATUS.OUT_OF_SCOPE);
 
+  // 임의공급은 2026-12부터 기본으로 판정한다(includeArbitrary true). 끄면 예전처럼 대상 외다.
   const arbitrary = apt({ kind: 'arbitrary', houseSecd: '' });
-  assert.equal((await evaluate(arbitrary, { data })).status, STATUS.OUT_OF_SCOPE);
-  assert.equal((await evaluate(arbitrary, { data, overrides: { includeArbitrary: true } })).status, STATUS.CHECK);
+  assert.equal(config.lotto.includeArbitrary, true);
+  assert.equal((await evaluate(arbitrary, { data })).status, STATUS.CHECK);
+  assert.equal((await evaluate(arbitrary, { data, overrides: { includeArbitrary: false } })).status, STATUS.OUT_OF_SCOPE);
 
   const allOff = { includePriceCap: false, includePublicDistrict: false };
   const capped = apt({ flags: { priceCap: true, publicDistrict: false } });
@@ -222,9 +226,10 @@ test('models are not fetched for types that do not use the price rule', async ()
     getModels: async () => { calls += 1; return []; },
     getTrades: async () => [],
   });
-  for (const kind of ['urbty', 'pblrent', 'arbitrary']) {
+  for (const kind of ['urbty', 'pblrent']) {
     assert.equal((await run(apt({ kind, houseSecd: '' }))).status, STATUS.OUT_OF_SCOPE);
   }
+  assert.equal((await run(apt({ kind: 'arbitrary', houseSecd: '' }), { includeArbitrary: false })).status, STATUS.OUT_OF_SCOPE);
   await run(apt({ kind: 'remainder', houseSecd: '04' }), { includeRemainder: false });
   assert.equal(calls, 0);
   await run(apt({ kind: 'remainder', houseSecd: '04' }));
@@ -446,11 +451,17 @@ test('repeated 무순위 rounds only turn a would-be 확인 필요 into 아님, 
   assert.equal(none.shortReason, '수도권 무순위·잔여세대 14차 반복 공급; 시세 추정 없음');
   assert.equal(none.checkNote, undefined);
 
-  // 로또 조건을 모두 넘으면 차수와 상관없이 로또다. 마진이 1억 미만이면 확인 필요가 될 것이라 아님이다.
+  // 반복 공급은 같은 단지 거래로 로또 조건을 넘을 때만 로또다. 비교 단지 추정(신뢰도 중)으로만 넘으면 아님(등급 패스)이다.
   const rich = await evaluate(repeated, { data: two(5, 2200) });
   assert.equal(rich.confidence, '중');
   assert.equal(rich.margin, 80000);
-  assert.equal(rich.status, STATUS.LOTTO);
+  assert.equal(rich.status, STATUS.NOT);
+  assert.equal(rich.repeatedRound, 14);
+  assert.equal(rich.weakEvidenceAlert, undefined);
+  const own = await evaluate(repeated, { data: sameAt(80000) });
+  assert.equal(own.evidence.path, 'same');
+  assert.equal(own.status, STATUS.LOTTO);
+  // 마진이 1억 미만이면 확인 필요가 될 것이라 아님이다.
   assert.equal((await evaluate(repeated, { data: two(5, 1300) })).status, STATUS.NOT);
   assert.equal((await evaluate(repeated, { data: two(5, 1100) })).status, STATUS.NOT);
 
@@ -533,11 +544,14 @@ test('a 하 model with a larger margin cannot hide a confident model', async () 
   assert.equal(gain.margin, 4400);
   assert.equal(gain.status, STATUS.CHECK);
 
-  // 84㎡ 중이 로또 조건을 넘으면 반복 공급이어도 로또다. 126000 - 100000 - 1500 - 3300 = 21200.
+  // 84㎡ 중이 로또 조건을 넘어도(126000 - 100000 - 1500 - 3300 = 21200) 비교 단지 추정이라 반복 공급(14차)이면 아님이다.
   const qualifying = await evaluate(remainder('합성단지(14차)'), { models: mixedModels(50000), data: mixedData(1500) });
   assert.equal(qualifying.confidence, '중');
   assert.equal(qualifying.margin, 21200);
-  assert.equal(qualifying.status, STATUS.LOTTO);
+  assert.equal(qualifying.status, STATUS.NOT);
+  assert.equal(qualifying.repeatedRound, 14);
+  // 반복 공급이 아니면 같은 추정이 로또다.
+  assert.equal((await evaluate(remainder(), { models: mixedModels(50000), data: mixedData(1500) })).status, STATUS.LOTTO);
 });
 
 test('a repeated round with a 하 estimate that has a big margin is 아님, not 로또 or 확인 필요', async () => {
@@ -686,19 +700,22 @@ test('a missing or non-numeric margin threshold makes no notice 로또 and is re
   };
   assert.deepEqual((await run({})).soft, []);
   // 숫자가 아닌 기준은 문자열 "10000"처럼 비교로는 통과할 값이어도 쓰지 않는다.
-  for (const overrides of [{ minMarginManwon: undefined }, { minMarginManwon: '10000' }, { minMarginRate: null }, { minMarginRate: Number.NaN }]) {
+  // 마진율 기준은 없어져(2026-12) 틀린 값이어도 보지 않는다.
+  for (const overrides of [{ minMarginRate: null }, { minMarginRate: Number.NaN }]) assert.deepEqual((await run(overrides)).soft, [], JSON.stringify(overrides));
+  for (const overrides of [{ minMarginManwon: undefined }, { minMarginManwon: '10000' }, { minMarginManwon: -1 }]) {
     const { result, soft } = await run(overrides);
     assert.deepEqual(soft, ['bad_margin_config'], JSON.stringify(overrides));
     assert.notEqual(result.status, STATUS.LOTTO, JSON.stringify(overrides));
   }
   assert.equal(badMarginConfig(config.lotto), false);
-  assert.equal(badMarginConfig({ minMarginManwon: 0, minMarginRate: 0 }), false);
+  assert.equal(badMarginConfig({ minMarginManwon: 0 }), false);
   assert.equal(badMarginConfig({}), true);
 });
 
 test('the removed margin settings are gone from the config and no longer validated', () => {
   assert.equal(config.lotto.minMarginManwon, 10000);
-  assert.equal(config.lotto.minMarginRate, 0.1);
+  // 로또 마진율 조건은 2026-12에 없앴다.
+  assert.equal('minMarginRate' in config.lotto, false);
   assert.equal('lowConfidenceMinMarginRate' in config.lotto, false);
   assert.equal('triggerMinMarginRate' in config.lotto, false);
   assert.equal(STATUS.CHECK, '확인 필요');
@@ -811,7 +828,7 @@ const district = () => apt({ flags: { priceCap: false, publicDistrict: true } })
 const namyangju = () => apt({ kind: 'remainder', houseSecd: '04', name: '합성단지 무순위', region: '경기', address: '경기도 남양주시 오남읍 양지리 1' });
 const widenedData = () => ['d1', 'd2', 'd3', 'd4'].flatMap((jibun) => trades(5, 0, { umd: '다산동', jibun, amount: 132300 }));
 
-test('a confident estimate under 1억 or 10% is 확인 필요 with the reason, at the thresholds it is 로또', async () => {
+test('a confident estimate under 1억 is 확인 필요 with the reason, at the threshold it is 로또', async () => {
   // 신뢰도 중, 마진 +700만원(분양가 10억의 +0.7%)
   for (const notice of [remainder(), capped(), district()]) {
     const thin = await evaluate(notice, { data: confidentAt(700) });
@@ -819,14 +836,14 @@ test('a confident estimate under 1억 or 10% is 확인 필요 with the reason, a
     assert.equal(thin.margin, 700);
     assert.equal(thin.marginRate, 0.007);
     assert.equal(thin.status, STATUS.CHECK);
-    assert.ok(/^(수도권 무순위·잔여세대|분양가상한제 적용|공공주택지구) 해당이나 마진이 기준에 못 미침\(안전 마진 700만 원 < 10000만 원, 마진율 0\.7% < 10%\); 안전 마진 0\.1억, 마진율 1%\(분양가 대비\) \(084A, 신뢰도 중\); /.test(thin.reason), thin.reason);
-    assert.ok(thin.shortReason.endsWith('(안전 마진 700만 원 < 10000만 원, 마진율 0.7% < 10%); 안전 마진 0.1억, 마진율 1%(분양가 대비) (084A, 신뢰도 중)'), thin.shortReason);
-    assert.ok(/^(수도권 무순위·잔여세대|분양가상한제 적용|공공주택지구) 해당이나 마진이 기준에 못 미침\(안전 마진 1\.0억 미만 또는 마진율 10% 미만\)$/.test(thin.checkNote), thin.checkNote);
+    assert.ok(/^(수도권 무순위·잔여세대|분양가상한제 적용|공공주택지구) 해당이나 마진이 기준에 못 미침\(안전 마진 700만 원 < 10000만 원\); 안전 마진 0\.1억, 마진율 1%\(분양가 대비\) \(084A, 신뢰도 중\); /.test(thin.reason), thin.reason);
+    assert.ok(thin.shortReason.endsWith('(안전 마진 700만 원 < 10000만 원); 안전 마진 0.1억, 마진율 1%(분양가 대비) (084A, 신뢰도 중)'), thin.shortReason);
+    assert.ok(/^(수도권 무순위·잔여세대|분양가상한제 적용|공공주택지구) 해당이나 마진이 기준에 못 미침\(안전 마진 1\.0억 미만\)$/.test(thin.checkNote), thin.checkNote);
   }
   // 마진이 정확히 0이면 아님이다(0 이하).
   assert.equal((await evaluate(remainder(), { data: confidentAt(0) })).status, STATUS.NOT);
   assert.equal((await evaluate(remainder(), { data: confidentAt(9999) })).status, STATUS.CHECK);
-  // 경계(1억, 10%)는 로또다. 그 위도 로또다.
+  // 경계(1억)는 로또다. 그 위도 로또다.
   const edge = await evaluate(remainder(), { data: confidentAt(10000) });
   assert.equal(edge.marginRate, 0.1);
   assert.equal(edge.status, STATUS.LOTTO);
@@ -839,7 +856,7 @@ test('a confident estimate under 1억 or 10% is 확인 필요 with the reason, a
   assert.ok(negative.reason.startsWith('수도권 무순위·잔여세대 해당이나 시세 대비 이점 없음; '), negative.reason);
 });
 
-test('the margin amount and the margin rate are both needed (AND), each on its own side of the boundary', async () => {
+test('only the margin amount counts (1억), the margin rate no longer does (2026-12)', async () => {
   // 분양가 5억: 마진 9999만원은 마진율 20%이지만 1억 미만이다.
   const smallPrice = await evaluate(remainder(), { models: modelAt(50000), data: confidentFor(50000, 9999) });
   assert.equal(smallPrice.confidence, '중');
@@ -850,18 +867,17 @@ test('the margin amount and the margin rate are both needed (AND), each on its o
   assert.ok(smallPrice.checkNote.endsWith('마진이 기준에 못 미침(안전 마진 1.0억 미만)'), smallPrice.checkNote);
   assert.equal((await evaluate(remainder(), { models: modelAt(50000), data: confidentFor(50000, 10000) })).status, STATUS.LOTTO);
 
-  // 분양가 20억: 마진 19999만원은 1억을 크게 넘지만 마진율이 10% 미만(9.9995%)이다.
+  // 분양가 20억: 마진 19999만원은 마진율이 10% 미만(9.9995%)이지만 1억을 넘어 로또다. 예전(마진율 10% AND)에는 확인 필요였다.
   const bigPrice = await evaluate(remainder(), { models: modelAt(200000), data: confidentFor(200000, 19999) });
   assert.equal(bigPrice.margin, 19999);
   assert.ok(bigPrice.marginRate < 0.1);
-  assert.equal(bigPrice.status, STATUS.CHECK);
-  assert.ok(bigPrice.checkNote.endsWith('마진이 기준에 못 미침(마진율 10% 미만)'), bigPrice.checkNote);
-  assert.equal((await evaluate(remainder(), { models: modelAt(200000), data: confidentFor(200000, 20000) })).status, STATUS.LOTTO);
-  // 3억 이상 마진은 예전에 마진율과 상관없이 로또였지만 이제 10% 미만이면 확인 필요다. 분양가 40억에 마진 3.2억은 8%다.
+  assert.equal(bigPrice.status, STATUS.LOTTO);
+  assert.equal(bigPrice.checkNote, undefined);
+  // 분양가 40억에 마진 3.2억(8%)도 로또다.
   const huge = await evaluate(remainder(), { models: modelAt(400000), data: confidentFor(400000, 32000) });
   assert.equal(huge.margin, 32000);
   assert.equal(huge.marginRate, 0.08);
-  assert.equal(huge.status, STATUS.CHECK);
+  assert.equal(huge.status, STATUS.LOTTO);
 });
 
 test('every row of the outcome table, for a trigger candidate and for a plain 분양 notice', async () => {
@@ -870,7 +886,7 @@ test('every row of the outcome table, for a trigger candidate and for a plain �
     ['중 exactly at 1억 and 10%', 100000, confidentFor, 10000, STATUS.LOTTO, STATUS.LOTTO],
     ['중 just below both', 100000, confidentFor, 9999, STATUS.CHECK, STATUS.CHECK],
     ['중 just below the amount only', 50000, confidentFor, 9999, STATUS.CHECK, STATUS.CHECK],
-    ['중 just below the rate only', 200000, confidentFor, 19999, STATUS.CHECK, STATUS.CHECK],
+    ['중 below 10% but over 1억 (no rate condition)', 200000, confidentFor, 19999, STATUS.LOTTO, STATUS.LOTTO],
     ['중 at the amount and rate on a bigger price', 200000, confidentFor, 20000, STATUS.LOTTO, STATUS.LOTTO],
     ['상 at the thresholds', 100000, firmFor, 10000, STATUS.LOTTO, STATUS.LOTTO],
     ['상 with 4% (about 2,800만원)', 70000, firmFor, 2800, STATUS.CHECK, STATUS.CHECK],
@@ -927,6 +943,7 @@ test('a lotto valued from comparables in the whole 시군구 (2.16억, 37.8%) is
   // 하남 교산 A-2 사후 검증 사례를 합성 값으로 옮겼다. 교산동에는 거래가 없어 하남시 전체 단지로 쟀다.
   // 근거 약함 게이트(market.evidenceGate): 시군구 범위이고 공고 동 소속 단지가 0/2라 신뢰도를 하로 묶는다. 마진은 그대로이고 판정은 확인 필요다.
   const price = 57100;
+  // 교산동에는 거래가 없다. 주소의 동은 확인하지 못한 동(umdUnverified)으로 남아 게이트가 그대로 쓴다(4차 보정, 예전의 교산동 더미 행은 뺐다).
   const data = [...trades(5, 0, { umd: '풍산동', jibun: 'h1', amount: amountFor(price, 21600) }), ...trades(5, 0, { umd: '망월동', jibun: 'h2', amount: amountFor(price, 21600) })];
   const home = apt({ region: '경기', address: '경기도 하남시 교산동 1', flags: { priceCap: true, publicDistrict: true } });
   const gated = await evaluate(home, { models: modelAt(price), data });
@@ -990,13 +1007,15 @@ test('a 하 estimate from a widened scope says so in the reason (읍·면 exampl
   assert.equal(town.confidence, '하');
   assert.equal(town.marginRate, 0.275);
   assert.equal(town.status, STATUS.CHECK);
-  assert.ok(town.reason.startsWith('수도권 무순위·잔여세대 해당이나 시세 근거가 약함(신뢰도 하, 비교 범위 확대(같은 읍·면 단지 없어 시군구)); 근거 약함·큰 마진 알림 대상; 안전 마진 2.8억'), town.reason);
+  // 읍·면 공고를 시군구 전체로 잰 추정(townWide)은 마진이 커도 근거 약함·큰 마진 알림 대상이 아니다.
+  assert.ok(town.reason.startsWith('수도권 무순위·잔여세대 해당이나 시세 근거가 약함(신뢰도 하, 비교 범위 확대(같은 읍·면 단지 없어 시군구)); 안전 마진 2.8억'), town.reason);
+  assert.equal(town.weakEvidenceAlert, undefined);
   assert.equal(town.checkNote, '수도권 무순위·잔여세대 해당이나 시세 근거가 약함(비교 범위 확대(같은 읍·면 단지 없어 시군구))');
   // 근거 문구에 기존 읍·면 설명도 그대로 있다.
   assert.ok(town.reason.includes('같은 읍·면 단지를 찾지 못해 신뢰도 하'));
 
   // 동 주소가 같은 법정동 거래가 없어 시군구로 넓힌 경우도 범위를 적는다.
-  const dong = await evaluate(remainder(), { data: trades(5, 0, { umd: '삼성동', amount: 132300 }) });
+  const dong = await evaluate(remainder(), { data: [...trades(5, 0, { umd: '삼성동', amount: 132300 })] });
   assert.equal(dong.confidence, '하');
   assert.equal(dong.status, STATUS.CHECK);
   assert.ok(dong.reason.startsWith('수도권 무순위·잔여세대 해당이나 시세 근거가 약함(신뢰도 하, 비교 범위 확대(시군구)); '), dong.reason);
@@ -1034,8 +1053,11 @@ test('a repeated round beats 확인 필요: the candidate becomes 아님, and on
   assert.equal(weak.status, STATUS.NOT);
   assert.equal(weak.repeatedRound, 14);
 
-  // 신뢰도 중 이상이고 1억과 10%를 넘으면 차수와 상관없이 로또다.
-  assert.equal((await evaluate(repeated, { data: confidentAt(15000) })).status, STATUS.LOTTO);
+  // 반복 공급은 같은 단지 거래로 1억을 넘을 때만 로또다. 신뢰도 중의 비교 단지 추정으로 넘으면 아님이다.
+  assert.equal((await evaluate(repeated, { data: sameAt(15000) })).status, STATUS.LOTTO);
+  const comparables = await evaluate(repeated, { data: confidentAt(15000) });
+  assert.equal(comparables.status, STATUS.NOT);
+  assert.equal(comparables.repeatedRound, 14);
   // 기준 차수 미만(2차)이면 같은 추정이 확인 필요다.
   const second = remainder('합성단지 무순위(사후)(2차)');
   assert.equal((await evaluate(second, { data: confidentAt(700) })).status, STATUS.CHECK);
@@ -1168,8 +1190,8 @@ test('a presale lookup failure lowers the shown confidence but not the decision 
   assert.equal((await evaluateWith(remainder(), { data: confidentAt(700), presale: presaleDown })).status, STATUS.CHECK);
   const negative = await evaluateWith(remainder(), { data: confidentAt(-3000), presale: presaleDown });
   assert.equal(negative.status, STATUS.NOT);
-  // 반복 공급의 중 기준 로또(1억과 10% 이상)도 그대로다.
-  assert.equal((await evaluateWith(remainder('합성단지 무순위(사후)(14차)'), { data: confidentAt(15000), presale: presaleDown })).status, STATUS.LOTTO);
+  // 반복 공급은 비교 단지 추정으로 로또가 되지 않는다(같은 단지 거래만). 조회 실패와 상관없이 아님이다.
+  assert.equal((await evaluateWith(remainder('합성단지 무순위(사후)(14차)'), { data: confidentAt(15000), presale: presaleDown })).status, STATUS.NOT);
 });
 
 test('a station lookup failure lowers the shown confidence but not the decision of a 중 trigger 로또', async () => {
@@ -1207,31 +1229,33 @@ test('a 하 estimate without a parsable 법정동 is not described as a widened 
   assert.equal(noDong.status, STATUS.CHECK);
   assert.ok(noDong.reason.startsWith('수도권 무순위·잔여세대 해당이나 시세 근거가 약함(신뢰도 하); '), noDong.reason);
   assert.equal(noDong.checkNote, '수도권 무순위·잔여세대 해당이나 시세 근거가 약함');
-  // 법정동을 읽었는데 그 동에 거래가 없어 넓힌 경우는 그대로 적는다.
-  const dong = await evaluate(remainder(), { data: trades(5, 0, { umd: '삼성동', amount: 132300 }) });
+  // 법정동을 읽었는데 그 동에 같은 평형 거래가 없어 넓힌 경우는 그대로 적는다.
+  const dong = await evaluate(remainder(), { data: [...trades(5, 0, { umd: '삼성동', amount: 132300 })] });
   assert.ok(dong.reason.includes('비교 범위 확대(시군구)'), dong.reason);
 });
 
-test('the shortfall reason floors the rate to one decimal so a rate under the minimum never reads as equal to it', async () => {
-  // 분양가 20억, 마진 19960만원 = 9.98%. 마진은 1억을 넘으니 마진율만 못 넘는다.
-  const near = await evaluate(remainder(), { models: modelAt(200000), data: confidentFor(200000, 19960) });
+test('the shortfall reason states the amount in 만 원 so 9,999만 원 never reads as equal to 1억', async () => {
+  // 분양가 20억, 마진 9999만원. 마진율 조건이 없어 마진율은 사유에 나오지 않는다.
+  const near = await evaluate(remainder(), { models: modelAt(200000), data: confidentFor(200000, 9999) });
   assert.equal(near.status, STATUS.CHECK);
-  assert.ok(near.reason.startsWith('수도권 무순위·잔여세대 해당이나 마진이 기준에 못 미침(마진율 9.9% < 10%); '), near.reason);
+  assert.ok(near.reason.startsWith('수도권 무순위·잔여세대 해당이나 마진이 기준에 못 미침(안전 마진 9999만 원 < 10000만 원); '), near.reason);
+  // 분양가 20억, 마진 19960만원(9.98%)은 이제 로또다.
+  assert.equal((await evaluate(remainder(), { models: modelAt(200000), data: confidentFor(200000, 19960) })).status, STATUS.LOTTO);
 });
 
-test('with only 중 types the type that meets 1억 and 10% is picked even when another type has a larger margin', async () => {
-  // 084A(30억): 마진 28000만원(9.3%)은 크지만 마진율이 10% 미만이다. 059A(5억): 마진 10500만원(21%)은 둘 다 넘는다.
+test('with only 중 types the type that meets 1억 is picked, the largest margin among those that meet it', async () => {
+  // 084A(30억): 마진 28000만원(9.3%), 059A(5억): 마진 10500만원(21%). 마진율 조건이 없어 둘 다 넘고 마진이 큰 084A다.
   const models = [{ houseType: '084A', area: 84, price: 300000 }, { houseType: '059A', area: 59, price: 50000 }];
   const data = [...two(5, 0, { area: 84, amount: amountFor(300000, 28000) }), ...two(5, 0, { area: 59, amount: amountFor(50000, 10500) })];
   for (const notice of [remainder(), apt()]) {
     const picked = await evaluate(notice, { models, data });
     assert.equal(picked.confidence, '중');
-    assert.ok(picked.reason.includes('(059A, 신뢰도 중)'), picked.reason);
-    assert.equal(picked.margin, 10500);
+    assert.ok(picked.reason.includes('(084A, 신뢰도 중)'), picked.reason);
+    assert.equal(picked.margin, 28000);
     assert.equal(picked.status, STATUS.LOTTO);
   }
-  // 기준을 넘는 주택형이 없으면 마진 금액이 큰 084A이고 확인 필요다.
-  const none = await evaluate(remainder(), { models, data: [...two(5, 0, { area: 84, amount: amountFor(300000, 28000) }), ...two(5, 0, { area: 59, amount: amountFor(50000, 9000) })] });
+  // 기준을 넘는 주택형이 없으면 마진 금액이 큰 주택형이고 확인 필요다.
+  const none = await evaluate(remainder(), { models, data: [...two(5, 0, { area: 84, amount: amountFor(300000, 9500) }), ...two(5, 0, { area: 59, amount: amountFor(50000, 9000) })] });
   assert.ok(none.reason.includes('(084A, 신뢰도 중)'), none.reason);
   assert.equal(none.status, STATUS.CHECK);
 });
@@ -1305,7 +1329,10 @@ test('presale rows and the 단지 목록 of every 구 code are read for a 부천
   });
   assert.deepEqual([...new Set(presaleAsked)], ['41192', '41194', '41196']);
   assert.deepEqual(directoryAsked, ['41192', '41194', '41196']);
-  // 비교 단지에 역 정보가 없어 신뢰도 하(자료 문제)이므로 확인 필요다. 조회한 구 코드를 확인하는 것이 이 테스트의 요점이다.
+  // 비교 단지에 역 정보가 없어 신뢰도 하(자료 문제)다. 대장동 비교 단지만 쓴 근거지만 단지가 서로 맞혀 볼 4곳에 못 미쳐
+  // 스트레스 검사를 쓰지 않으므로(4차 보정) 근거 약함이고 로또가 아니다. 조회한 구 코드를 확인하는 것이 이 테스트의 요점이다.
+  assert.equal(result.confidence, '하');
+  assert.equal(result.evidenceSufficient, false);
   assert.equal(result.status, STATUS.CHECK);
   // 한 구의 분양권 조회가 실패하면 신뢰도만 낮추고 추정은 한다. 조회 실패라 판정은 중 기준 그대로다.
   const down = await evaluateLotto(bucheon(), {
@@ -1437,7 +1464,9 @@ test('the margin thresholds are range-checked, and a wrong-scale value is report
     return { result, soft };
   };
   // 10%를 10으로 적는 식의 단위 실수와 범위 밖 값.
-  for (const overrides of [{ minMarginRate: 10 }, { minMarginRate: 1 }, { minMarginRate: -0.1 }, { minMarginManwon: -1 }, { minMarginManwon: Number.POSITIVE_INFINITY }]) {
+  // 마진율 기준은 2026-12에 없앴으므로 범위 밖 값이어도 보지 않는다.
+  for (const overrides of [{ minMarginRate: 10 }, { minMarginRate: 1 }, { minMarginRate: -0.1 }]) assert.deepEqual((await run(overrides)).soft, [], JSON.stringify(overrides));
+  for (const overrides of [{ minMarginManwon: -1 }, { minMarginManwon: Number.POSITIVE_INFINITY }]) {
     const { result, soft } = await run(overrides);
     assert.deepEqual(soft, ['bad_margin_config'], JSON.stringify(overrides));
     assert.notEqual(result.status, STATUS.LOTTO, JSON.stringify(overrides));
@@ -1445,16 +1474,16 @@ test('the margin thresholds are range-checked, and a wrong-scale value is report
   // 경계값은 쓸 수 있다.
   assert.deepEqual((await run({ minMarginRate: 0, minMarginManwon: 0 })).soft, []);
   assert.deepEqual((await run({ minMarginRate: 0.999 })).soft, []);
-  assert.equal(badMarginConfig({ minMarginManwon: 10000, minMarginRate: 10 }), true);
+  assert.equal(badMarginConfig({ minMarginManwon: 10000, minMarginRate: 10 }), false);
   assert.equal(badMarginConfig({ minMarginManwon: -1, minMarginRate: 0.1 }), true);
   assert.equal(badMarginConfig({ minMarginManwon: 0, minMarginRate: 0 }), false);
   // 설정이 틀리면 근거에 NaN이나 undefined가 나오지 않는다.
-  for (const overrides of [{ minMarginRate: 10 }, { minMarginManwon: undefined }, { minMarginRate: Number.NaN }]) {
+  for (const overrides of [{ minMarginManwon: undefined }, { minMarginManwon: Number.NaN }]) {
     const { result } = await run(overrides, weakAt(10000));
     assert.equal(result.status, STATUS.CHECK);
     assert.ok(!/NaN|undefined/.test(`${result.reason} ${result.shortReason}`), result.reason);
   }
-  const middle = await run({ minMarginRate: 10 }, confidentAt(5000));
+  const middle = await run({ minMarginManwon: -1 }, confidentAt(5000));
   assert.equal(middle.result.status, STATUS.CHECK);
   assert.ok(middle.result.reason.includes('로또 기준 설정 오류'), middle.result.reason);
   assert.ok(!/NaN|undefined/.test(middle.result.checkNote), middle.result.checkNote);

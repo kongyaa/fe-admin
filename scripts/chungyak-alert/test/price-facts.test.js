@@ -139,10 +139,13 @@ const saleRows = (unit) => ['a1', 'a2'].flatMap((jibun) => Array.from({ length: 
 
 const MODELS = [model(59, 60000, 30), model(84, 100000, 70)];
 
-async function evaluate(notice, { trades = [], models = MODELS, factModels = MODELS, soft = [] } = {}) {
+// 임의공급은 2026-12부터 기본으로 판정한다(lotto.includeArbitrary true). 판정하지 않는 유형의 분양가 사실을 보는 시험은 이 설정으로 끈다.
+const noArbitrary = { ...config, lotto: { ...config.lotto, includeArbitrary: false } };
+
+async function evaluate(notice, { trades = [], models = MODELS, factModels = MODELS, soft = [], runConfig = config } = {}) {
   const asked = { models: 0, facts: 0 };
   const evaluation = await evaluateLotto(notice, {
-    config,
+    config: runConfig,
     today,
     getModels: async () => { asked.models += 1; return models; },
     getFactModels: factModels === false ? undefined : async () => {
@@ -185,9 +188,9 @@ test('without an evaluation 최고 분양가 is the highest of all 주택형 and
   assert.deepEqual(props['최고 분양가'], { number: 100000 });
 });
 
-test('an unused kind (임의공급) gets the price facts but stays 대상 외 with no margin', async () => {
+test('an unused kind (임의공급 with includeArbitrary off) gets the price facts but stays 대상 외 with no margin', async () => {
   const arbitrary = apt({ kind: 'arbitrary', mdlOp: 'getOPTLttotPblancMdl', typeLabel: '임의공급', houseSecd: '' });
-  const { evaluation, asked } = await evaluate(arbitrary, { trades: saleRows(2200) });
+  const { evaluation, asked } = await evaluate(arbitrary, { trades: saleRows(2200), runConfig: noArbitrary });
   assert.equal(evaluation.status, STATUS.OUT_OF_SCOPE);
   assert.equal(evaluation.reason, '설정에서 제외된 유형');
   assert.deepEqual(
@@ -202,7 +205,7 @@ test('an unused kind (임의공급) gets the price facts but stays 대상 외 wi
   assert.equal(evaluation.judgedArea ?? null, null);
   assert.deepEqual(asked, { models: 0, facts: 1 });
   const props = buildProperties(arbitrary, evaluation, today);
-  assert.deepEqual(props['청약 등급'], { select: { name: '판정 보류' } });
+  assert.deepEqual(props['청약 등급'], { select: { name: '보류' } });
   for (const name of ['안전 마진', '마진율', '추정 시세', '시세 신뢰도', '판단 주택형(㎡)']) assert.equal(Object.hasOwn(props, name), false, name);
 });
 
@@ -248,9 +251,9 @@ test('a restricted type keeps clearing the market values, gets the price facts a
   assert.equal(props['주택형별 분양가'].rich_text[0].text.content, '59㎡ 6억(30세대) / 84㎡ 10억(70세대)');
 });
 
-test('a shared-gain type keeps its 참고 마진 and also records 판단 주택형', async () => {
+test('a shared-gain type keeps its shared margin and also records 판단 주택형', async () => {
   const { evaluation } = await evaluate(apt({ name: '하남교산 나눔형' }), { trades: saleRows(2200) });
-  assert.equal(evaluation.referenceMargin, true);
+  assert.equal(evaluation.sharedGain.factor, 0.7);
   assert.equal(evaluation.judgedArea, 84);
   assert.equal(evaluation.minPrice, 60000);
   assert.equal(evaluation.topPrice, 100000);
@@ -376,7 +379,8 @@ const marketLine = (result) => result.logs.find((line) => line.startsWith('marke
 const summaryLine = (result) => result.logs.find((line) => line.startsWith('collected='));
 
 // 부산 공고를 저장하는 시험은 표 지역 범위(tableRegions)를 끈다. 범위 규칙은 test/table-scope.test.js가 본다.
-const unscoped = { ...config, tableRegions: undefined };
+// 임의공급 행은 판정하지 않는 유형의 예로 쓰므로 임의공급 판정도 끈다(noArbitrary).
+const unscoped = { ...noArbitrary, tableRegions: undefined };
 
 test('a run fills the price facts for 임의공급 and out-of-region notices while their status stays 대상 외', async () => {
   const { code, store, mails, calls } = await runWith({ arbitrary: [optRow(11)], apts: [{ ...optRow(12, '부산'), HOUSE_SECD: '01', RCEPT_BGNDE: '2026-11-10', RCEPT_ENDDE: '2026-11-12' }] }, { runConfig: unscoped });
@@ -384,7 +388,7 @@ test('a run fills the price facts for 임의공급 and out-of-region notices whi
   assert.equal(mails.length, 0);
   assert.equal(store.state.upserts.length, 2);
   for (const { properties } of store.state.upserts) {
-    assert.deepEqual(properties['청약 등급'], { select: { name: '판정 보류' } });
+    assert.deepEqual(properties['청약 등급'], { select: { name: '보류' } });
     assert.deepEqual(properties['최저 분양가'], { number: 52000 });
     assert.deepEqual(properties['최고 분양가'], { number: 78000 });
     assert.deepEqual(properties['평균 분양가'], { number: 62400 });
@@ -397,7 +401,7 @@ test('a run fills the price facts for 임의공급 and out-of-region notices whi
 
 test('the extra lookups stop at market.priceLookupBudget and the overrun is counted once', async () => {
   const arbitrary = [21, 22, 23, 24].map((id) => optRow(id));
-  const budgeted = { ...config, market: { ...config.market, priceLookupBudget: 2 } };
+  const budgeted = { ...noArbitrary, market: { ...config.market, priceLookupBudget: 2 } };
   const result = await runWith({ arbitrary }, { runConfig: budgeted });
   assert.equal(result.code, 0);
   assert.equal(result.mails.length, 0);
@@ -405,15 +409,15 @@ test('the extra lookups stop at market.priceLookupBudget and the overrun is coun
   assert.equal(result.store.state.upserts.filter(({ properties }) => properties['최저 분양가']).length, 2);
   // 한도를 넘은 공고도 저장하고 상태는 그대로 대상 외이며, 분양가 열만 비어 있다.
   assert.equal(result.store.state.upserts.length, 4);
-  assert.ok(result.store.state.upserts.every(({ properties }) => properties['청약 등급'].select.name === '판정 보류'));
+  assert.ok(result.store.state.upserts.every(({ properties }) => properties['청약 등급'].select.name === '보류'));
   assert.match(marketLine(result), /price_lookup_budget_exceeded:1/);
   assert.ok(!result.logs.join('\n').includes('임의 단지'));
   // 한도 0은 조회하지 않고, 설정이 없으면 기능을 끈다(조회도 건수도 없다).
-  const zero = await runWith({ arbitrary }, { runConfig: { ...config, market: { ...config.market, priceLookupBudget: 0 } } });
+  const zero = await runWith({ arbitrary }, { runConfig: { ...noArbitrary, market: { ...config.market, priceLookupBudget: 0 } } });
   assert.equal(zero.calls.models.length, 0);
   const { priceLookupBudget, ...marketWithout } = config.market;
   assert.equal(typeof priceLookupBudget, 'number');
-  const off = await runWith({ arbitrary }, { runConfig: { ...config, market: marketWithout } });
+  const off = await runWith({ arbitrary }, { runConfig: { ...noArbitrary, market: marketWithout } });
   assert.equal(off.calls.models.length, 0);
   assert.ok(!marketLine(off).includes('price_lookup_budget_exceeded'));
 });
@@ -425,6 +429,7 @@ test('the shipped config sets a positive lookup budget', () => {
 test('a failed price lookup is a soft count: no error mail, status unchanged', async () => {
   const result = await (async () => {
     const w = world({ arbitrary: [optRow(31)], modelStatus: 403 });
+    const config = noArbitrary;
     const logs = [];
     const mails = [];
     const store = fakeStore();
@@ -448,7 +453,7 @@ test('a failed price lookup is a soft count: no error mail, status unchanged', a
   assert.equal(result.code, 0);
   assert.equal(result.mails.length, 0);
   assert.match(marketLine(result), /price_facts_lookup_failed:1/);
-  assert.deepEqual(result.store.state.upserts[0].properties['청약 등급'], { select: { name: '판정 보류' } });
+  assert.deepEqual(result.store.state.upserts[0].properties['청약 등급'], { select: { name: '보류' } });
   assert.equal(Object.hasOwn(result.store.state.upserts[0].properties, '최저 분양가'), false);
 });
 
@@ -512,8 +517,8 @@ test('a timed-out price lookup does not trip the judgment lookup: a later in-reg
   assert.equal(result.code, 0);
   assert.equal(result.mails.length, 0, JSON.stringify(result.mails.map((mail) => mail.text)));
   const judged = result.store.state.upserts.find(({ key }) => key === '52-1').properties;
-  // 실거래 자료가 없는 가짜라 시세 추정 없음으로 확인 필요, 등급은 판정 보류다. 판정했다는 것(최고 분양가가 채워짐)이 이 테스트의 요점이다.
-  assert.deepEqual(judged['청약 등급'], { select: { name: '판정 보류' } });
+  // 실거래 자료가 없는 가짜라 시세 추정 없음으로 확인 필요, 등급은 보류다. 판정했다는 것(최고 분양가가 채워짐)이 이 테스트의 요점이다.
+  assert.deepEqual(judged['청약 등급'], { select: { name: '보류' } });
   assert.deepEqual(judged['최고 분양가'], { number: 78000 });
   // 시간 초과 조회는 재시도하지 않는다(부산 1번), 판정 조회는 한 번.
   assert.equal(result.calls.modelUrls.filter((url) => url.includes('HOUSE_MANAGE_NO')).length, 2);
@@ -546,7 +551,7 @@ test('createFactLookup stops when the wall-clock budget is spent, and skips rows
 
 test('a stored row that already has 주택형별 분양가 is not looked up again and does not use the budget', async () => {
   const stored = new Map([['11-1', { id: 'id-11', key: '11-1', lotto: '대상 외', start: '2026-11-10', end: '2026-11-12', interest: false, name: 'x', receptionStatus: '접수 전', modelPrices: '59㎡ 5억' }]]);
-  const budgeted = { ...config, market: { ...config.market, priceLookupBudget: 1 } };
+  const budgeted = { ...noArbitrary, market: { ...config.market, priceLookupBudget: 1 } };
   const result = await runWith({ arbitrary: [optRow(11), optRow(12)] }, { store: fakeStore(stored), runConfig: budgeted });
   assert.equal(result.code, 0);
   // 저장된 분양가가 있는 11은 건너뛰고 12가 한도 1건을 쓴다.
@@ -565,7 +570,7 @@ test('a stored row that already has 주택형별 분양가 is not looked up agai
 const PROFILE = JSON.stringify({ residenceSido: '서울', residenceYears: 3, specialTracks: [] });
 
 test('with a profile, notices that will be dropped as unapplicable do not use the lookup budget unless 관심 is checked', async () => {
-  const budgeted = { ...config, market: { ...config.market, priceLookupBudget: 1 } };
+  const budgeted = { ...noArbitrary, market: { ...config.market, priceLookupBudget: 1 } };
   const data = { apts: [aptRow(61, { region: '부산' })], arbitrary: [optRow(62)] };
   const dropped = await runWith(data, { runConfig: budgeted, env: { CHUNGYAK_PROFILE: PROFILE } });
   assert.equal(dropped.code, 0);

@@ -7,13 +7,17 @@ import { AppError, fetchWithRetry, parseNumber, safeError } from '../util.js';
 
 export const COMPETITION_BASE_URL = 'https://api.odcloud.kr/api/ApplyhomeInfoCmpetRtSvc/v1';
 export const COMPETITION_OP = 'getAPTLttotPblancCmpet';
+// 같은 서비스의 무순위·잔여세대(getRemndrLttotPblancCmpet)와 임의공급(getOPTLttotPblancCmpet) 경쟁률. 응답 필드는 APT와 같다고 보고 op만 바꿔 부른다.
+export const COMPETITION_OPS = { apt: COMPETITION_OP, remainder: 'getRemndrLttotPblancCmpet', arbitrary: 'getOPTLttotPblancCmpet' };
 const PER_PAGE = 500;
 const MAX_PAGES = 20;
 
 const authorizationHeader = (key) => `Infuser ${key}`;
 
+// 조건은 odcloud의 cond[필드::EQ] 형식이다(분양정보 조회와 같다). pblancNo가 없으면 공고 관리번호로만 거른다.
+// op는 COMPETITION_OPS의 값, fetchOptions는 fetchWithRetry의 옵션(retries, timeoutMs)을 덮는다.
 export async function fetchCompetitionRows({
-  fetch, key, houseManageNo, pblancNo, sleep, baseUrl = COMPETITION_BASE_URL,
+  fetch, key, houseManageNo, pblancNo, sleep, baseUrl = COMPETITION_BASE_URL, op = COMPETITION_OP, fetchOptions = {},
 }) {
   const rows = [];
   for (let page = 1; page <= MAX_PAGES; page += 1) {
@@ -22,13 +26,13 @@ export async function fetchCompetitionRows({
       perPage: String(PER_PAGE),
       returnType: 'JSON',
       'cond[HOUSE_MANAGE_NO::EQ]': String(houseManageNo),
-      'cond[PBLANC_NO::EQ]': String(pblancNo),
+      ...(pblancNo === undefined || pblancNo === null ? {} : { 'cond[PBLANC_NO::EQ]': String(pblancNo) }),
     });
     const response = await fetchWithRetry(
       fetch,
-      `${baseUrl}/${COMPETITION_OP}?${query}`,
+      `${baseUrl}/${op}?${query}`,
       { headers: { Authorization: authorizationHeader(key), Accept: 'application/json' } },
-      { kind: 'competition', sleep },
+      { kind: 'competition', sleep, ...fetchOptions },
     );
     let body;
     try {

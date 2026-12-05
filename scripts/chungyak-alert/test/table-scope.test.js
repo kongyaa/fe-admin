@@ -272,7 +272,7 @@ test('splitTableScope with the feature off changes nothing', () => {
   for (const config of [{}, { tableRegions: 'seoul' }, { tableRegions: [] }]) {
     const out = splitTableScope(notices, rowsOf(row('busan', { region: '부산' })), config);
     assert.equal(out.notices.length, 1);
-    assert.deepEqual(out.archiveRows, { urbty: [], region: [] });
+    assert.deepEqual(out.archiveRows, { urbty: [], excluded: [], region: [] });
     assert.equal(out.counts.region_scope_skipped, 0);
   }
 });
@@ -314,7 +314,7 @@ test('keys claimed by the LH scope are not counted or trashed again', () => {
   const stored = rowsOf(row('LH-b', { region: '부산', source: 'LH', interest: true }), row('LH-old', { region: '부산', source: 'LH' }));
   const out = splitTableScope([lhBusan], stored, base, new Set(['LH-b', 'LH-old']));
   assert.equal(out.notices.length, 1);
-  assert.deepEqual(out.archiveRows, { urbty: [], region: [] });
+  assert.deepEqual(out.archiveRows, { urbty: [], excluded: [], region: [] });
   assert.deepEqual(Object.values(out.counts).reduce((sum, value) => sum + value, 0), 0);
 });
 

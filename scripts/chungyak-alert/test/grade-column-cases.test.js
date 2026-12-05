@@ -13,8 +13,12 @@ const THU_NOW = '2026-11-04T22:30:00Z';
 const THU = '2026-11-05';
 const OLD = '로또 여부';
 const NEW = '청약 등급';
-const GRADES = ['로또청약', '고려', '안전마진 없음', '패스', '판정 보류'];
+const GRADES = ['로또', '시세차익형', '실거주형', '패스', '보류'];
+// 2026-12 이전 등급 값. 운영 DB의 `청약 등급` 열에 선택지와 저장 값으로 남아 있다.
+const PREV_GRADES = ['로또청약', '고려', '안전마진 없음', '패스', '판정 보류'];
 const OLD_VALUES = ['로또', '아님', '확인 필요', '판별 불가', '대상 외'];
+// 옛 값 선택지만 있는 열에 이번 실행이 더하는 등급(로또는 이미 있다).
+const ADDED = GRADES.filter((name) => !OLD_VALUES.includes(name));
 const fileConfig = JSON.parse(readFileSync(new URL('../config.json', import.meta.url), 'utf8'));
 // 재공급 시세 확인을 꺼서 시세 자료 없이도 로또로 판정되게 한다(test/notion-columns.test.js와 같다).
 const CONFIG = { ...fileConfig, lotto: { ...fileConfig.lotto, triggerPriceCheck: { ...fileConfig.lotto.triggerPriceCheck, resupply: false } } };
@@ -52,11 +56,12 @@ const BASE_SCHEMA = {
   '마지막 수집일': { type: 'date', date: {} },
   '긴급 알림 발송일': { type: 'date', date: {} },
   관심: { type: 'checkbox', checkbox: {} },
+  '등급 사유': { type: 'rich_text', rich_text: {} },
 };
 // 옛 값 선택지(id와 사용자 색이 있음)만 있는 열. 운영 DB의 `청약 등급`은 이 열의 이름만 바뀐 것이다.
 const oldOptions = () => OLD_VALUES.map((name, index) => ({ id: `o${index}`, name, color: 'blue' }));
-// 운영 DB처럼 옛 값 선택지와 등급 선택지가 섞인 열.
-const mixedOptions = () => [...oldOptions(), ...GRADES.map((name, index) => ({ id: `g${index}`, name, color: 'purple' }))];
+// 운영 DB처럼 옛 값 선택지, 예전 등급 선택지와 새 등급 선택지가 섞인 열(이번 변경 뒤의 모습).
+const mixedOptions = () => [...new Set([...OLD_VALUES, ...PREV_GRADES, ...GRADES])].map((name, index) => ({ id: `g${index}`, name, color: 'purple' }));
 
 // HOUSE_SECD 06(불법행위 재공급)은 시세 없이도 로또다.
 const resupplyRow = {
@@ -186,7 +191,7 @@ test('the strict fake rejects a write to a missing column or a column of another
   const fake = strictNotion({ properties: { ...BASE_SCHEMA, [NEW]: { type: 'number', number: {} } } });
   const post = (properties) => fake.fetch('https://api.notion.com/v1/pages', { method: 'POST', body: JSON.stringify({ parent: { database_id: 'db' }, properties }) });
   assert.equal((await post({ [OLD]: { select: { name: '로또' } } })).status, 400);
-  assert.equal((await post({ [NEW]: { select: { name: '로또청약' } } })).status, 400);
+  assert.equal((await post({ [NEW]: { select: { name: '로또' } } })).status, 400);
   assert.equal((await post({ '판별 근거': { rich_text: [] } })).status, 200);
   assert.equal(fake.rejected.length, 2);
 });
@@ -201,12 +206,12 @@ test('case a, only 청약 등급 (production): no rename, grade values are writt
   assert.equal(patches.length, 1);
   assert.equal(patches.some((patch) => Object.values(patch).some((change) => change.name)), false);
   assert.deepEqual(patches[0][NEW].select.options.slice(0, 5), oldOptions());
-  assert.deepEqual(optionNames(fake, NEW), [...OLD_VALUES, ...GRADES]);
+  assert.deepEqual(optionNames(fake, NEW), [...OLD_VALUES, ...ADDED]);
   assert.deepEqual(store.schemaIssues(), []);
   assert.deepEqual(store.schemaWarnings(), []);
-  await store.upsert(notice(), { status: '아님', grade: '고려', reason: 'r' }, null, THU);
+  await store.upsert(notice(), { status: '아님', grade: '실거주형', reason: 'r' }, null, THU);
   const written = rowWrites(fake)[0].body.properties;
-  assert.deepEqual(written[NEW], { select: { name: '고려' } });
+  assert.deepEqual(written[NEW], { select: { name: '실거주형' } });
   assert.equal(Object.hasOwn(written, OLD), false);
   assert.deepEqual(fake.rejected, []);
 
@@ -226,7 +231,7 @@ test('case a, full run: a 청약 등급-only database with mixed stored values r
   const writes = rowWrites(fake);
   assert.ok(writes.length > 0);
   for (const call of writes) assert.equal(Object.hasOwn(call.body.properties, OLD), false);
-  assert.deepEqual(writes[0].body.properties[NEW], { select: { name: '로또청약' } });
+  assert.deepEqual(writes[0].body.properties[NEW], { select: { name: '로또' } });
   assert.deepEqual(schemaPatches(fake), []);
 });
 
@@ -238,9 +243,9 @@ test('case b, only 로또 여부: renamed to 청약 등급 keeping old options, 
   assert.deepEqual(schemaPatches(fake)[0], { [OLD]: { name: NEW } });
   assert.equal(fake.state.properties[OLD], undefined);
   assert.equal(fake.state.properties[NEW].id, 'p1');
-  assert.deepEqual(optionNames(fake, NEW), [...OLD_VALUES, ...GRADES]);
-  await store.upsert(notice(), { status: '로또', grade: '로또청약', reason: 'r' }, null, THU);
-  assert.deepEqual(rowWrites(fake)[0].body.properties[NEW], { select: { name: '로또청약' } });
+  assert.deepEqual(optionNames(fake, NEW), [...OLD_VALUES, ...ADDED]);
+  await store.upsert(notice(), { status: '로또', grade: '로또', reason: 'r' }, null, THU);
+  assert.deepEqual(rowWrites(fake)[0].body.properties[NEW], { select: { name: '로또' } });
   assert.deepEqual(fake.rejected, []);
 });
 
@@ -277,9 +282,9 @@ test('case c, both columns: 청약 등급 is used, 로또 여부 is left alone, 
   assert.deepEqual(store.schemaWarnings(), ['notion_lotto_column_both']);
   // 읽기도 청약 등급이 먼저다.
   assert.equal((await store.loadExisting()).get('7-7').lotto, '아님');
-  await store.upsert(notice(), { status: '로또', grade: '로또청약', reason: 'r' }, null, THU);
+  await store.upsert(notice(), { status: '로또', grade: '로또', reason: 'r' }, null, THU);
   const written = rowWrites(fake)[0].body.properties;
-  assert.deepEqual(written[NEW], { select: { name: '로또청약' } });
+  assert.deepEqual(written[NEW], { select: { name: '로또' } });
   assert.equal(Object.hasOwn(written, OLD), false);
   assert.equal(fake.state.properties[OLD].id, 'old');
 
@@ -305,7 +310,7 @@ for (const [label, extra] of [
     await store.init();
     assert.deepEqual(store.schemaIssues(), ['notion_grade_column_missing']);
     assert.deepEqual(schemaPatches(fake), []);
-    await store.upsert(notice(), { status: '로또', grade: '로또청약', reason: '사유' }, null, THU);
+    await store.upsert(notice(), { status: '로또', grade: '로또', reason: '사유' }, null, THU);
     const written = rowWrites(fake)[0].body.properties;
     assert.equal(Object.hasOwn(written, NEW), false);
     assert.equal(Object.hasOwn(written, OLD), false);
@@ -328,8 +333,8 @@ test('case d, neither column exists: 청약 등급 is added and written; if addi
     const store = storeOf(fake);
     await store.init();
     assert.equal(fake.state.properties[NEW].type, 'select');
-    await store.upsert(notice(), { status: '로또', grade: '로또청약', reason: 'r' }, null, THU);
-    assert.deepEqual(rowWrites(fake)[0].body.properties[NEW], { select: { name: '로또청약' } });
+    await store.upsert(notice(), { status: '로또', grade: '로또', reason: 'r' }, null, THU);
+    assert.deepEqual(rowWrites(fake)[0].body.properties[NEW], { select: { name: '로또' } });
     assert.deepEqual(fake.rejected, []);
   }
 
@@ -337,7 +342,7 @@ test('case d, neither column exists: 청약 등급 is added and written; if addi
   const store = storeOf(denied);
   await store.init();
   assert.deepEqual(store.schemaIssues(), ['notion_property_add_failed']);
-  await store.upsert(notice(), { status: '로또', grade: '로또청약', reason: 'r' }, null, THU);
+  await store.upsert(notice(), { status: '로또', grade: '로또', reason: 'r' }, null, THU);
   assert.equal(Object.hasOwn(rowWrites(denied)[0].body.properties, NEW), false);
   assert.deepEqual(denied.rejected, []);
 
@@ -362,7 +367,7 @@ test('case e, unreadable schema: the grade column is left out, other values are 
     const existing = await store.loadExisting();
     assert.equal(existing.get('old').lotto, '로또');
     assert.equal(existing.get('new').lotto, '로또');
-    await store.upsert(notice(), { status: '로또', grade: '로또청약', reason: '사유' }, null, THU);
+    await store.upsert(notice(), { status: '로또', grade: '로또', reason: '사유' }, null, THU);
     const written = rowWrites(fake)[0].body.properties;
     assert.equal(Object.hasOwn(written, NEW), false);
     assert.equal(Object.hasOwn(written, OLD), false);
@@ -381,16 +386,20 @@ test('case e, unreadable schema: the grade column is left out, other values are 
 // 운영 DB의 `청약 등급` 열에는 핫픽스(#33)가 쓴 옛 판정 값과 등급 값이 섞여 있다.
 test('mixed values: every old value and every grade in 청약 등급 is read as the right internal status and grade', () => {
   const expected = {
-    로또: ['로또', '로또청약'],
+    로또: ['로또', '로또'],
     아님: ['아님', null],
-    '확인 필요': ['확인 필요', '판정 보류'],
-    '판별 불가': ['판별 불가', '판정 보류'],
-    '대상 외': ['대상 외', '판정 보류'],
-    로또청약: ['로또', '로또청약'],
-    고려: ['아님', '고려'],
-    '안전마진 없음': ['아님', '안전마진 없음'],
+    '확인 필요': ['확인 필요', '보류'],
+    '판별 불가': ['판별 불가', '보류'],
+    '대상 외': ['대상 외', '보류'],
+    로또청약: ['로또', '로또'],
+    고려: ['아님', '실거주형'],
+    '안전마진 없음': ['아님', '실거주형'],
     패스: ['아님', '패스'],
-    '판정 보류': ['판별 불가', '판정 보류'],
+    '판정 보류': ['판별 불가', '보류'],
+    '직접 확인': ['판별 불가', '보류'],
+    시세차익형: ['아님', '시세차익형'],
+    실거주형: ['아님', '실거주형'],
+    보류: ['판별 불가', '보류'],
   };
   for (const [value, [status, grade]] of Object.entries(expected)) {
     assert.equal(statusFromStored(value), status, value);
@@ -409,7 +418,7 @@ test('mixed values: keepPreviousLotto keeps an old 로또 and a 로또청약 ali
   const failed = { status: '판별 불가', lookupFailed: true, reason: '조회 실패' };
   assert.equal(keepPreviousLotto(failed, stored('로또')).status, '로또');
   assert.equal(keepPreviousLotto(failed, stored('로또청약')).status, '로또');
-  for (const value of ['패스', '고려', '아님', '판정 보류']) assert.equal(keepPreviousLotto(failed, stored(value)).status, '판별 불가', value);
+  for (const value of ['패스', '고려', '아님', '판정 보류', '시세차익형', '실거주형', '보류']) assert.equal(keepPreviousLotto(failed, stored(value)).status, '판별 불가', value);
 });
 
 test('mixed values: an urgent alert already sent today is not sent again whether the row holds an old value or a grade', async () => {
@@ -435,7 +444,7 @@ test('mixed values: an urgent alert already sent today is not sent again whether
   }
 });
 
-test('mixed values: the weekly mail places rows that hold old values or grades, and an old 아님 goes to 판정 보류', () => {
+test('mixed values: the weekly mail places rows that hold old values or grades, and an old 아님 goes to 보류', () => {
   const regions = ['서울'];
   const week = [{ name: '접수', start: THU, end: THU }];
   const records = ['로또', '아님', '확인 필요', '로또청약', '고려', '패스'].map((value, index) => {
@@ -445,10 +454,11 @@ test('mixed values: the weekly mail places rows that hold old values or grades, 
   const items = selectWeekly(records, '2026-11-02', '2026-11-08', regions);
   assert.equal(items.length, 6);
   const mail = buildWeeklyMail({ items, monday: '2026-11-02', sunday: '2026-11-08' });
-  assert.ok(mail.html.includes('<h3>로또청약 2건</h3>'), mail.html);
-  assert.ok(mail.html.includes('<h3>고려 1건</h3>'));
-  // 옛 아님(등급 모름)과 확인 필요는 판정 보류다. 패스는 싣지 않는다.
-  assert.ok(mail.html.includes('<h3>판정 보류 2건</h3>'));
+  assert.ok(mail.html.includes('<h3>로또 2건</h3>'), mail.html);
+  // 옛 고려는 실거주형이다.
+  assert.ok(mail.html.includes('<h3>실거주형 1건</h3>'));
+  // 옛 아님(등급 모름)과 확인 필요는 보류다. 패스는 싣지 않는다.
+  assert.ok(mail.html.includes('<h3>보류 2건</h3>'));
   assert.ok(mail.html.includes('패스 1건은 싣지 않았습니다.'));
   assert.equal(mail.subject, '[청약] 금주 일정 2026-11-02 ~ 2026-11-08 (5건)');
 });
@@ -465,4 +475,70 @@ test('dry-run never changes the schema: no rename, no option patch and no row wr
     assert.deepEqual(Object.keys(fake.state.properties).filter((name) => name === OLD || name === NEW), Object.keys(extra));
     assert.ok(logLine(h, 'dry-run').includes('grade_lotto=1'), logLine(h, 'dry-run'));
   }
+});
+
+// 등급 사유 열(rich_text). 표시용이라 문제가 있어도 soft 경고만 남기고 그 열만 빼고 쓴다(400 없음).
+const REASON = '등급 사유';
+const withoutReason = () => {
+  const properties = { ...BASE_SCHEMA, [NEW]: select(mixedOptions()) };
+  delete properties[REASON];
+  return properties;
+};
+
+test('등급 사유: a missing column is added and written', async () => {
+  const fake = strictNotion({ properties: withoutReason() });
+  const store = storeOf(fake);
+  await store.init();
+  assert.deepEqual(schemaPatches(fake), [{ [REASON]: { rich_text: {} } }]);
+  assert.deepEqual(store.schemaWarnings(), []);
+  await store.upsert(notice(), { status: '아님', grade: '실거주형', gradeReason: '안전 마진 -0.2억, 마진율 -4.6%', reason: 'r' }, null, THU);
+  assert.deepEqual(rowWrites(fake)[0].body.properties[REASON], { rich_text: [{ type: 'text', text: { content: '안전 마진 -0.2억, 마진율 -4.6%' } }] });
+  assert.deepEqual(fake.rejected, []);
+});
+
+test('등급 사유: a mistyped column is left alone and not written (soft warning, no 400)', async () => {
+  const fake = strictNotion({ properties: { ...withoutReason(), [REASON]: select() } });
+  const store = storeOf(fake);
+  await store.init();
+  assert.deepEqual(schemaPatches(fake), []);
+  assert.deepEqual(store.schemaIssues(), []);
+  assert.deepEqual(store.schemaWarnings(), ['notion_grade_reason_mistyped']);
+  await store.upsert(notice(), { status: '아님', grade: '패스', gradeReason: '안전 마진 -1억', reason: 'r' }, null, THU);
+  const written = rowWrites(fake)[0].body.properties;
+  assert.equal(Object.hasOwn(written, REASON), false);
+  assert.deepEqual(written[NEW], { select: { name: '패스' } });
+  assert.deepEqual(fake.rejected, []);
+});
+
+test('등급 사유: a refused add or an unreadable schema skips the column with a soft warning', async () => {
+  const refused = strictNotion({ properties: withoutReason(), intercept: PATCH_DENIED });
+  const store = storeOf(refused);
+  await store.init();
+  assert.ok(store.schemaWarnings().includes('notion_grade_reason_add_failed'), JSON.stringify(store.schemaWarnings()));
+  await store.upsert(notice(), { status: '아님', grade: '보류', gradeReason: '시세 근거 약함', reason: 'r' }, null, THU);
+  assert.equal(Object.hasOwn(rowWrites(refused)[0].body.properties, REASON), false);
+  assert.deepEqual(refused.rejected, []);
+
+  const unreadable = strictNotion({ properties: { ...BASE_SCHEMA, [NEW]: select(mixedOptions()) }, intercept: SCHEMA_UNREADABLE });
+  const blind = storeOf(unreadable);
+  await blind.init();
+  assert.ok(blind.schemaWarnings().includes('notion_grade_reason_unavailable'));
+  await blind.upsert(notice(), { status: '아님', grade: '보류', gradeReason: '시세 근거 약함', reason: 'r' }, null, THU);
+  assert.equal(Object.hasOwn(rowWrites(unreadable)[0].body.properties, REASON), false);
+});
+
+test('등급 사유: a mistyped column in a full run is a soft warning, not an error mail', async () => {
+  const fake = strictNotion({ properties: { ...withoutReason(), [REASON]: { type: 'number', number: {} } } });
+  const h = harness(fake);
+  assert.equal(await h.go(), 0);
+  assert.deepEqual(fake.rejected, []);
+  assert.equal(errorMail(h), undefined);
+  assert.equal(logLine(h, 'errors='), 'errors=none');
+  assert.ok(h.logs.some((line) => line.includes('notion_grade_reason_mistyped')), h.logs.join('\n'));
+  // 드라이런은 열을 더하지 않는다.
+  const dry = strictNotion({ properties: withoutReason() });
+  const d = harness(dry, ['--dry-run']);
+  assert.equal(await d.go(), 0);
+  assert.deepEqual(schemaPatches(dry), []);
+  assert.deepEqual(rowWrites(dry), []);
 });

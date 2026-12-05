@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { STATUS, evaluateLotto, keepPreviousLotto } from '../src/lotto.js';
-import { selectUrgent, selectWeekly } from '../src/main.js';
+import { gradeNotice } from '../src/grade.js';
+import { selectUrgent } from '../src/main.js';
 import { badSharedGainConfig, restrictedKeywords, sharedGainOf } from '../src/market-estimate.js';
-import { buildWeeklyMail } from '../src/notify-gmail.js';
 import { buildProperties } from '../src/notion-store.js';
 
-// 차익 공유 유형(나눔형, 신혼희망타운)의 참고 마진. 공고와 거래는 모두 지어낸 값이다.
+// 차익 공유 유형(나눔형, 신혼희망타운)의 판정(내 몫을 곱한 안전 마진). 공고와 거래는 모두 지어낸 값이다.
 const config = JSON.parse(readFileSync(new URL('../config.json', import.meta.url), 'utf8'));
 const today = '2026-11-05';
 
@@ -68,60 +68,66 @@ test('shared-gain types are found with the restrictedType keyword logic and 토�
   for (const bad of [[0.7], 'x', { 나눔형: 0 }, { 나눔형: '0.7' }, { 나눔형: 1.2 }]) assert.equal(badSharedGainConfig({ sharedGain: bad }), true, JSON.stringify(bad));
 });
 
-test('a positive 나눔형 margin is multiplied by 0.7, the rate follows, and the status stays 대상 외', async () => {
+test('a positive 나눔형 margin is multiplied by 0.7 before the 로또 rule, the rate follows, and the reason shows both margins', async () => {
   const normal = await evaluate(apt(), { trades: saleRows(2200) });
   assert.ok(normal.margin > 0);
   for (const flags of [{ priceCap: false, publicDistrict: false }, { priceCap: true, publicDistrict: true }]) {
     const result = await evaluate(apt({ name: '하남교산 나눔형', flags }), { trades: saleRows(2200) });
-    assert.equal(result.status, STATUS.OUT_OF_SCOPE);
     assert.equal(result.margin, Math.round(normal.margin * 0.7));
     assert.equal(result.marginRate, result.margin / normal.topPrice);
     assert.equal(result.estimate, normal.estimate);
     assert.equal(result.confidence, normal.confidence);
     assert.equal(result.topPrice, normal.topPrice);
     assert.equal(result.averagePrice, 100000);
-    assert.equal(result.referenceMargin, true);
+    assert.deepEqual(result.sharedGain, { type: '나눔형', factor: 0.7, marginBefore: normal.margin, marginRateBefore: normal.marginRate });
     assert.equal(result.clearMarket, undefined);
-    assert.ok(result.reason.startsWith('참고 마진(차익 공유 유형, 내 몫 ×0.7) '), result.reason);
-    // 머리말 뒤에는 보통 판별 근거(바꾸기 전 마진)가 온다.
-    assert.ok(result.reason.endsWith(normal.reason), result.reason);
-    // 로또 판별은 하지 않고 이전 로또도 되살리지 않는다.
-    assert.equal(keepPreviousLotto(result, STATUS.LOTTO).status, STATUS.OUT_OF_SCOPE);
+    // 내 몫이 1억 이상이면 다른 공고처럼 로또다.
+    assert.equal(result.status, STATUS.LOTTO);
+    assert.ok(result.reason.startsWith('차익 공유(나눔형, 내 몫 ×0.7) 반영: 안전 마진 8.0억 → 5.6억, 마진율 80% → 56%; '), result.reason);
   }
+  // 공유 전 1.3억은 1억을 넘지만 내 몫 0.9억은 넘지 못한다.
+  const before = await evaluate(apt(), { trades: saleRows(1400) });
+  assert.equal(before.status, STATUS.LOTTO);
+  const shared = await evaluate(apt({ name: '하남교산 나눔형' }), { trades: saleRows(1400) });
+  assert.equal(shared.margin, Math.round(before.margin * 0.7));
+  assert.ok(shared.margin < config.lotto.minMarginManwon);
+  assert.equal(shared.status, STATUS.CHECK);
+  assert.ok(shared.reason.includes('(안전 마진 8960만 원 < 10000만 원)'), shared.reason);
 });
 
 test('a negative margin is stored unchanged and 신혼희망타운 uses ×1.0 with its loan note', async () => {
   const normalLow = await evaluate(apt(), { trades: saleRows(1100) });
   assert.ok(normalLow.margin < 0);
   const low = await evaluate(apt({ name: '하남교산 나눔형' }), { trades: saleRows(1100) });
-  assert.equal(low.status, STATUS.OUT_OF_SCOPE);
+  assert.equal(low.status, normalLow.status);
   assert.equal(low.margin, normalLow.margin);
   assert.equal(low.marginRate, normalLow.marginRate);
-  assert.equal(low.reason, `참고 마진(차익 공유 유형, 내 몫 ×0.7); ${normalLow.reason}`);
+  // 바뀐 것이 없으면 머리말을 붙이지 않는다.
+  assert.equal(low.reason, normalLow.reason);
 
-  const normal = await evaluate(apt(), { trades: saleRows(2200) });
+  // 신혼희망타운은 차감이 없어 보통 공고와 같은 판정이다(무순위와 같은 근거 규칙).
+  const normal = await evaluate(apt(), { trades: saleRows(1400) });
   for (const notice of [apt({ name: '하남교산 신혼희망타운' }), apt({ houseSecd: '10' })]) {
-    const result = await evaluate(notice, { trades: saleRows(2200) });
-    assert.equal(result.status, STATUS.OUT_OF_SCOPE);
+    const result = await evaluate(notice, { trades: saleRows(1400) });
+    assert.equal(result.status, STATUS.LOTTO);
     assert.equal(result.margin, normal.margin);
     assert.equal(result.marginRate, normal.marginRate);
-    assert.equal(result.reason, `참고 마진(신혼희망타운: 수익공유형 대출 조건 확인); ${normal.reason}`);
+    assert.equal(result.reason, `신혼희망타운(차익 공유 차감 없음, 수익공유형 대출 조건 확인); ${normal.reason}`);
   }
 });
 
-test('a shared-gain 청약홈 무순위 notice gets a reference margin instead of the remainder trigger', async () => {
+test('a shared-gain 청약홈 무순위 notice keeps the remainder trigger and the shared margin', async () => {
   const notice = apt({ kind: 'remainder', houseSecd: '04', name: '하남교산 신혼희망타운 무순위' });
   const normal = await evaluate(apt({ kind: 'remainder', houseSecd: '04' }), { trades: saleRows(2200) });
   assert.equal(normal.status, STATUS.LOTTO);
   const result = await evaluate(notice, { trades: saleRows(2200) });
-  assert.equal(result.status, STATUS.OUT_OF_SCOPE);
+  assert.equal(result.status, STATUS.LOTTO);
   assert.equal(result.margin, normal.margin);
-  assert.ok(result.reason.startsWith('참고 마진(신혼희망타운: 수익공유형 대출 조건 확인); 안전 마진'), result.reason);
-  assert.ok(!result.reason.includes('무순위·잔여세대'), result.reason);
-  assert.deepEqual(selectUrgent([{ notice, status: result.status, urgentDate: null }], today, config.alertRegions), []);
+  assert.ok(result.reason.startsWith('신혼희망타운(차익 공유 차감 없음, 수익공유형 대출 조건 확인); 수도권 무순위·잔여세대'), result.reason);
+  assert.equal(selectUrgent([{ notice, status: result.status, urgentDate: null }], today, config.alertRegions).length, 1);
 });
 
-test('토지임대부 and 지분적립형 keep empty margins, and missing data clears a reference margin', async () => {
+test('토지임대부 and 지분적립형 keep empty margins (only 관심 rows reach the evaluation), and a bad shared-gain config clears values', async () => {
   for (const name of ['고덕강일 토지임대부', '광교 지분적립형']) {
     const result = await evaluate(apt({ name }), { trades: saleRows(2200) });
     assert.equal(result.status, STATUS.OUT_OF_SCOPE);
@@ -134,53 +140,30 @@ test('토지임대부 and 지분적립형 keep empty margins, and missing data c
     assert.deepEqual([props['안전 마진'], props['마진율'], props['추정 시세'], props['시세 신뢰도']], [{ number: null }, { number: null }, { number: null }, { select: null }]);
   }
   const name = '하남교산 나눔형';
+  // 나눔형은 보통 공고처럼 자료가 없으면 판별 불가다.
   const noSamples = await evaluate(apt({ name }), { trades: [] });
-  assert.equal(noSamples.reason, '제한 유형(나눔형)은 로또 판별 대상이 아님; 참고 마진 없음(실거래 표본 부족)');
-  assert.equal(noSamples.clearMarket, true);
-  const noModels = await evaluate(apt({ name }), { trades: saleRows(2200), models: [] });
-  assert.equal(noModels.reason, '제한 유형(나눔형)은 로또 판별 대상이 아님; 참고 마진 없음(주택형 정보 없음)');
-  assert.equal(noModels.clearMarket, true);
-  const noAddress = await evaluate(apt({ name, address: '어딘가', region: '서울' }), { trades: saleRows(2200) });
-  assert.equal(noAddress.reason, '제한 유형(나눔형)은 로또 판별 대상이 아님; 참고 마진 없음(시군구 코드 미매핑)');
-  assert.equal(noAddress.clearMarket, true);
-  // 조회 실패는 저장된 값을 지우지 않는다.
-  const errors = [];
-  const tradeFailed = await evaluateLotto(apt({ name }), { config, today, getModels: async () => [{ houseType: '084A', area: 84, price: 100000 }], getTrades: async () => { throw new Error('down'); }, onError: (kind) => errors.push(kind) });
-  assert.equal(tradeFailed.reason, '제한 유형(나눔형)은 로또 판별 대상이 아님; 참고 마진 없음(실거래 조회 실패)');
-  assert.equal(tradeFailed.clearMarket, undefined);
-  assert.equal(errors.length, 1);
-  const soft = [];
-  const modelFailed = await evaluateLotto(apt({ name }), { config, today, getModels: async () => { throw new Error('down'); }, getTrades: async () => saleRows(2200), onSoft: (kind) => soft.push(kind) });
-  assert.equal(modelFailed.reason, '제한 유형(나눔형)은 로또 판별 대상이 아님; 참고 마진 없음(주택형 정보 조회 실패)');
-  assert.equal(modelFailed.clearMarket, undefined);
-  assert.deepEqual(soft, ['average_price_lookup_failed']);
-  const props = buildProperties(apt({ name }), modelFailed, today);
-  assert.equal(props['안전 마진'], undefined);
-  // 틀린 설정은 예전처럼 비우고 soft로 한 번 알린다.
+  assert.equal(noSamples.status, STATUS.UNDETERMINED);
+  assert.equal(noSamples.margin, null);
   const badSoft = [];
   const bad = await evaluate(apt({ name }), { trades: saleRows(2200), soft: badSoft, runConfig: { ...config, market: { ...config.market, sharedGain: { 나눔형: 7 } } } });
   assert.equal(bad.clearMarket, true);
   assert.deepEqual(badSoft, ['bad_shared_gain_config']);
 });
 
-test('a 대상 외 row with a reference margin is stored with its values but never becomes an urgent or weekly lotto item', async () => {
+test('a 나눔형 row with a large share is stored with its values and alerts like any 로또, its grade reason shows both margins', async () => {
   const notice = apt({ name: '하남교산 나눔형', flags: { priceCap: true, publicDistrict: true } });
   const evaluation = await evaluate(notice, { trades: saleRows(2200) });
+  assert.equal(evaluation.status, STATUS.LOTTO);
   const props = buildProperties(notice, evaluation, today);
-  assert.equal(props['청약 등급'].select.name, '판정 보류');
   assert.equal(props['안전 마진'].number, evaluation.margin);
   assert.equal(props['마진율'].number, evaluation.marginRate);
   assert.equal(props['시세 신뢰도'].select.name, evaluation.confidence);
   assert.equal(props['추정 시세'].number, evaluation.estimate);
   assert.equal(props['최고 분양가'].number, 100000);
   assert.equal(props['평균 분양가'].number, 100000);
-  // 마진이 가격 기준(3억, 20%)을 넘어도 로또가 아니다.
-  assert.ok(evaluation.margin >= config.lotto.minMarginManwon);
   const record = { notice, status: evaluation.status, reason: evaluation.reason, urgentDate: null, pageId: 'p' };
-  assert.deepEqual(selectUrgent([record], today, config.alertRegions), []);
-  const items = selectWeekly([record], '2026-11-02', '2026-11-08', config.alertRegions);
-  assert.equal(items.length, 1);
-  assert.equal(items[0].status, STATUS.OUT_OF_SCOPE);
-  const mail = buildWeeklyMail({ items, monday: '2026-11-02', sunday: '2026-11-08' });
-  assert.ok(!mail.text.includes('[로또]') && !mail.html.includes('[로또]'));
+  assert.equal(selectUrgent([record], today, config.alertRegions).length, 1);
+  const { grade, gradeReason } = gradeNotice({ evaluation, notice, config });
+  assert.equal(grade, '로또');
+  assert.ok(gradeReason.startsWith('안전 마진 5.6억(공유 전 8억), 마진율 56%(공유 전 80%)'), gradeReason);
 });

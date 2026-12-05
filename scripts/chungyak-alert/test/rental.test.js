@@ -81,5 +81,6 @@ test('the parsers produce the labels the rules read', () => {
   assert.equal(rentalRule(detail('getPblPvtRentLttotPblancDetail', { HOUSE_SECD: '0303' }), config), 'kind');
   assert.equal(rentalRule(detail('getUrbtyOfctlLttotPblancDetail', { HOUSE_SECD: '0203' }), config), 'type_keyword');
   assert.equal(rentalRule(detail('getUrbtyOfctlLttotPblancDetail', { HOUSE_SECD: '0202', HOUSE_NM: '임대 아님' }), config), null);
-  assert.equal(rentalRule(detail('getAPTLttotPblancDetail', { HOUSE_SECD: '01', HOUSE_NM: '공공임대 부지 민영' }), config), null);
+  assert.equal(rentalRule(detail('getAPTLttotPblancDetail', { HOUSE_SECD: '01', HOUSE_NM: '국민임대 부지 민영' }), config), null);
+  assert.equal(rentalRule(detail('getAPTLttotPblancDetail', { HOUSE_SECD: '01', HOUSE_NM: '○○ 공공임대 임차인모집' }), config), 'name_strong');
 });

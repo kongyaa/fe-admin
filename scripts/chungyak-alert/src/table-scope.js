@@ -1,5 +1,6 @@
 // Notion 표에 둘 공고의 범위를 정한다. 수집한 공고와 저장된 행에 같은 규칙을 쓴다. 값은 순수 함수로만 다룬다.
 // - 오피스텔·도시형·생활숙박시설(urbty): config.excludeUrbty
+// - 토지임대부·지분적립형(excluded): config.excludeTypeKeywords (청약홈과 LH 모두, 이름이나 유형에 단어가 있으면)
 // - 수도권 밖 공고: config.tableRegions (시도를 알 수 있을 때만)
 // - 청약홈과 LH에 함께 올라온 같은 공고: config.dedupeAcrossSources
 // 관심을 체크한 행은 어느 정리에서도 옮기지 않는다.
@@ -9,12 +10,15 @@ import { SIDO } from './recommend.js';
 const URBTY_LABELS = new Set(['도시형생활주택', '오피스텔', '생활숙박시설', '민간임대']);
 
 // 사유별 로그 이름 접두어
-const PREFIX = { urbty: 'urbty', region: 'region_scope' };
+const PREFIX = { urbty: 'urbty', excluded: 'excluded_type', region: 'region_scope' };
 
 export const emptyScopeCounts = () => ({
   urbty_skipped: 0,
   urbty_archived: 0,
   urbty_kept_interest: 0,
+  excluded_type_skipped: 0,
+  excluded_type_archived: 0,
+  excluded_type_kept_interest: 0,
   region_scope_skipped: 0,
   region_scope_archived: 0,
   region_scope_kept_interest: 0,
@@ -35,6 +39,10 @@ export function cleanupLimits(config) {
   const maxShare = typeof config.cleanupMaxShare === 'number' && config.cleanupMaxShare >= 0 && config.cleanupMaxShare <= 1 ? config.cleanupMaxShare : DEFAULT_CLEANUP_MAX_SHARE;
   return { maxRows, maxShare };
 }
+
+// 제외 유형(토지임대부·지분적립형) 정리의 실행당 상한. 다른 정리의 상한(cleanupMaxRows)과 따로 센다. 없거나 잘못되면 60행이다.
+const DEFAULT_EXCLUDED_CLEANUP_MAX_ROWS = 60;
+export const excludedCleanupMaxRows = (config) => (Number.isInteger(config.excludedCleanupMaxRows) && config.excludedCleanupMaxRows >= 0 ? config.excludedCleanupMaxRows : DEFAULT_EXCLUDED_CLEANUP_MAX_ROWS);
 
 // 옮길 행 수가 상한을 넘는지. 저장된 행 수(storedTotal) 대비 비율도 본다. 관심 행은 옮길 행에 들어 있지 않다.
 export function cleanupExceeded(total, storedTotal, config) {
@@ -61,9 +69,18 @@ export function regionRule(item, config) {
   return regions.includes(region) ? null : 'region';
 }
 
-const scopeReason = (item, config) => urbtyRule(item, config) ?? regionRule(item, config);
+// 토지임대부·지분적립형이면 'excluded'. 이름과 유형에서 공백을 지우고 config.excludeTypeKeywords의 단어를 찾는다. 목록이 없거나 비면 null이다.
+// 같은 유형을 판정에서 빼는 규칙(src/market-estimate.js의 excludedType)과 같은 단어(토지임대, 지분적립)다.
+export function excludedTypeRule(item, config) {
+  const words = Array.isArray(config.excludeTypeKeywords) ? config.excludeTypeKeywords.map((word) => String(word ?? '').replace(/\s+/g, '')).filter(Boolean) : [];
+  if (words.length === 0) return null;
+  const text = `${String(item.name ?? '')}|${String(item.typeLabel ?? '')}`.replace(/\s+/g, '');
+  return words.some((word) => text.includes(word)) ? 'excluded' : null;
+}
 
-// 오피스텔·도시형과 수도권 밖 공고를 가른다. 한 공고는 한 사유로만 세어(오피스텔 먼저) 두 번 세거나 두 번 옮기지 않는다.
+const scopeReason = (item, config) => urbtyRule(item, config) ?? excludedTypeRule(item, config) ?? regionRule(item, config);
+
+// 오피스텔·도시형, 토지임대부·지분적립형, 수도권 밖 공고를 가른다. 한 공고는 한 사유로만 세어(오피스텔, 제외 유형, 지역 순) 두 번 세거나 두 번 옮기지 않는다.
 // 관심을 체크한 행이 있는 공고는 빼지 않고 보통 공고처럼 다룬다. 관심 여부는 실행 시작 때 읽은 값이다.
 // 옮길 행은 이번 실행에 빠진 공고의 행과, 이번 실행에 수집되지 않았고 저장된 값으로 범위 밖인 행이다.
 // 이번 실행에 수집되어 남은 공고의 행은 저장된 값으로 다시 판정하지 않는다. 관심 행은 남기고 센다.
@@ -71,7 +88,7 @@ const scopeReason = (item, config) => urbtyRule(item, config) ?? regionRule(item
 // keptOutKeys는 범위 밖이지만 관심으로 남긴 공고의 키다(중복 정리에서도 건드리지 않는다).
 export function splitTableScope(notices, rows, config, claimedKeys = new Set()) {
   // 옮긴 수(_archived)는 알림 뒤에 main이 센다. 여기서는 빼거나 남긴 수만 센다.
-  const counts = { urbty_skipped: 0, urbty_kept_interest: 0, region_scope_skipped: 0, region_scope_kept_interest: 0 };
+  const counts = { urbty_skipped: 0, urbty_kept_interest: 0, excluded_type_skipped: 0, excluded_type_kept_interest: 0, region_scope_skipped: 0, region_scope_kept_interest: 0 };
   const outReasons = new Map();
   const keptKeys = new Set();
   const keptOutKeys = new Set();
@@ -91,7 +108,7 @@ export function splitTableScope(notices, rows, config, claimedKeys = new Set()) 
     }
     counts[`${PREFIX[reason]}_skipped`] += 1;
   }
-  const archiveRows = { urbty: [], region: [] };
+  const archiveRows = { urbty: [], excluded: [], region: [] };
   for (const row of rows.values()) {
     if (claimedKeys.has(row.key) || keptKeys.has(row.key)) continue;
     const reason = outReasons.get(row.key) ?? scopeReason(row, config);
