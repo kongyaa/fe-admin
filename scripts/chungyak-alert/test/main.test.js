@@ -160,6 +160,34 @@ test('Kakao send posts the template and rejects a non-zero result', async () => 
   await assert.rejects(sendKakaoMemo({ token: null, text: 'x', fetch: async () => { throw new Error('no'); } }), { kind: 'kakao_token_missing' });
 });
 
+test('Kakao refresh retries a connection failure but not a timeout', async () => {
+  let calls = 0;
+  const flaky = async () => {
+    calls += 1;
+    if (calls < 3) throw new TypeError('fetch failed');
+    return Response.json({ access_token: 'a' });
+  };
+  const ok = await refreshKakaoToken({ restKey: 'r', refreshToken: 'old', fetch: flaky, sleep: async () => {} });
+  assert.equal(ok.accessToken, 'a');
+  assert.equal(calls, 3);
+
+  let timeoutCalls = 0;
+  const slow = async () => {
+    timeoutCalls += 1;
+    throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+  };
+  await assert.rejects(refreshKakaoToken({ restKey: 'r', refreshToken: 'old', fetch: slow, sleep: async () => {} }), { kind: 'kakao_refresh_timeout' });
+  assert.equal(timeoutCalls, 1);
+
+  let downCalls = 0;
+  const down = async () => {
+    downCalls += 1;
+    throw new TypeError('fetch failed');
+  };
+  await assert.rejects(refreshKakaoToken({ restKey: 'r', refreshToken: 'old', fetch: down, sleep: async () => {} }), { kind: 'kakao_refresh_network' });
+  assert.equal(downCalls, 3);
+});
+
 test('Kakao refresh reports rotation only when a new token is returned', async () => {
   const plain = await refreshKakaoToken({ restKey: 'r', refreshToken: 'old', fetch: async () => Response.json({ access_token: 'a' }) });
   assert.deepEqual(plain, { accessToken: 'a', rotatedRefreshToken: null });

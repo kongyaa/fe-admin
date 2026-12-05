@@ -21,7 +21,7 @@ export async function refreshKakaoToken({ restKey, clientSecret, refreshToken, f
       headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8' },
       body: form,
     },
-    { kind: 'kakao_refresh', retries: 1, idempotent: false, sleep },
+    { kind: 'kakao_refresh', retries: 2, idempotent: false, retryNetwork: true, sleep },
   );
   let body;
   try {
