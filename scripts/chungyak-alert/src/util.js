@@ -101,6 +101,7 @@ export function safeError(error) {
 export const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // idempotent=false면 중복 실행을 막기 위해 429만 재시도한다.
+// retryNetwork=true면 idempotent=false여도 연결 실패(network)는 재시도한다. 시간 초과는 요청이 처리됐을 수 있어 재시도하지 않는다.
 export async function fetchWithRetry(fetchFn, url, init = {}, options = {}) {
   const {
     kind = 'http',
@@ -108,6 +109,7 @@ export async function fetchWithRetry(fetchFn, url, init = {}, options = {}) {
     timeoutMs = 20000,
     backoffMs = 500,
     idempotent = true,
+    retryNetwork = idempotent,
     sleep = defaultSleep,
   } = options;
   for (let attempt = 0; ; attempt += 1) {
@@ -115,8 +117,9 @@ export async function fetchWithRetry(fetchFn, url, init = {}, options = {}) {
     try {
       response = await fetchFn(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     } catch (error) {
-      if (!idempotent || attempt >= retries) {
-        throw new AppError(`${kind}_${error?.name === 'TimeoutError' ? 'timeout' : 'network'}`);
+      const timedOut = error?.name === 'TimeoutError';
+      if (attempt >= retries || !(idempotent || (retryNetwork && !timedOut))) {
+        throw new AppError(`${kind}_${timedOut ? 'timeout' : 'network'}`);
       }
       await sleep(backoffMs * 2 ** attempt);
       continue;
