@@ -211,7 +211,7 @@ test('dry-run archives nothing, logs the candidate counts and still skips the lo
   assert.deepEqual(store.state.archived, []);
   assert.deepEqual(store.state.upserts, []);
   assert.equal(h.kakao.length, 0);
-  assert.ok(h.logs.includes('dry-run urbty_archive_candidates=0 region_scope_archive_candidates=0 duplicate_archive_candidates=1 duplicate_pairs_examined=1'), h.logs.join('|'));
+  assert.ok(h.logs.includes('dry-run urbty_archive_candidates=0 excluded_type_archive_candidates=0 region_scope_archive_candidates=0 duplicate_archive_candidates=1 duplicate_pairs_examined=1'), h.logs.join('|'));
   assert.ok(count(h, 'duplicate_skipped') === 1 && count(h, 'duplicate_archived') === 0);
 
   // Notion을 읽지 못한 dry-run은 후보를 알 수 없어 건수를 남기지 않는다.
@@ -226,7 +226,7 @@ test('distinct notices of the same complex stay separate in a run', async () => 
   const store = fakeStore();
   const world = {
     remainders: [resupply(41, '다라지구 단지(A17BL) 공공분양주택')],
-    lhRows: [lhRow('d2', '다라지구 단지[A17BL] 지분적립형 분양주택')],
+    lhRows: [lhRow('d2', '다라지구 단지[A17BL] 신혼희망타운 분양주택')],
   };
   const h = harness({ store, world });
   assert.equal(await go(h), 0);
@@ -257,7 +257,7 @@ const regionWorld = () => ({
     resupply(53, '주소 없는 재공급 단지', { region: '' }),
     resupply(54, '대전 관심 단지', { region: '대전' }),
   ],
-  apts: [aptRowOf(55, '제주 토지임대부 단지', '제주')],
+  apts: [aptRowOf(55, '제주 나눔형 단지', '제주')],
 });
 const regionStored = () => [
   stored('51-1', { region: '부산' }),
@@ -287,7 +287,7 @@ test('dry-run counts region candidates without any archive', async () => {
   const h = harness({ store, world: regionWorld(), argv: ['--dry-run'] });
   assert.equal(await go(h), 0);
   assert.deepEqual(store.state.archived, []);
-  assert.ok(h.logs.includes('dry-run urbty_archive_candidates=0 region_scope_archive_candidates=3 duplicate_archive_candidates=0 duplicate_pairs_examined=0'), h.logs.join('|'));
+  assert.ok(h.logs.includes('dry-run urbty_archive_candidates=0 excluded_type_archive_candidates=0 region_scope_archive_candidates=3 duplicate_archive_candidates=0 duplicate_pairs_examined=0'), h.logs.join('|'));
 });
 
 test('a failed region archive reaches the error mail by kind and the rest are still moved', async () => {
@@ -314,7 +314,7 @@ test('with tableRegions missing, not an array or empty nothing is skipped for th
 test('a notice outside the scope is dropped once: not counted again by the unapplicable path or the LH scope', async () => {
   const world = {
     remainders: [],
-    apts: [aptRowOf(61, '부산 일반 단지', '부산'), aptRowOf(62, '제주 토지임대부 단지', '제주')],
+    apts: [aptRowOf(61, '부산 일반 단지', '부산'), aptRowOf(62, '제주 나눔형 단지', '제주')],
     lhRows: [lhRow('b1', '부산 LH 공공분양', '부산광역시')],
   };
   const store = fakeStore([stored('61-1', { region: '부산', typeLabel: 'APT' }), stored('62-1', { region: '제주', typeLabel: 'APT' }), stored('LH-b1', { region: '부산', source: 'LH', typeLabel: '분양주택 공공분양' })]);
@@ -374,7 +374,7 @@ test('dry-run counts urbty candidates without any archive', async () => {
   const h = harness({ store, world: urbtyWorld(), argv: ['--dry-run'] });
   assert.equal(await go(h), 0);
   assert.deepEqual(store.state.archived, []);
-  assert.ok(h.logs.includes('dry-run urbty_archive_candidates=3 region_scope_archive_candidates=0 duplicate_archive_candidates=0 duplicate_pairs_examined=0'), h.logs.join('|'));
+  assert.ok(h.logs.includes('dry-run urbty_archive_candidates=3 excluded_type_archive_candidates=0 region_scope_archive_candidates=0 duplicate_archive_candidates=0 duplicate_pairs_examined=0'), h.logs.join('|'));
 });
 
 test('with excludeUrbty off or missing urbty notices are stored as before and nothing is archived', async () => {
@@ -459,11 +459,76 @@ test('dry-run is never blocked: it logs the candidates and whether a normal run 
   const h = harness({ store, world: regionWorld(), argv: ['--dry-run'], config: { ...loose, cleanupMaxRows: 2 } });
   assert.equal(await go(h), 0);
   assert.deepEqual(store.state.archived, []);
-  assert.ok(h.logs.includes('dry-run urbty_archive_candidates=0 region_scope_archive_candidates=3 duplicate_archive_candidates=0 duplicate_pairs_examined=0'), h.logs.join('|'));
+  assert.ok(h.logs.includes('dry-run urbty_archive_candidates=0 excluded_type_archive_candidates=0 region_scope_archive_candidates=3 duplicate_archive_candidates=0 duplicate_pairs_examined=0'), h.logs.join('|'));
   assert.ok(h.logs.includes('dry-run cleanup_candidates=3 stored_rows=6 max_rows=2 max_share=1 would_block=true'), h.logs.join('|'));
   assert.equal(errorsLine(h), 'errors=none');
   assert.equal(count(h, 'region_scope_skipped'), 2);
   const ok = harness({ store: fakeStore(regionStored()), world: regionWorld(), argv: ['--dry-run'], config: loose });
   await go(ok);
   assert.ok(ok.logs.some((line) => line.startsWith('dry-run cleanup_candidates=3 ') && line.endsWith('would_block=false')), ok.logs.join('|'));
+});
+
+// ---------- 제외 유형(토지임대부·지분적립형, 2026-12) ----------
+
+test('토지임대부 and 지분적립형 notices from both sources are left out and their rows trashed, 관심 rows stay', async () => {
+  const world = {
+    remainders: [alertRow],
+    apts: [aptRowOf(71, '서울 토지임대부 단지', '서울'), aptRowOf(72, '서울 관심 토지임대부 단지', '서울'), aptRowOf(73, '서울 일반 단지', '서울')],
+    lhRows: [lhRow('x1', '마바지구 단지[A3BL] 지분적립형 분양주택')],
+  };
+  const store = fakeStore([
+    stored('71-1', { region: '서울', typeLabel: 'APT' }),
+    stored('72-1', { region: '서울', typeLabel: 'APT', interest: true }),
+    stored('LH-x1', { region: '서울', source: 'LH', typeLabel: '분양주택 지분적립형' }),
+    stored('old-land', { region: '서울', name: '예전 토지임대부 단지', typeLabel: 'APT' }),
+  ]);
+  const h = harness({ store, world });
+  assert.equal(await go(h), 0);
+  assert.deepEqual([...store.state.archived].sort(), ['id-71-1', 'id-LH-x1', 'id-old-land'].sort());
+  for (const key of ['7-7', '73-1', '72-1']) assert.ok(store.state.upserts.includes(key), key);
+  for (const key of ['71-1', 'LH-x1']) assert.ok(!store.state.upserts.includes(key), key);
+  assert.ok(count(h, 'excluded_type_archived') === 3 && count(h, 'excluded_type_kept_interest') === 1, summary(h));
+  assert.equal(errorMail(h), undefined);
+
+  // dry-run은 옮기지 않고 후보 수만 남긴다.
+  const dry = fakeStore([stored('71-1', { region: '서울', typeLabel: 'APT' })]);
+  const dh = harness({ store: dry, world, argv: ['--dry-run'] });
+  assert.equal(await go(dh), 0);
+  assert.deepEqual(dry.state.archived, []);
+  assert.ok(dh.logs.some((line) => line.includes(' excluded_type_archive_candidates=1 ')), dh.logs.join('|'));
+});
+
+test('the 제외 유형 sweep has its own cap: it never blocks the other cleanups and archives the rest on later runs', async () => {
+  const landRows = (count) => Array.from({ length: count }, (_, i) => stored(`land-${i}`, { region: '서울', name: `예전 토지임대부 단지 ${i}`, typeLabel: 'APT' }));
+  // 제외 유형 5행은 cleanupMaxRows(2)에 세지 않는다. 지역 정리(3행)는 따로 상한(3)을 보고 그대로 옮긴다.
+  const store = fakeStore([...regionStored(), ...landRows(5)]);
+  const h = harness({ store, world: regionWorld(), config: { ...loose, cleanupMaxRows: 3, excludedCleanupMaxRows: 2 } });
+  assert.equal(await go(h), 0);
+  assert.equal(errorMail(h), undefined);
+  assert.equal(errorsLine(h), 'errors=none');
+  // 이번 실행은 제외 유형 2행만 옮기고 3행은 미룬다(soft 건수, 오류 메일 없음).
+  assert.equal(count(h, 'excluded_type_archived'), 2);
+  assert.equal(count(h, 'excluded_type_deferred'), 3);
+  assert.equal(count(h, 'region_scope_archived'), 3);
+  assert.equal(store.state.archived.filter((id) => id.startsWith('id-land-')).length, 2);
+  assert.ok(h.logs.some((line) => line.includes('excluded_type_cleanup_deferred:1')), h.logs.join('|'));
+  assert.equal(h.kakao.length, 1);
+
+  // 다음 실행이 남은 행을 옮긴다.
+  const rest = fakeStore(landRows(5).filter((row) => !store.state.archived.includes(row.id)));
+  const next = harness({ store: rest, world: regionWorld(), config: { ...loose, cleanupMaxRows: 3, excludedCleanupMaxRows: 2 } });
+  assert.equal(await go(next), 0);
+  assert.equal(count(next, 'excluded_type_archived'), 2);
+  assert.equal(count(next, 'excluded_type_deferred'), 1);
+
+  // 다른 정리가 상한을 넘어 막혀도 제외 유형 정리는 제 상한 안에서 옮긴다.
+  const blocked = fakeStore([...regionStored(), ...landRows(2)]);
+  const b = harness({ store: blocked, world: regionWorld(), config: { ...loose, cleanupMaxRows: 1 } });
+  assert.equal(await go(b), 0);
+  assert.ok(errorsLine(b).includes('table_cleanup_blocked:1'), errorsLine(b));
+  assert.equal(count(b, 'region_scope_archived'), 0);
+  assert.equal(count(b, 'excluded_type_archived'), 2);
+  assert.equal(count(b, 'excluded_type_deferred'), 0);
+  // 기본 상한은 config.json의 60행이다.
+  assert.equal(fileConfig.excludedCleanupMaxRows, 60);
 });

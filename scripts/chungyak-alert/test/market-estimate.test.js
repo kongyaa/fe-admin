@@ -12,6 +12,9 @@ import {
   comparableConfidence,
   dropComplexOutliers,
   estimateBestMargin,
+  evidenceSufficient,
+  lottoEvidence,
+  firstRedevelopmentReference,
   groupComplexes,
   leadBuilder,
   leaveOneOutError,
@@ -662,16 +665,17 @@ test('the margin rate is the margin over the price, and missing or zero prices g
   assert.equal(marginRateOf(Number.NaN, 63700), null);
 });
 
-test('the margin rule needs both 1억 and 10% (AND), and an unknown rate cannot pass', () => {
+test('the margin rule is 1억 only, without a rate condition (2026-12), and a bad setting cannot pass', () => {
   assert.equal(lotto.minMarginManwon, 10000);
-  assert.equal(lotto.minMarginRate, 0.1);
+  assert.equal(lotto.minMarginRate, undefined);
   assert.equal(meetsMarginRule({ margin: 10000, marginRate: 0.1 }, lotto), true);
-  // 둘 중 하나만 넘으면 기준을 넘지 못한다. 예전에는 3억 또는 20%(OR)였다.
   assert.equal(meetsMarginRule({ margin: 9999, marginRate: 0.5 }, lotto), false);
-  assert.equal(meetsMarginRule({ margin: 50000, marginRate: 0.0999 }, lotto), false);
-  assert.equal(meetsMarginRule({ margin: 30000, marginRate: 0.05 }, lotto), false);
-  // 마진율을 알 수 없으면 금액이 커도 넘지 못한다.
-  for (const marginRate of [null, undefined, Number.NaN]) assert.equal(meetsMarginRule({ margin: 50000, marginRate }, lotto), false, String(marginRate));
+  // 마진율이 낮거나 몰라도 1억이면 넘는다. 예전에는 10% 조건(AND)이 있었다.
+  assert.equal(meetsMarginRule({ margin: 50000, marginRate: 0.0999 }, lotto), true);
+  assert.equal(meetsMarginRule({ margin: 30000, marginRate: 0.05 }, lotto), true);
+  for (const marginRate of [null, undefined, Number.NaN]) assert.equal(meetsMarginRule({ margin: 50000, marginRate }, lotto), true, String(marginRate));
+  // 기준 설정이 틀리면 넘지 못한다(설정 오류로 로또가 쏟아지지 않게).
+  for (const minMarginManwon of [undefined, null, -1, Number.NaN, '1억']) assert.equal(meetsMarginRule({ margin: 50000 }, { minMarginManwon }), false, String(minMarginManwon));
 });
 
 test('a lotto candidate also needs 중 or better confidence, and a lookup-failure drop does not count', () => {
@@ -950,4 +954,46 @@ test('restricted types are found across spacing and the source type label', () =
   assert.equal(find({ name: '광교 자연앤 센트레빌' }), null);
   assert.equal(find({ name: '일반 단지', houseSecd: '01', typeLabel: 'APT' }), null);
   assert.equal(find({}), null);
+});
+
+test('first redevelopment reference: not first, first with a reference margin, first without enough same-구 new builds', () => {
+  const fresh = (name, umd, unit) => rows(3, unit, { aptName: name, umd, buildYear: 2022 });
+  const args = (allRows, extra = {}) => ({ models: [model], rows: allRows, subject: subject(), lotto, market, today, ...extra });
+  // 같은 동에 신축 비교 단지가 충분하면 첫 재개발이 아니다.
+  assert.equal(firstRedevelopmentReference(args([...fresh('합성신축가', '역삼동', 1500), ...fresh('합성신축나', '역삼동', 1500)])), null);
+  // 같은 동에는 없고 같은 구에 충분하면 첫 재개발이고 참고 마진을 낸다.
+  const ref = firstRedevelopmentReference(args([...fresh('합성신축가', '삼성동', 1500), ...fresh('합성신축나', '대치동', 1500)]));
+  assert.equal(ref.first, true);
+  assert.ok(Number.isFinite(ref.margin) && ref.margin > 0, JSON.stringify(ref));
+  // 같은 구 신축도 모자라면 첫 재개발이지만 참고 마진이 없다.
+  assert.deepEqual(firstRedevelopmentReference(args(fresh('합성신축가', '삼성동', 1500))), { first: true, margin: null, marginRate: null });
+  assert.deepEqual(firstRedevelopmentReference(args([])), { first: true, margin: null, marginRate: null });
+  // 볼 수 있는 주택형이 없으면 아무것도 주장하지 않는다.
+  assert.equal(firstRedevelopmentReference(args([], { models: [] })), null);
+});
+
+test('same-complex evidence is sufficient in the base window, or widened only at 중 or above, except 재공급', () => {
+  const same = (windowStep, confidence) => ({ confidence, basis: { kind: 'same', windowStep } });
+  assert.equal(evidenceSufficient(same(0, CONFIDENCE.LOW)), true);
+  assert.equal(evidenceSufficient(same(1, CONFIDENCE.LOW)), false);
+  assert.equal(evidenceSufficient(same(2, CONFIDENCE.LOW)), false);
+  assert.equal(evidenceSufficient(same(1, CONFIDENCE.MID)), true);
+  // 조회 실패로만 내려간 신뢰도는 되돌려 본다.
+  assert.equal(evidenceSufficient({ ...same(1, CONFIDENCE.LOW), confidenceBeforeLookupFailure: CONFIDENCE.MID }), true);
+  // 불법행위 재공급은 넓힌 창도 충분하다.
+  assert.equal(evidenceSufficient(same(2, CONFIDENCE.LOW), { widenedSame: true }), true);
+  // 임의공급은 같은 단지 경로여도 넓힌 창의 하는 로또 근거가 아니다.
+  assert.equal(lottoEvidence(same(2, CONFIDENCE.LOW), { sameOnly: true }), false);
+  assert.equal(lottoEvidence(same(0, CONFIDENCE.LOW), { sameOnly: true }), true);
+  assert.equal(lottoEvidence({ confidence: CONFIDENCE.HIGH, basis: { kind: 'comparables' } }, { sameOnly: true }), false);
+});
+
+test('first redevelopment reference makes no claim when the subject has neither 동 nor 읍·면', () => {
+  const fresh = (name, unit) => rows(3, unit, { aptName: name, umd: '삼성동', buildYear: 2022 });
+  const base = { models: [model], rows: [...fresh('합성신축가', 1500), ...fresh('합성신축나', 1500)], lotto, market, today };
+  assert.equal(firstRedevelopmentReference({ ...base, subject: subject({ umd: null }) }), null);
+  assert.equal(firstRedevelopmentReference({ ...base, subject: subject({ umd: '' }) }), null);
+  assert.equal(firstRedevelopmentReference({ ...base, rows: [], subject: subject({ umd: null }) }), null);
+  // 읍·면 주소는 같은 읍·면으로 본다.
+  assert.equal(firstRedevelopmentReference({ ...base, subject: subject({ umd: '오남읍' }) }).first, true);
 });

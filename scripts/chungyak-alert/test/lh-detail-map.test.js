@@ -331,8 +331,9 @@ test('a failed or capped LH lookup is 판별 불가, missing data stays 대상 �
     assert.equal(result.status, STATUS.OUT_OF_SCOPE, reason);
     assert.equal(result.reason, reason + ' (공고중)', reason);
   }
-  // 제한 유형은 조회가 실패해도 대상 외다.
-  assert.equal((await evaluateLh(listNotice({ name: '마곡 나눔형', lhDetailState: 'failed' }), [])).status, STATUS.OUT_OF_SCOPE);
+  // 토지임대부·지분적립형(제외 유형)은 조회가 실패해도 대상 외다. 나눔형은 2026-12부터 보통 공고처럼 판별 불가다.
+  assert.equal((await evaluateLh(listNotice({ name: '마곡 토지임대부', lhDetailState: 'failed' }), [])).status, STATUS.OUT_OF_SCOPE);
+  assert.equal((await evaluateLh(listNotice({ name: '마곡 나눔형', lhDetailState: 'failed' }), [])).status, STATUS.UNDETERMINED);
 });
 
 test('LH notices without detail data, without a mapped address or of restricted types stay 대상 외', async () => {
@@ -362,15 +363,15 @@ test('LH notices without detail data, without a mapped address or of restricted 
   }
 });
 
-test('LH 나눔형 and 신혼희망타운 notices get a reference margin and stay 대상 외', async () => {
+test('LH 나눔형 and 신혼희망타운 notices are judged like other LH sales, 나눔형 with its share of the margin', async () => {
   for (const [extra, head, margin] of [
-    [{ name: '뉴:홈 마곡 나눔형 입주자모집공고' }, '참고 마진(차익 공유 유형, 내 몫 ×0.7) 5.6억, 마진율 56%; (조정 전) 안전 마진 8.0억', 56000],
-    [{ typeLabel: '분양주택 나눔형' }, '참고 마진(차익 공유 유형, 내 몫 ×0.7) 5.6억, 마진율 56%; (조정 전) 안전 마진 8.0억', 56000],
-    [{ typeLabel: '공공분양신혼희망 공공분양신혼희망' }, '참고 마진(신혼희망타운: 수익공유형 대출 조건 확인); 안전 마진 8.0억', 80000],
+    [{ name: '뉴:홈 마곡 나눔형 입주자모집공고' }, '차익 공유(나눔형, 내 몫 ×0.7) 반영: 안전 마진 8.0억 → 5.6억, 마진율 80% → 56%; ', 56000],
+    [{ typeLabel: '분양주택 나눔형' }, '차익 공유(나눔형, 내 몫 ×0.7) 반영: 안전 마진 8.0억 → 5.6억, 마진율 80% → 56%; ', 56000],
+    [{ typeLabel: '공공분양신혼희망 공공분양신혼희망' }, '신혼희망타운(차익 공유 차감 없음, 수익공유형 대출 조건 확인); ', 80000],
   ]) {
     const { notice } = applyLhDetail(listNotice(extra), { detail: detailBody(), supply: supplyBody() }, { lh: config.lh });
     const result = await evaluateLh(notice, trades(2200));
-    assert.equal(result.status, STATUS.OUT_OF_SCOPE, head);
+    assert.equal(result.status, STATUS.LOTTO, head);
     assert.ok(result.reason.startsWith(head), result.reason);
     assert.equal(result.margin, margin);
     assert.equal(result.marginRate, margin / 100000);
@@ -378,33 +379,19 @@ test('LH 나눔형 and 신혼희망타운 notices get a reference margin and sta
     assert.equal(result.topPrice, 100000);
     assert.equal(result.averagePrice, 100000);
     assert.equal(result.clearMarket, undefined);
-    assert.equal(result.referenceMargin, true);
-    // 이전 로또를 되살리지 않는다.
-    assert.equal(keepPreviousLotto(result, STATUS.LOTTO).status, STATUS.OUT_OF_SCOPE);
+    assert.equal(result.sharedGain.marginBefore, 80000);
   }
-  // 조회 실패·상한은 이번에는 모르는 것이라 저장된 값을 지우지 않는다. 자료가 없으면 예전처럼 지운다.
+  // 조회 실패·상한은 이번에는 모르는 것이라 판별 불가이고 저장된 로또를 유지한다.
   const failed = await evaluateLh(listNotice({ name: '마곡 나눔형', lhDetailState: 'failed' }), trades(2200));
-  assert.equal(failed.status, STATUS.OUT_OF_SCOPE);
-  assert.equal(failed.reason, '제한 유형(나눔형)은 로또 판별 대상이 아님; 참고 마진 없음(LH 상세 조회 실패)');
-  assert.equal(failed.clearMarket, undefined);
-  // 이번에 모르는 것이어도 대상 외라 저장된 로또를 되살리지 않는다.
-  assert.equal(keepPreviousLotto(failed, STATUS.LOTTO).status, STATUS.OUT_OF_SCOPE);
-  // 분양 유형이 아닌 LH 공고는 시세를 보지 않는다.
-  const rental = applyLhDetail(listNotice({ name: '마곡 나눔형', typeLabel: '임대주택 국민임대' }), { detail: detailBody(), supply: supplyBody() }, { lh: config.lh }).notice;
-  const rentalResult = await evaluateLh(rental, trades(2200));
-  assert.equal(rentalResult.reason, '제한 유형(나눔형)은 로또 판별 대상이 아님; 참고 마진 없음(판별 대상 유형이 아님)');
-  assert.equal(rentalResult.margin, null);
+  assert.equal(failed.status, STATUS.UNDETERMINED);
+  assert.equal(keepPreviousLotto(failed, STATUS.LOTTO).status, STATUS.LOTTO);
+  // 자료가 없으면 다른 LH 공고처럼 대상 외, 표본이 없으면 판별 불가다.
   const noData = await evaluateLh(listNotice({ name: '마곡 나눔형', lhDetailState: 'ok' }), trades(2200));
-  assert.equal(noData.reason, '제한 유형(나눔형)은 로또 판별 대상이 아님; 참고 마진 없음(LH 공급 정보 없음)');
-  assert.equal(noData.clearMarket, true);
-  const unmapped = applyLhDetail(listNotice({ name: '마곡 나눔형' }), { detail: detailBody({ address: '어딘가 모르는 곳' }), supply: supplyBody() }, { lh: config.lh }).notice;
-  const unmappedResult = await evaluateLh({ ...unmapped, region: '서울' }, trades(2200));
-  assert.equal(unmappedResult.reason, '제한 유형(나눔형)은 로또 판별 대상이 아님; 참고 마진 없음(LH 단지 주소 미매핑)');
-  assert.equal(unmappedResult.clearMarket, true);
+  assert.equal(noData.status, STATUS.OUT_OF_SCOPE);
+  assert.equal(noData.reason, 'LH 공급 정보 없음 (공고중)');
   const { notice } = applyLhDetail(listNotice({ name: '마곡 나눔형' }), { detail: detailBody(), supply: supplyBody() }, { lh: config.lh });
   const noSamples = await evaluateLh(notice, []);
-  assert.equal(noSamples.reason, '제한 유형(나눔형)은 로또 판별 대상이 아님; 참고 마진 없음(실거래 표본 부족)');
-  assert.equal(noSamples.clearMarket, true);
+  assert.equal(noSamples.status, STATUS.UNDETERMINED);
   assert.equal(noSamples.margin, null);
   assert.equal(noSamples.averagePrice, 100000);
 });
@@ -536,7 +523,7 @@ test('a full run gives an LH sale notice stages, models, an address and a priced
   assert.equal(notice.models.length, 1);
   assert.equal(evaluation.status, STATUS.LOTTO);
   assert.equal(evaluation.confidence, '중');
-  assert.equal(properties['청약 등급'].select.name, '로또청약');
+  assert.equal(properties['청약 등급'].select.name, '로또');
   assert.equal(properties['주소'].rich_text[0].text.content, '서울특별시 강서구 마곡동 123-45 일원');
   assert.equal(properties['특별공급 접수일'].date.start, '2026-11-05');
   // 특별공급 접수가 오늘이라 로또 알림이 간다.
@@ -561,7 +548,7 @@ test('a full run gives an LH sale notice stages, models, an address and a priced
   }
 });
 
-test('나눔형 and 신혼희망 LH notices are 대상 외 with a reference margin in a full run, without alerts', async () => {
+test('나눔형 and 신혼희망 LH notices are judged in a full run: 로또 with the shared margin and alerts like other 로또', async () => {
   const h = runHarness({
     rows: [
       lhListRow({ PAN_ID: 'n1', PAN_NM: '뉴:홈 마곡 나눔형 입주자모집공고' }),
@@ -570,12 +557,13 @@ test('나눔형 and 신혼희망 LH notices are 대상 외 with a reference marg
   });
   // 목요일이라 주간 메일은 강제로 보낸다.
   assert.equal(await run({ argv: ['--force-weekly'], env: h.env, deps: h.deps }), 0);
-  assert.deepEqual(h.state.upserts.map((item) => [item.notice.key, item.evaluation.status]), [['LH-n1', STATUS.OUT_OF_SCOPE], ['LH-s1', STATUS.OUT_OF_SCOPE]]);
+  assert.deepEqual(h.state.upserts.map((item) => [item.notice.key, item.evaluation.status]), [['LH-n1', STATUS.LOTTO], ['LH-s1', STATUS.LOTTO]]);
   const [shared, newlywed] = h.state.upserts;
-  assert.ok(shared.evaluation.reason.startsWith('참고 마진(차익 공유 유형, 내 몫 ×0.7) 5.6억, 마진율 56%; (조정 전) 안전 마진 8.0억'), shared.evaluation.reason);
-  assert.ok(newlywed.evaluation.reason.startsWith('참고 마진(신혼희망타운: 수익공유형 대출 조건 확인); 안전 마진 8.0억'), newlywed.evaluation.reason);
-  // Notion 열: 대상 외, 참고 마진, 마진율, 신뢰도, 추정 시세, 분양가가 채워진다.
-  assert.equal(shared.properties['청약 등급'].select.name, '판정 보류');
+  assert.ok(shared.evaluation.reason.startsWith('차익 공유(나눔형, 내 몫 ×0.7) 반영: 안전 마진 8.0억 → 5.6억, 마진율 80% → 56%; '), shared.evaluation.reason);
+  assert.ok(newlywed.evaluation.reason.startsWith('신혼희망타운(차익 공유 차감 없음, 수익공유형 대출 조건 확인); '), newlywed.evaluation.reason);
+  // Notion 열: 로또, 내 몫 마진, 마진율, 신뢰도, 추정 시세, 분양가가 채워지고 등급 사유에 공유 전 마진도 적는다.
+  assert.equal(shared.properties['청약 등급'].select.name, '로또');
+  assert.ok(shared.properties['등급 사유'].rich_text[0].text.content.startsWith('안전 마진 5.6억(공유 전 8억), 마진율 56%(공유 전 80%)'), JSON.stringify(shared.properties['등급 사유']));
   assert.equal(shared.properties['안전 마진'].number, 56000);
   assert.equal(shared.properties['마진율'].number, 0.56);
   assert.equal(shared.properties['시세 신뢰도'].select.name, '중');
@@ -583,16 +571,15 @@ test('나눔형 and 신혼희망 LH notices are 대상 외 with a reference marg
   assert.equal(shared.properties['최고 분양가'].number, 100000);
   assert.equal(shared.properties['평균 분양가'].number, 100000);
   assert.equal(newlywed.properties['안전 마진'].number, 80000);
-  // 일정은 덮는다. 특별공급 접수가 오늘이어도 로또가 아니라 알림이 없다.
+  // 일정은 덮는다. 특별공급 접수가 오늘이라 두 공고 모두 로또 알림이 간다.
   assert.ok(h.state.upserts.every((item) => item.notice.stages[0].name === '특별공급' && item.notice.stages[0].start === today));
-  assert.equal(h.kakao.length, 0);
-  assert.equal(h.state.stamps.length, 0);
-  // 주간 메일에는 나오지만 로또 표시는 없다.
+  assert.equal(h.kakao.length, 2);
+  // 주간 메일의 로또 구역에 나온다.
   const weekly = h.mails.find((mail) => mail.subject.includes('금주 일정'));
   assert.ok(weekly, h.mails.map((mail) => mail.subject).join('|'));
-  assert.ok(!weekly.text.includes('[로또]') && !weekly.html.includes('[로또]'), weekly.text);
-  assert.ok(summaryOf(h).includes(' lh_detail_ok=2 lh_schedule_parsed=2 lh_models_parsed=2 lh_models_unattached=0 lh_model_rows_merged=0 lh_detail_capped=0 lh_supply_capped=0 lh_evaluated=0 lh_recommended=0 reference_margin=2'), summaryOf(h));
-  assert.ok(summaryOf(h).includes(' urgent=0 '), summaryOf(h));
+  assert.ok(weekly.html.includes('<h3>로또 2건</h3>'), weekly.html);
+  assert.ok(summaryOf(h).includes(' lh_detail_ok=2 lh_schedule_parsed=2 lh_models_parsed=2 lh_models_unattached=0 lh_model_rows_merged=0 lh_detail_capped=0 lh_supply_capped=0 lh_evaluated=2 lh_recommended=0 shared_gain_applied=2'), summaryOf(h));
+  assert.ok(summaryOf(h).includes(' urgent=2 '), summaryOf(h));
 });
 
 test('a full run recommends an LH track per applicant, writes the Notion columns and logs counts only', async () => {
@@ -632,11 +619,11 @@ test('a full run recommends an LH track per applicant, writes the Notion columns
   assert.ok(noGrade(sale.evaluation.reason).endsWith('\n추천: 갑돌 생애최초 특별공급 11/6 (1순위 일반공급 11/9도 가능) / 을순 신혼부부 특별공급 11/6 (1순위 일반공급 11/9도 가능); 소득·자산 기준 확인'), sale.evaluation.reason);
   assert.equal(sale.evaluation.status, STATUS.LOTTO);
   const town = byKey['LH-s1'];
-  assert.equal(town.properties['청약 등급'].select.name, '판정 보류');
+  assert.equal(town.properties['청약 등급'].select.name, '로또');
   assert.equal(town.properties['안전 마진'].number, 80000);
   assert.equal(town.properties['추천 전형'].select.name, '을순 특별(신혼부부)');
   assert.deepEqual(town.properties['추천 접수일'].date, { start: '2026-11-09', end: '2026-11-10' });
-  assert.ok(summaryOf(h).includes(' lh_evaluated=1 lh_recommended=2 reference_margin=1'), summaryOf(h));
+  assert.ok(summaryOf(h).includes(' lh_evaluated=2 lh_recommended=2 shared_gain_applied=1'), summaryOf(h));
   assert.ok(h.logs.includes('recommend profile=ok recommended=2 none=0 version=2 applicants=2'), h.logs.join('\n'));
   const all = h.logs.join('\n');
   for (const value of ['갑돌', '을순', '1991', '2025-03-01', '마곡 공공분양주택', '마곡 신혼희망타운', 'SECRET-DATA-KEY']) assert.ok(!all.includes(value), value);
@@ -754,8 +741,8 @@ test('a full run drops a stored 로또 when a 하 estimate has a negative margin
   assert.ok(evaluation.marginRate <= -0.05, String(evaluation.marginRate));
   assert.equal(evaluation.status, STATUS.NOT);
   assert.ok(evaluation.reason.startsWith('LH 공공분양(분양가상한제) 해당이나 시세 대비 이점 없음; '), evaluation.reason);
-  // 신뢰도 하는 근거가 약해 마진이 음수여도 패스가 아니라 판정 보류다.
-  assert.equal(properties['청약 등급'].select.name, '판정 보류');
+  // 신뢰도 하는 근거가 약해 마진이 음수여도 패스가 아니라 보류다.
+  assert.equal(properties['청약 등급'].select.name, '보류');
   assert.equal(h.kakao.length, 0);
   assert.ok(summaryOf(h).includes(' lotto_demoted=1 '), summaryOf(h));
   assert.ok(lineOf(h, 'market').endsWith(' soft=none'), lineOf(h, 'market'));
@@ -775,7 +762,7 @@ test('an LH notice that evaluates to 확인 필요 is counted in lh_evaluated an
   assert.equal(await run({ env: h.env, deps: h.deps }), 0);
   const [{ evaluation, properties }] = h.state.upserts;
   assert.equal(evaluation.status, STATUS.CHECK);
-  assert.equal(properties['청약 등급'].select.name, '판정 보류');
+  assert.equal(properties['청약 등급'].select.name, '보류');
   // 마진이 근거 약함 알림 기준을 넘어 로또 알림이 아니라 근거 약함 알림 한 건이 간다.
   assert.equal(h.kakao.length, 1);
   assert.ok(h.kakao[0].text.startsWith('[로또 후보·근거 약함] '), h.kakao[0].text);

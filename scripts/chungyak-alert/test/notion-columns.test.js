@@ -47,8 +47,8 @@ function apiFetch(rows, { lhRows = [], pblrentRows = [] } = {}) {
 }
 
 // 이미 이름을 바꾼 청약 등급 열. 등급 선택지가 모두 있어 배치가 스키마를 고치지 않는다.
-const GRADE_PROP = { type: 'select', select: { options: ['로또청약', '고려', '안전마진 없음', '패스', '판정 보류'].map((name) => ({ name })) } };
-const MARKET_SCHEMA = { '안전 마진': { type: 'number', number: {} }, 마진율: { type: 'number', number: {} }, '시세 신뢰도': { type: 'select', select: {} }, '역 도보(분)': { type: 'number', number: {} }, '평균 분양가': { type: 'number', number: {} }, '최저 분양가': { type: 'number', number: {} }, '주택형별 분양가': { type: 'rich_text', rich_text: {} }, '판단 주택형(㎡)': { type: 'number', number: {} }, '접수 상태': { type: 'select', select: {} }, '추천 전형': { type: 'select', select: {} }, '추천 접수일': { type: 'date', date: {} }, '청약 등급': GRADE_PROP };
+const GRADE_PROP = { type: 'select', select: { options: ['로또', '시세차익형', '실거주형', '패스', '보류'].map((name) => ({ name })) } };
+const MARKET_SCHEMA = { '안전 마진': { type: 'number', number: {} }, 마진율: { type: 'number', number: {} }, '시세 신뢰도': { type: 'select', select: {} }, '역 도보(분)': { type: 'number', number: {} }, '평균 분양가': { type: 'number', number: {} }, '최저 분양가': { type: 'number', number: {} }, '주택형별 분양가': { type: 'rich_text', rich_text: {} }, '판단 주택형(㎡)': { type: 'number', number: {} }, '접수 상태': { type: 'select', select: {} }, '추천 전형': { type: 'select', select: {} }, '추천 접수일': { type: 'date', date: {} }, '청약 등급': GRADE_PROP, '등급 사유': { type: 'rich_text', rich_text: {} } };
 
 // 사용자가 모집공고일과 순번을 지운 뒤의 실제 DB 스키마
 const WITHOUT_INTEREST = {
@@ -323,7 +323,7 @@ const rentalWorld = (extra = {}) => notionFake({
     // 저장된 유형은 정할 수 없지만 이번 실행에서 임대로 빠진 LH 공고
     stored('LH-r1', null, '공고'),
     // 이름에 임대 단어가 있는 분양 행은 남는다.
-    stored('sale', 'APT', '공공임대 부지 민영 단지'),
+    stored('sale', 'APT', '국민임대 부지 민영 단지'),
     stored('7-7', '무순위', '재공급 단지', { start: THU, end: THU }),
   ],
   ...extra,
@@ -556,7 +556,7 @@ test('every run logs the LH type labels by count, without notice names', async (
   assert.ok(empty.logs.includes('lh_sale_regions none'), empty.logs.join('|'));
 });
 
-test('unknown LH types and 토지임대부 sales are stored; unknown types are counted', async () => {
+test('unknown LH types are stored and counted; 토지임대부 sales are left out of the table (2026-12)', async () => {
   const fake = notionFake();
   const h = harness(fake, {
     rows: [resupplyRow],
@@ -573,8 +573,10 @@ test('unknown LH types and 토지임대부 sales are stored; unknown types are c
   });
   assert.equal(await run({ env: h.env, deps: h.deps }), 0);
   const keys = writtenKeys(fake);
-  for (const key of ['LH-unknown', 'LH-land', 'LH-land-name', 'LH-noregion']) assert.ok(keys.includes(key), key);
-  for (const key of ['LH-unknown-busan', 'LH-land-plot']) assert.ok(!keys.includes(key), key);
+  for (const key of ['LH-unknown', 'LH-noregion']) assert.ok(keys.includes(key), key);
+  // 토지임대부는 이름이든 유형이든 표에서 뺀다(config.excludeTypeKeywords).
+  for (const key of ['LH-unknown-busan', 'LH-land-plot', 'LH-land', 'LH-land-name']) assert.ok(!keys.includes(key), key);
+  assert.ok(summary(h).includes(' excluded_type_skipped=2 '), summary(h));
   assert.ok(summary(h).includes(' rental_skipped=0 '), summary(h));
   assert.ok(summary(h).includes(' lh_out_of_scope_skipped=1 lh_out_of_scope_type=0 lh_out_of_scope_area=1 '), summary(h));
   assert.ok(summary(h).includes(' lh_type_unknown=2 lh_region_unknown=1'), summary(h));
