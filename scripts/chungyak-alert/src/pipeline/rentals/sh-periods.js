@@ -187,7 +187,8 @@ export function dateRanges(line, noticeDate = null) {
 // 접수 줄의 이름으로 받아들이는 말. 이 말들로만 이루어진 이름만 읽는다('청약 연습', '접수증 출력', '접수기한' 등은 읽지 않는다)
 const TOKEN = [
   '일반공급', '특별공급', '우선공급', String.raw`\d(?:[·ㆍ,~]\d)*순위`, '인터넷', '온라인', '모바일', '방문', '현장', '우편',
-  '(?:예비)?(?:입주자)?모집(?=기간|일정|일시)', '신청서(?=접수)', '청약', '접수', '신청', '기간', '일정', '일시', '일자', '날짜', '일',
+  '(?:예비)?(?:입주자)?모집(?=기간|일정|일시)', '입주(?=신청(?:기간|일정|일시))', '입주자(?=신청)',
+  '(?:고령자|장애인)(?=(?:및|또는|[·ㆍ,/])?(?:고령자|장애인|방문|현장))', '신청서(?=접수)', '청약', '접수', '신청', '기간', '일정', '일시', '일자', '날짜', '일',
 ].join('|');
 const LABEL = new RegExp(`^(?:(?:${TOKEN})(?:및|또는|[·ㆍ,/&:${CELL}])?)*(?:${TOKEN})$`);
 const ACTION = /청약|접수|신청|모집/;
@@ -198,10 +199,12 @@ const RECEIPT_WORD = /접수|청약|신청|순위|모집기간/;
 const HEADING_EXTRA = /방법|안내|절차|장소/g;
 // 접수가 아닌 일정(서류제출·계약·입주·발표 등)
 const OTHER_SCHEDULE = new RegExp([
-  '서류', '계약', '입주(?!자|대기자|신청)', '발표', '결과', '심사', '문의', '납부', '열람', '게시', '선정', '공고일',
+  '서류', '계약', '입주(?!자|대기자|신청)', '발표', '결과', '심사', '문의', '납부', '열람', '게시', '선정', '공고일(?!정)',
   '공개(?!모집)', '취소', '철회', '대출', '추첨', '산정', '예약', '관람', '견본', '설명회', '교육', '상담', '이의', '소명', '배정', '동호', '발급', '조회', '환불', '반환', '점검', '휴무',
   '연습', '통장', '저축', '가입', '출력', '현황', '경쟁률',
 ].join('|'));
+// 이런 항목 아래의 '신청기간'·'접수'는 청약 접수가 아니다(주택공개 방문 신청, 추첨 신청, 발표 뒤 접수). 공고일 줄은 항목 제목이 아니다
+const isOtherHeading = (name) => OTHER_SCHEDULE.test(name.replace(/공고일/g, ''));
 // 자격·기준일 문장. '고령자 대상 방문접수'처럼 접수로 끝나면 다른 일정으로 보지 않는다
 const CONDITION = /기준|자격|대상|확인|유효/;
 const ENDS_WITH_ACTION = /(?:접수|청약|신청)(?:기간|일정|일시|일자|일)?$/;
@@ -264,29 +267,34 @@ const HARMLESS = [
   String.raw`\d{1,2}일간`, '양일간', '단',
   `(?:${SPAN})?(?:은|는)?(?:점심|휴게)(?:시간)?(?:${SPAN})?(?:은|는)?(?:제외)?`, `${SPAN}제외`,
   `${REST_DAY}(?:(?:[·ㆍ,]|및|과)?${REST_DAY})*(?:은|는)?제외`,
+  `${REST_DAY}(?:(?:[·ㆍ,]|및|과)?${REST_DAY})*(?:도)?포함`, '예정', '시간엄수', '등기우편접수',
   '24시간(?:접수|신청)?(?:가능)?', `${WAY}(?:불가|만가능)`,
 ].map((source) => new RegExp(`^(?:단,?)?${source}$`));
 // 시각이 방법이나 날마다 다르다는 덧붙임. 날짜는 그대로 쓰고 시각은 뺀다
 const OTHER_CLOCK = new RegExp(`^(?:단,?)?(?:${WAY}|(?:접수)?마감일(?:은|는)?)(?:${SPAN}|${CLK})(?:까지|마감)?$`);
+// 방문 접수를 할 수 있는 사람('(고령자, 장애인에 한함)', '(만 65세 이상에 한함)'). 순위·날짜·서류 같은 말이 들면 받아들이지 않는다
+const VISITORS = /^(?:단,?)?(?:\d{1,2}세|[^\d])+에한함$/;
+const PLANNED = /\s*예정(?=\s*(?:$|[/,;.│]))/y;
 const REMARK = /\s*,?\s*[([]([^()[\]]{1,60})[)\]]/y;
 const DAYS = /\s*,?\s*(?:\d{1,2}\s*일간|양일간)/y;
 
-function remarkKind(value) {
+function remarkKind(value, name) {
   const text = squash(value);
+  if (/방문|현장/.test(name) && VISITORS.test(text) && !OTHER_SCHEDULE.test(text)) return 'harmless';
   const harmless = (part) => HARMLESS.some((regex) => regex.test(part));
   if (harmless(text) || text.split(',').every(harmless)) return 'harmless';
   return OTHER_CLOCK.test(text) ? 'clock' : null;
 }
 
 // 날짜 뒤의 덧붙임을 읽은 자리와, 시각을 믿을 수 있는지(clear)
-function skipRemarks(text, at) {
+function skipRemarks(text, at, name) {
   let after = at;
   let clear = true;
   for (;;) {
     const remark = match(REMARK, text, after);
-    const kind = remark && remarkKind(remark[1]);
+    const kind = remark && remarkKind(remark[1], name);
     const daily = kind ? null : dailyAt(text, after);
-    const days = kind || daily ? null : match(DAYS, text, after);
+    const days = kind || daily ? null : match(DAYS, text, after) ?? match(PLANNED, text, after);
     if (kind) after += remark[0].length;
     else if (daily) after = daily.after;
     else if (days) after += days[0].length;
@@ -306,7 +314,7 @@ function readLine(text, items, firstName) {
   for (const [i, item] of items.entries()) {
     // '접수기간: 2027. 1. 11.'은 끝 날짜가 빠진 것일 수 있다
     if (!item.ok || (!item.range && !item.endTime && /기간/.test(name))) return null;
-    const { after, clear } = skipRemarks(text, item.after);
+    const { after, clear } = skipRemarks(text, item.after, name);
     const { start, end } = item;
     const timed = clear && (start !== end || !item.startTime || !item.endTime || item.startTime < item.endTime);
     out.push({
@@ -345,7 +353,10 @@ function joinBroken(lines) {
 }
 
 const SENTENCE = /(?:다|요|음|함|임|것)\.?$/;
-const DOCUMENTS = /서류|계약|입주(?!자|신청)/;
+
+// 글머리가 앞 항목의 아래 단계인지: ■ > ○ > -·. 한쪽에만 글머리가 있으면 아래 단계로 본다
+const depthOf = (bullet) => (BIG.test(bullet) ? 0 : /^[-•·]/.test(bullet) ? 2 : 1);
+const isUnder = (bullet, parent) => bullet !== parent && (!bullet || !parent || depthOf(bullet) > depthOf(parent));
 
 // 날짜 없는 줄이 항목 제목이면 새 항목, 아니면 지금 항목
 function nextSection(section, line, bullet, name) {
@@ -360,7 +371,7 @@ function nextSection(section, line, bullet, name) {
     if (section?.kind === 'receipt') return { ...section, name: `${section.name}${name}`, plain: 0 };
     return section?.kind === 'other' ? section : { kind: 'unclear', bullet };
   }
-  if (kind === 'other') return { kind: 'other', bullet, documents: DOCUMENTS.test(name) };
+  if (kind === 'other') return { kind: 'other', bullet, schedule: isOtherHeading(name) };
   if (kind === 'unclear') return { kind: 'unclear', bullet };
   if (big) return null;
   // 접수 항목 안의 모르는 제목('사전 체험') 아래 날짜는 접수인지 알 수 없다
@@ -399,7 +410,7 @@ export function readPeriods(rawLines, { noticeDate = null } = {}) {
     if (big) {
       section = null;
       if (kind === 'action') section = { kind: 'receipt', name, bullet, plain: 1 };
-      else if (kind === 'other') section = { kind: 'other', bullet, documents: DOCUMENTS.test(name) };
+      else if (kind === 'other') section = { kind: 'other', bullet, schedule: isOtherHeading(name) };
       else if (kind === 'unclear') section = { kind: 'unclear', bullet };
     }
     if (kind === 'prose') continue;
@@ -410,7 +421,7 @@ export function readPeriods(rawLines, { noticeDate = null } = {}) {
 
     let read = false;
     if (kind === 'other') {
-      if (inReceipt) section = { kind: 'ended', bullet };
+      if (inReceipt) section = { kind: 'ended', bullet, schedule: true };
       // 한 줄에서 다른 일정 뒤에 접수 날짜가 이어지면 읽지 못한 줄이다
       const gaps = items.slice(1).map((item, i) => text.slice(items[i].after, item.index)).filter((gap) => !/\([^)]*$/.test(gap));
       if (gaps.map((gap) => labelText(gap.replace(/^\s*(?:\([^)]*\))?\s*[/,;·]?/, ''))).some((label) => ['action', 'part', 'unclear'].includes(labelKind(label)))) unread += 1;
@@ -420,7 +431,7 @@ export function readPeriods(rawLines, { noticeDate = null } = {}) {
     } else if (kind === 'blank') {
       if (RECEIPT_WORD.test(words)) unread += 1;
       else if (OTHER_SCHEDULE.test(words)) {
-        if (inReceipt) section = { kind: 'ended', bullet };
+        if (inReceipt) section = { kind: 'ended', bullet, schedule: true };
       } else if (inReceipt) {
         // 글 끝의 게시 날짜
         if (items.length === 1 && !items[0].range && noticeDate && items[0].start && items[0].start <= noticeDate) continue;
@@ -438,7 +449,7 @@ export function readPeriods(rawLines, { noticeDate = null } = {}) {
       if (inReceipt || ((big || !before) && RANK.test(name))) read = true;
       else if (!inOther || before.bullet === bullet) unread += 1;
     } else if (!big && before?.kind === 'unclear') unread += 1;
-    else read = !(inOther && before.documents && before.bullet !== bullet);
+    else read = !(!big && before?.schedule && isUnder(bullet, before.bullet));
     if (!read) continue;
 
     const periods = line.length > MAX_LINE ? null : readLine(text, items, name);
@@ -456,6 +467,8 @@ export function readPeriods(rawLines, { noticeDate = null } = {}) {
       found.push({ full, label: label === '접수' ? periodLabel(parent) : label, ...period });
     }
   }
+  // '입주신청 기간'은 다른 접수 기간이 없을 때만 청약 접수로 본다(당첨 뒤의 입주 신청일 수 있다)
+  if (found.some(({ full, start, end }) => /입주신청/.test(full) && found.some((other) => other.start !== start || other.end !== end))) unread += 1;
   if (unread > 0) return { periods: [], openStart: unread === 1 && found.length === 0 ? openStart : null };
   return { periods: mergePeriods(found.map(({ full, ...period }) => period)), openStart: null };
 }
