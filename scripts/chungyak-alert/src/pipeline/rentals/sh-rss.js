@@ -103,6 +103,8 @@ export function dateRanges(line) {
   const ranges = [];
   for (let i = 0; i < tokens.length; i += 1) {
     const from = tokens[i];
+    // '~' 뒤의 날짜가 여기까지 왔으면 시작일이 없거나 잘못된 기간의 끝이다
+    if (/[~∼～]\s*$/.test(line.slice(0, from.index))) continue;
     const start = from.year ? iso(from.year, from.month, from.day) : null;
     if (!start) continue;
     const to = tokens[i + 1];
