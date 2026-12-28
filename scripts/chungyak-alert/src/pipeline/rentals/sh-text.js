@@ -2,7 +2,7 @@
 
 const NAMED = {
   nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", middot: '·', ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’',
-  rarr: '→', ndash: '–', mdash: '—', hellip: '…', bull: '•', sim: '~', tilde: '~',
+  rarr: '→', ndash: '–', mdash: '—', hellip: '…', bull: '•', sim: '~', tilde: '~', minus: '−',
 };
 
 export function decodeEntities(value) {
@@ -30,7 +30,7 @@ const TABLE_END = '\u241e';
 const MAX_CELL = 200;
 const MAX_ROW_LABEL = 24;
 
-const cellText = (html) => html.replace(/<br\s*\/?>|<\/(p|div|li)>/gi, ' ').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+const cellText = (html) => html.replace(/<br\s*\/?>|<\/(p|div|li)>/gi, ' ').replace(/<[^<>]+>/g, '').replace(/\s+/g, ' ').trim();
 const spanOf = (attributes, name) => Math.min(Math.max(Number(new RegExp(`${name}\\s*=\\s*["']?(\\d{1,2})`, 'i').exec(attributes)?.[1] ?? 1), 1), 20);
 
 // 표 하나 → 칸을 '│'로 이은 줄들. 합친 칸(colspan·rowspan)은 걸친 칸마다 되풀이한다. 긴 글이 든 표(배치용)는 null.
@@ -101,19 +101,25 @@ export function mapTables(lines) {
   return out;
 }
 
+// 본문 한 편의 길이 한도(실제 글은 10만 자 안쪽). 넘으면 읽지 않는다: 잘라서 읽으면 접수 줄 일부만 보일 수 있다
+const MAX_HTML = 300000;
+
 // 본문 HTML → 줄 목록. 배치용 표의 짧은 칸은 '│'로 이어 한 줄로 둔다.
 export function htmlLines(html) {
-  const plain = String(html ?? '').replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, ' ')
+  const text = String(html ?? '');
+  if (text.length > MAX_HTML) return [];
+  // 닫는 태그가 없으면 건너뛴다(긴 글에서 끝을 거듭 찾지 않게)
+  const plain = (/<\/(?:style|script)>/i.test(text) ? text.replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, ' ') : text)
     .replace(/<table\b(?:(?!<table\b)[\s\S])*?<\/table>/gi, (table) => {
       const text = tableLines(table);
       return text === null ? table : `\n${text}\n${TABLE_END}\n`;
     });
   return mapTables(decodeEntities(plain
     .replace(/<t([dh])\b[^>]*>([\s\S]*?)<\/t\1>/gi, (cell, _tag, inner) => (
-      inner.includes(TABLE_END) || inner.replace(/<[^>]+>/g, '').trim().length >= MAX_CELL ? cell : `${cellText(inner)} ${CELL} `
+      inner.includes(TABLE_END) || inner.replace(/<[^<>]+>/g, '').trim().length >= MAX_CELL ? cell : `${cellText(inner)} ${CELL} `
     ))
     .replace(/<br\s*\/?>|<\/(p|div|li|tr|h\d)>/gi, '\n')
-    .replace(/<[^>]+>/g, ''))
+    .replace(/<[^<>]+>/g, ''))
     .replace(/[|┃∣｜]/g, CELL)
     .split('\n').map((line) => tidy(line).replace(/^(?:│\s*)+$/, '').replace(/(?:\s*│)+$/, '')).filter(Boolean));
 }
