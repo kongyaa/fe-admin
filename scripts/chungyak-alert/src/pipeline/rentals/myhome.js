@@ -3,9 +3,11 @@ import {
   AppError, fetchWithRetry, normalizeDate, normalizeRegion, parseNumber, safeHttpUrl,
 } from '../../util.js';
 import {
-  EXCLUDED, MAIN, audienceOf, classifyRental, lhDisplayName,
+  EXCLUDED, FOLDED, MAIN, audienceOf, classifyRental, lhDisplayName,
 } from './classify.js';
-import { isOpen, overall } from './sh-rss.js';
+import {
+  carriedPeriods, isOpen, isoDate, overall, textOrNull,
+} from './sh-rss.js';
 
 // 국토교통부 마이홈포털 공공임대 모집공고(data.go.kr 15108420). LH 등의 서울·하남 공고. SH·GH 공고는 이 자료에 없다.
 // 한 행 = 공고 × 주택 × 지역이라 pblancId로 묶는다. 전용면적은 자료에 없다.
@@ -61,7 +63,7 @@ async function fetchRows({ deadline, now, ...request }) {
     for (let pageNo = 1; pageNo <= MAX_PAGES; pageNo += 1) {
       const left = deadline - now();
       if (left <= 0) throw new AppError('myhome_budget');
-      const page = await fetchPage({ ...request, pageNo, timeoutMs: Math.max(1000, Math.min(TIMEOUT_MS, left)) });
+      const page = await fetchPage({ ...request, pageNo, timeoutMs: Math.floor(Math.max(1000, Math.min(TIMEOUT_MS, left))) });
       rows.push(...page.rows);
       received += page.received ?? 0;
       if (!page.received || (page.total === null ? page.received < NUM_OF_ROWS : received >= page.total)) return { rows, error: null };
@@ -139,6 +141,8 @@ function complexesOf(rows) {
   return [...complexes.values()];
 }
 
+const noticeId = (pblancId) => `myhome-${str(pblancId).replace(/[^\w-]/g, '')}`;
+
 // 같은 공고의 행들 → 공고 하나. 뺄 유형뿐이면 null. 먼저 보여 줄 유형(국민임대 등)이 있으면 그 행만 쓴다.
 export function myhomeNotice(rows) {
   const classed = rows.map((row) => ({ row, ...classifyRental({ title: str(row.pblancNm), typeName: str(row.suplyTyNm) || '기타' }) }))
@@ -162,7 +166,7 @@ export function myhomeNotice(rows) {
   const page = safeHttpUrl(first.pcUrl);
   const url = safeHttpUrl(first.url) ?? page;
   return {
-    id: `myhome-${str(first.pblancId).replace(/[^\w-]/g, '')}`,
+    id: noticeId(first.pblancId),
     agency: str(first.suplyInsttNm) || 'LH',
     name: lhDisplayName({
       complexNames: kept.map((row) => str(row.hsmpNm)), districts, region, type: types.join('·'),
@@ -192,7 +196,7 @@ export function myhomeNotice(rows) {
 
 /**
  * 행들 → 공고 목록. 정정공고가 가리키는 앞 공고(beforePblancId)를 빼고, 서울·하남만 남겨 pblancId로 묶는다.
- * 반환 { notices, excluded }
+ * 반환 { notices, excluded, seen(이번 응답에 나온 공고와 정정으로 대신한 공고의 id) }
  */
 export function groupMyhome(rows) {
   const replaced = new Set(rows.filter((row) => str(row.beforePblancId) !== str(row.pblancId)).map((row) => str(row.beforePblancId)).filter(Boolean));
@@ -204,20 +208,88 @@ export function groupMyhome(rows) {
     groups.get(id).push(row);
   }
   const parsed = [...groups.values()].map(myhomeNotice);
-  return { notices: parsed.filter(Boolean), excluded: parsed.filter((notice) => notice === null).length };
+  return {
+    notices: parsed.filter(Boolean),
+    excluded: parsed.filter((notice) => notice === null).length,
+    seen: [...new Set([...replaced, ...rows.map((row) => str(row.pblancId))])].map(noticeId),
+  };
+}
+
+const amount = (value) => (Number.isFinite(value) && value > 0 ? value : null);
+
+// 이전 배포의 마이홈 공고 하나를 다시 쓴다. 꼴이 다르면 null
+function carriedMyhome(old) {
+  const title = textOrNull(old?.title);
+  const type = textOrNull(old?.type);
+  if (!/^myhome-[\w-]{1,40}$/.test(old?.id) || !title || !type || !['서울', '하남'].includes(old.region)) return null;
+  const periods = carriedPeriods(old.periods);
+  const page = (Array.isArray(old.sources) ? old.sources : []).find((source) => textOrNull(source?.title) && safeHttpUrl(source.url));
+  return {
+    id: old.id,
+    agency: textOrNull(old.agency) ?? 'LH',
+    name: textOrNull(old.name) ?? title,
+    title,
+    type,
+    tier: old.tier === FOLDED ? FOLDED : MAIN,
+    sizeOk: null,
+    region: old.region,
+    district: textOrNull(old.district),
+    audience: audienceList(old.audience),
+    audienceText: null,
+    households: amount(old.households),
+    householdsText: textOrNull(old.householdsText),
+    noticeDate: isoDate(old.noticeDate),
+    periods,
+    ...overall(periods),
+    winnerDate: isoDate(old.winnerDate),
+    summary: null,
+    facts: [],
+    conditions: null,
+    complexes: (Array.isArray(old.complexes) ? old.complexes : []).filter((complex) => textOrNull(complex?.name)).map((complex) => ({
+      name: complex.name,
+      district: textOrNull(complex.district),
+      dong: textOrNull(complex.dong),
+      households: amount(complex.households),
+      units: (Array.isArray(complex.units) ? complex.units : []).map((unit) => ({
+        area: null, deposit: amount(unit?.deposit), rent: amount(unit?.rent), jeonse: null, jeonseReason: null,
+      })),
+      station: null,
+    })),
+    url: safeHttpUrl(old.url),
+    sources: page ? [{ title: textOrNull(page.title), url: safeHttpUrl(page.url), date: isoDate(page.date) }] : [],
+  };
+}
+
+const audienceList = (value) => (Array.isArray(value) ? value : []).filter((item) => ['신혼부부', '청년', '일반'].includes(item));
+
+/**
+ * 이번에 다 확인하지 못한 지역(failed)의 이전 공고 중 접수가 안 끝난 것을 이어 싣는다(carried, lastSeen).
+ * 확인한 지역의 공고와, 받은 쪽에 이미 나온 공고(seen: 취소·정정 포함)는 되살리지 않는다.
+ */
+export function carryMyhome({
+  previous, today, failed, seen = [],
+}) {
+  const used = new Set(seen);
+  return (Array.isArray(previous?.notices) ? previous.notices : []).flatMap((raw) => {
+    const old = carriedMyhome(raw);
+    if (!old || used.has(old.id) || !failed.includes(old.region) || !isOpen(old, today)) return [];
+    used.add(old.id);
+    const lastSeen = isoDate(raw.lastSeen) ?? isoDate(previous.asOf);
+    return [{ ...old, carried: true, ...(lastSeen ? { lastSeen } : {}) }];
+  });
 }
 
 /**
  * 서울 전체와 하남을 따로 조회한다. 절대 throw하지 않는다. 한쪽이 실패해도 다른 쪽은 조회하고, 받은 것은 쓴다.
  * 전체 60초. 서울이 느려도 하남의 몫(절반)은 남긴다.
- * 반환 { notices, checked(받은 행 수), excluded, skipped(첫 실패 종류), failed(다 확인하지 못한 지역) }
+ * 반환 { notices, checked(받은 행 수), excluded, skipped(첫 실패 종류), failed(다 확인하지 못한 지역), seen(응답에 나온 공고 id) }
  */
 export async function collectMyhome({
   fetch, key, today, sleep, now = Date.now, budgetMs = BUDGET_MS,
 }) {
   if (!key) {
     return {
-      notices: [], checked: 0, excluded: 0, skipped: 'no_key', failed: ['서울', '하남'],
+      notices: [], checked: 0, excluded: 0, skipped: 'no_key', failed: ['서울', '하남'], seen: [],
     };
   }
   const startedAt = now();
@@ -228,12 +300,13 @@ export async function collectMyhome({
   let hanam = await read(QUERIES.hanam, startedAt + budgetMs);
   if (!hanam.error && !hanam.rows.some((row) => regionOf(row) === '하남')) hanam = await read(QUERIES.gyeonggi, startedAt + budgetMs);
   const rows = [...seoul.rows, ...hanam.rows];
-  const { notices, excluded } = groupMyhome(rows);
+  const { notices, excluded, seen } = groupMyhome(rows);
   return {
     notices: notices.filter((notice) => isOpen(notice, today)),
     checked: rows.length,
     excluded,
     skipped: seoul.error ?? hanam.error,
     failed: [seoul.error && '서울', hanam.error && '하남'].filter(Boolean),
+    seen,
   };
 }

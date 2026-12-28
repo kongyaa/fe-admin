@@ -2,7 +2,7 @@ import {
   AppError, addDays, fetchWithRetry, kstToday, normalizeDate, safeHttpUrl,
 } from '../../util.js';
 import {
-  EXCLUDED, audienceOf, classifyRental, correctionKind, matchesTitle, shDisplayName,
+  EXCLUDED, audienceOf, cancelsWhole, classifyRental, correctionKind, matchesTitle, shDisplayName,
 } from './classify.js';
 import { BULLET, dateRanges, readPeriods } from './sh-periods.js';
 import { decodeEntities, htmlLines, squash } from './sh-text.js';
@@ -151,7 +151,7 @@ const factsOf = (screening, openStart) => [
 function readSchedule(item) {
   const lines = htmlLines(item.html);
   const noticeDate = noticeDateOf({ title: item.title, lines, pubDate: item.pubDate });
-  const { periods, openStart } = readPeriods(lines);
+  const { periods, openStart } = readPeriods(lines, { noticeDate });
   return {
     lines, noticeDate, openStart, periods: periods.some((period) => misdated(period, noticeDate)) ? [] : periods,
   };
@@ -200,8 +200,24 @@ export function isOpen(notice, today) {
 }
 
 const isTime = (value) => typeof value === 'string' && /^([01]\d|2[0-4]):[0-5]\d$/.test(value);
-const isoDate = (value) => (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? normalizeDate(value) : null);
-const textOrNull = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null);
+export const isoDate = (value) => (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? normalizeDate(value) : null);
+export const textOrNull = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null);
+
+// 이전 배포의 접수 기간. 꼴이 다른 것은 버린다
+export const carriedPeriods = (periods) => (Array.isArray(periods) ? periods : []).flatMap((period) => {
+  const start = isoDate(period?.start);
+  const end = isoDate(period?.end);
+  return start && end && start <= end ? [{
+    label: textOrNull(period.label) ?? '접수',
+    start,
+    end,
+    ...(isTime(period.startTime) ? { startTime: period.startTime } : {}),
+    ...(isTime(period.endTime) ? { endTime: period.endTime } : {}),
+  }] : [];
+});
+
+const carriedLink = (link) => (textOrNull(link?.title) && isoDate(link.date)
+  ? { title: textOrNull(link.title), url: safeHttpUrl(link.url), date: link.date } : null);
 
 /**
  * 이전 배포의 SH 공고 하나를 다시 쓴다. RSS에서 읽은 값만 가져오고, rentals.yaml 상세와 시세 비교는 이번 빌드에서 다시 붙인다.
@@ -213,21 +229,12 @@ export function carriedNotice(old) {
   if (!/^sh-\d{1,12}$/.test(id) || !title) return null;
   const { tier, type } = classifyRental({ title });
   if (tier === EXCLUDED) return null;
-  const periods = (Array.isArray(old.periods) ? old.periods : []).flatMap((period) => {
-    const start = isoDate(period?.start);
-    const end = isoDate(period?.end);
-    return start && end && start <= end ? [{
-      label: textOrNull(period.label) ?? '접수',
-      start,
-      end,
-      ...(isTime(period.startTime) ? { startTime: period.startTime } : {}),
-      ...(isTime(period.endTime) ? { endTime: period.endTime } : {}),
-    }] : [];
-  });
+  const periods = carriedPeriods(old.periods);
   const audienceText = textOrNull(old.audienceText);
   const factDate = (label) => (Array.isArray(old.facts) ? old.facts : []).find((fact) => fact?.label === label && isoDate(fact.value))?.value;
-  const correction = textOrNull(old.correction?.title) && isoDate(old.correction.date)
-    ? { title: textOrNull(old.correction.title), url: safeHttpUrl(old.correction.url), date: old.correction.date } : null;
+  const correction = carriedLink(old.correction);
+  const clearedLabels = (Array.isArray(old.clearedLabels) ? old.clearedLabels : []).filter((label) => /^(?:\d|[가-힣]{2,6})$/.test(label));
+  const updates = (Array.isArray(old.updates) ? old.updates : []).map(carriedLink).filter((link) => link?.url);
   return {
     id,
     agency: 'SH',
@@ -253,9 +260,14 @@ export function carriedNotice(old) {
     url: safeHttpUrl(old.url),
     sources: [],
     ...(correction ? { correction } : {}),
+    ...(clearedLabels.length ? { clearedLabels } : {}),
+    ...(updates.length ? { updates } : {}),
     ...(/^sh-\d{1,12}$/.test(old.replaces) ? { replaces: old.replaces } : {}),
   };
 }
+
+const labelsOf = (periods) => new Set(periods.flatMap((period) => period.label.replace(/순위$/, '').split('·')));
+const receiptLabels = (notice) => (notice.periods.length ? [...labelsOf(notice.periods)] : notice.clearedLabels ?? []);
 
 // 정정·변경 글이 가리키는 공고의 접수 기간을 지운다. 바뀐 일정은 새 글에서 확인하게 하고 주소도 새 글로 바꾼다
 const withoutPeriods = (notice, correction) => ({
@@ -266,24 +278,36 @@ const withoutPeriods = (notice, correction) => ({
   facts: notice.facts.filter((fact) => fact.label !== OPEN_START_FACT),
   url: correction.url ?? notice.url,
   correction,
+  // 지우기 전의 접수 이름. 뒤에 온 글이 일부 순위만 적었는지 견준다
+  ...(notice.periods.length ? { clearedLabels: [...labelsOf(notice.periods)] } : {}),
 });
 
-const labelsOf = (periods) => new Set(periods.flatMap((period) => period.label.replace(/순위$/, '').split('·')));
+// 접수와 상관없는 변경 글(발표일·서류·붙임파일·일부 단지 취소 등): 기간과 원문 주소는 두고 새 글의 주소만 붙인다
+const MAX_UPDATES = 5;
+const withUpdate = (notice, link) => (!link.url || notice.updates?.some((other) => other.url === link.url)
+  ? notice : { ...notice, updates: [...(notice.updates ?? []), link].slice(-MAX_UPDATES) });
 
-// 정정 안내의 기간이 앞 공고의 접수 이름을 모두 담는지. '방문접수 기간 변경'만 적은 글로 인터넷 기간까지 바꾸지 않는다
-function covers(periods, before) {
+// 새 글의 기간이 앞 공고의 접수 이름을 모두 담는지. '2순위만', '방문접수만' 다시 적은 글로 나머지 기간을 지우거나 바꾸지 않는다.
+// wanted: 앞 공고의 접수 이름. 모르면(없음, '접수'뿐) '접수'나 1순위, 순위 없는 인터넷 접수를 적은 글만 전체로 본다
+function covers(periods, wanted) {
+  if (periods.length === 0) return false;
   const labels = labelsOf(periods);
-  return periods.length > 0 && before.length > 0 && (labels.has('접수') || [...labelsOf(before)].every((label) => labels.has(label)));
+  if (wanted.length === 0 || (wanted.length === 1 && wanted[0] === '접수')) {
+    return labels.has('접수') || labels.has('1') || (labels.has('인터넷') && ![...labels].some((label) => /^\d/.test(label)));
+  }
+  return wanted.every((label) => labels.has(label)) || (wanted.length === 1 && labels.has('접수'));
 }
 
 const timeOf = (item) => Date.parse(item.pubDate) || 0;
+const postedOn = (item) => (timeOf(item) ? kstToday(new Date(timeOf(item))) : null);
 const olderFirst = (a, b) => timeOf(a) - timeOf(b) || Number(a.seq) - Number(b.seq);
 
 /**
  * 정정·변경·연기·취소 글을 앞 공고에 반영한다. entries는 [{ notice, order }](order는 items에서의 자리, RSS에 없는 공고는 -1), items는 오래된 글부터.
- * - 취소: 앞 공고를 뺀다(취소 글은 분류에서 이미 빠진다).
- * - 접수 기간을 확실히 읽은 정정공고: 그 글이 앞 공고를 대신한다(replaces). 안내 글이면 앞 공고의 기간만 바꾼다.
- * - 읽지 못했으면 앞 공고의 기간을 지우고 새 글로 잇는다(correction).
+ * - 모집 전체의 취소: 앞 공고를 뺀다(취소 글은 분류에서 이미 빠진다). 일부 단지만 취소한 글이면 주소만 붙인다.
+ * - 접수 기간을 확실히 읽었고 앞 공고의 접수 이름을 모두 담은 정정공고: 그 글이 앞 공고를 대신한다(replaces). 안내 글이면 앞 공고의 기간만 바꾼다.
+ * - 접수 일정을 바꿨는데 그렇게 읽지 못했으면 앞 공고의 기간을 지우고 새 글로 잇는다(correction).
+ * - 접수와 상관없는 변경이면 앞 공고는 그대로 두고 주소만 붙인다(updates).
  */
 function applyCorrections(entries, items) {
   let current = entries;
@@ -292,37 +316,51 @@ function applyCorrections(entries, items) {
     if (!kind) return;
     const id = `sh-${item.seq}`;
     const before = current.filter((entry) => entry.order < order && entry.notice.id !== id).map((entry) => entry.notice);
-    const targets = new Set(matchesTitle(item.title, before));
+    const targets = new Set(matchesTitle(item.title, before, { date: postedOn(item) }));
     if (targets.size === 0) return;
-    if (kind === 'cancel') {
-      current = current.filter((entry) => !targets.has(entry.notice));
-      return;
-    }
     const own = current.find((entry) => entry.notice.id === id);
     const { periods, noticeDate } = own?.notice ?? readSchedule(item);
-    const posted = timeOf(item) ? kstToday(new Date(timeOf(item))) : null;
-    const correction = { title: item.title, url: noticeUrl(item.link), date: [noticeDate, posted].filter(Boolean).sort().at(-1) ?? null };
-    const replaces = Boolean(own) && periods.length > 0 && !/안내/.test(item.title);
+    const link = { title: item.title, url: noticeUrl(item.link), date: [noticeDate, postedOn(item)].filter(Boolean).sort().at(-1) ?? null };
+    // 앞 빌드에서 이미 이 글을 반영해 기간을 지운 공고
+    const applied = (notice) => Boolean(notice.correction?.url) && notice.correction.url === link.url;
+    const covered = [...targets].every((notice) => !applied(notice) && covers(periods, receiptLabels(notice)));
+    const replaces = Boolean(own) && kind !== 'cancel' && covered && !/안내/.test(item.title);
     current = current.flatMap((entry) => {
+      const { notice } = entry;
       if (entry === own) {
         const last = [...targets].at(-1);
-        return replaces ? [{ ...entry, notice: { ...entry.notice, replaces: last.replaces ?? last.id } }] : [];
+        return replaces ? [{ ...entry, notice: { ...notice, replaces: last.replaces ?? last.id } }] : [];
       }
-      if (!targets.has(entry.notice)) return [entry];
+      if (!targets.has(notice) || applied(notice)) return [entry];
+      if (kind === 'cancel') return cancelsWhole(item.title, notice.title) ? [] : [{ ...entry, notice: withUpdate(notice, link) }];
       if (replaces) return [];
-      // 앞 빌드에서 이미 이 글을 반영한 공고
-      if (entry.notice.correction?.url && entry.notice.correction.url === correction.url) return [entry];
-      const cleared = withoutPeriods(entry.notice, correction);
-      return [{ ...entry, notice: covers(periods, entry.notice.periods) ? { ...cleared, periods, ...overall(periods) } : cleared }];
+      if (kind === 'note') return [{ ...entry, notice: withUpdate(notice, link) }];
+      const cleared = withoutPeriods(notice, link);
+      return [{ ...entry, notice: receiptLabels(notice).length && covers(periods, receiptLabels(notice)) ? { ...cleared, periods, ...overall(periods) } : cleared }];
     });
   });
   return current;
 }
 
 /**
+ * 같은 글을 고쳐 올린 경우: 제목에 정정·변경이 있는데 이전 배포의 접수 이름을 다 담지 못했으면(바뀐 순위만 남긴 글) 기간을 비운다.
+ * old는 이전 배포의 같은 공고(없으면 null). 처음 보는 정정 글도 뒤 순위만 적었으면 비운다.
+ */
+function checkEdited(notice, item, old, today) {
+  const kind = correctionKind(item.title);
+  if (!kind || notice.periods.length === 0 || (old && old.title === item.title && old.periods.length > 0)) return notice;
+  if (kind !== 'change' && !old) return notice;
+  if (covers(notice.periods, old ? receiptLabels(old) : [])) return notice;
+  const sameEdit = old?.correction?.title === item.title;
+  const link = { title: item.title, url: notice.url, date: sameEdit ? old.correction.date : (old ? today : postedOn(item) ?? today) };
+  return { ...withoutPeriods(notice, link), ...(old && receiptLabels(old).length ? { clearedLabels: receiptLabels(old) } : {}) };
+}
+
+/**
  * RSS 항목(없으면 null)과 이전 배포의 공고를 합친다.
  * - RSS는 최신 글만 오므로, RSS에 없는 이전 공고 중 접수가 안 끝난 것(기간을 모르면 공고일 45일 안)을 이어 싣는다(carried, lastSeen). RSS를 못 받았을 때도 같다.
- * - RSS에 있는 글은 RSS가 기준이다. 다만 제목이 바뀌어 분류에서 빠진 글은 사라지지 않게 이전 공고를 기간 없이 남긴다(취소면 뺀다).
+ * - RSS에 있는 글은 RSS가 기준이다. 다만 제목이 바뀌어 분류에서 빠진 글은 사라지지 않게 이전 공고를 남긴다(모집 취소면 뺀다).
+ *   접수와 상관없는 변경이면 기간도 두고, 아니면 기간을 비운다.
  * - 정정·변경·연기·취소 글은 앞 공고에 반영한다(applyCorrections).
  * previousAsOf: 이전 배포의 기준일(이어 온 공고를 마지막으로 확인한 날).
  * 반환 { notices, count, carried, excluded }
@@ -330,22 +368,26 @@ function applyCorrections(entries, items) {
 export function mergeShNotices({
   items, previous = [], previousAsOf = null, today,
 }) {
-  const sorted = [...(items ?? [])].sort(olderFirst);
-  const parsed = sorted.map(shNotice);
-  const entries = parsed.flatMap((notice, order) => (notice ? [{ notice, order }] : []));
-  const orderOf = new Map(sorted.map((item, order) => [`sh-${item.seq}`, order]));
-  const used = new Set(entries.map((entry) => entry.notice.id));
+  const olds = new Map();
   for (const raw of Array.isArray(previous) ? previous : []) {
     const old = carriedNotice(raw);
-    if (!old || used.has(old.id)) continue;
-    used.add(old.id);
-    const order = orderOf.get(old.id);
+    if (old && !olds.has(old.id)) olds.set(old.id, { old, lastSeen: isoDate(raw.lastSeen) ?? isoDate(previousAsOf) });
+  }
+  const sorted = [...(items ?? [])].sort(olderFirst);
+  const parsed = sorted.map(shNotice);
+  const entries = parsed.flatMap((notice, order) => (notice
+    ? [{ notice: checkEdited(notice, sorted[order], olds.get(notice.id)?.old ?? null, today), order }] : []));
+  const orderOf = new Map(sorted.map((item, order) => [`sh-${item.seq}`, order]));
+  const used = new Set(entries.map((entry) => entry.notice.id));
+  for (const [id, { old, lastSeen }] of olds) {
+    if (used.has(id)) continue;
+    const order = orderOf.get(id);
     const post = sorted[order];
-    if (!post) {
-      const lastSeen = isoDate(raw.lastSeen) ?? isoDate(previousAsOf);
-      entries.push({ notice: { ...old, carried: true, ...(lastSeen ? { lastSeen } : {}) }, order: -1 });
-    } else if (post.title !== old.title && correctionKind(post.title) !== 'cancel') {
-      entries.push({ notice: withoutPeriods(old, old.correction ?? { title: post.title, url: noticeUrl(post.link), date: today }), order });
+    if (!post) entries.push({ notice: { ...old, carried: true, ...(lastSeen ? { lastSeen } : {}) }, order: -1 });
+    else if (post.title !== old.title && !cancelsWhole(post.title, old.title)) {
+      const link = { title: post.title, url: noticeUrl(post.link), date: today };
+      const kept = ['note', 'cancel'].includes(correctionKind(post.title)) ? withUpdate(old, link) : withoutPeriods(old, old.correction ?? link);
+      entries.push({ notice: kept, order });
     }
   }
   const notices = applyCorrections(entries, sorted).map((entry) => entry.notice).filter((notice) => isOpen(notice, today));

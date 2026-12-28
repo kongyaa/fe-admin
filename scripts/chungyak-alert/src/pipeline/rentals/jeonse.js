@@ -90,7 +90,7 @@ export function createRentClient({
     let body;
     try {
       const response = await fetchWithRetry(fetch, `${RENT_URL}?${params}`, {}, {
-        kind: 'aptrent', retries: 1, timeoutMs: Math.max(1000, Math.min(TIMEOUT_MS, left)), sleep,
+        kind: 'aptrent', retries: 1, timeoutMs: Math.floor(Math.max(1000, Math.min(TIMEOUT_MS, left))), sleep,
       });
       body = await response.text();
     } catch (error) {

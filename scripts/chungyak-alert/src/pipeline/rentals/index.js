@@ -3,7 +3,7 @@ import {
 } from '../../util.js';
 import { FOLDED, MAIN, applySize } from './classify.js';
 import { attachJeonse } from './jeonse.js';
-import { collectMyhome } from './myhome.js';
+import { carryMyhome, collectMyhome } from './myhome.js';
 import { applyDetail } from './rentals-yaml.js';
 import {
   decodeFeed, fetchShFeed, keepPrevious, mergeShNotices, parseFeed,
@@ -59,12 +59,13 @@ function failedRentals({ today, projects, previous, kind }) {
     }
   };
   const notices = attempt(() => keepPrevious({ previous, today }));
+  const lh = notices.filter((notice) => notice.id.startsWith('myhome-')).length;
   return {
     asOf: today,
     sources: {
-      sh: { count: 0, carried: notices.length, skipped: kind },
+      sh: { count: 0, carried: notices.length - lh, skipped: kind },
       myhome: {
-        checked: 0, count: 0, skipped: kind, failed: ['서울', '하남'],
+        checked: 0, count: 0, carried: lh, skipped: kind, failed: ['서울', '하남'],
       },
       jeonse: {
         complexes: 0, compared: 0, calls: 0, seconds: 0, skipped: kind, errors: [],
@@ -93,8 +94,12 @@ export async function collectRentals({
     const myhome = await collectMyhome({
       fetch, key, today, sleep, ...(now ? { now } : {}),
     });
+    // 마이홈이 실패하면 확인하지 못한 지역의 공고는 이전 배포 것을 이어 싣는다
+    const carriedLh = carryMyhome({
+      previous, today, failed: myhome.failed, seen: myhome.seen,
+    });
     const bySeq = new Map((details?.notices ?? []).map((detail) => [`sh-${detail.seq}`, detail]));
-    const sized = [...merged.notices, ...myhome.notices].map((notice) => {
+    const sized = [...merged.notices, ...myhome.notices, ...carriedLh].map((notice) => {
       const detailed = applyDetail(notice, bySeq.get(notice.id) ?? bySeq.get(notice.replaces));
       return { ...detailed, ...applySize(detailed) };
     }).sort(compareNotices);
@@ -106,7 +111,9 @@ export async function collectRentals({
         asOf: today,
         sources: {
           sh: { count: merged.count, carried: merged.carried, skipped: feed.skipped },
-          myhome: { checked: myhome.checked, count: myhome.notices.length, skipped: myhome.skipped, failed: myhome.failed },
+          myhome: {
+            checked: myhome.checked, count: myhome.notices.length, carried: carriedLh.length, skipped: myhome.skipped, failed: myhome.failed,
+          },
           jeonse: jeonse.stats,
           excluded: merged.excluded + myhome.excluded,
         },
@@ -166,7 +173,7 @@ export function rentalsLine(rentals) {
   const skips = [['sh', sh.skipped], ['myhome', myhome.skipped], ['jeonse', jeonse.skipped]].filter(([, kind]) => kind);
   const kinds = [...new Set([...skips.map(([, kind]) => kind).filter((kind) => !EXPECTED_SKIPS.has(kind)), ...jeonse.errors])];
   const count = (tier) => rentals.notices.filter((notice) => notice.tier === tier).length;
-  return `map rentals sh=${sh.count} carried=${sh.carried} myhome=${myhome.count} main=${count(MAIN)} folded=${count(FOLDED)}`
+  return `map rentals sh=${sh.count} carried=${sh.carried} myhome=${myhome.count}${myhome.carried ? ` myhome_carried=${myhome.carried}` : ''} main=${count(MAIN)} folded=${count(FOLDED)}`
     + ` excluded=${excluded} jeonse=${jeonse.compared}/${jeonse.complexes} calls=${jeonse.calls} sec=${jeonse.seconds} errors=${kinds.length}`
     + `${kinds.length ? ` kinds=${kinds.join(',')}` : ''}`
     + `${skips.length ? ` skipped=${skips.map(([name, kind]) => `${name}:${kind}`).join(',')}` : ''}`;

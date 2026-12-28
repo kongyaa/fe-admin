@@ -142,6 +142,17 @@ test('분류: 먼저 보여 줄 유형, 접는 유형, 빼는 글', () => {
   // 임대인 분양전환, 미분양 매입임대, 토지임대부 사회주택
   assert.equal(of('미분양 매입임대주택 입주자 모집공고'), 'folded|매입임대');
   assert.equal(of('토지임대부 사회주택 입주자 모집공고'), 'folded|사회주택');
+  // 괄호 안의 설명이나 함께 모집하는 우선공급 때문에 빠지지 않는다
+  for (const [title, expected] of [
+    ['2025년 1차 국민임대주택 입주자 모집공고(우선공급, 일반공급)', 'main|국민임대'],
+    ['제53차 장기전세주택(우선공급·일반공급) 입주자 모집공고', 'main|장기전세'],
+    ['2026년 1차 행복주택 입주자 모집공고(우선공급 포함)', 'main|행복주택'],
+    ['2026년 1차 국민임대주택 입주자 모집공고(신규단지: 고덕강일 분양·임대 혼합단지)', 'main|국민임대'],
+    ['2026년 1차 장기전세주택 입주자 모집공고(공공분양 단지 내 임대)', 'main|장기전세'],
+    ['2026년 국민임대주택 예비입주자 모집공고(창업지원주택 포함)', 'main|국민임대'],
+    ['2026년 1차 청년 매입임대주택 입주자 모집공고(일자리 연계형)', 'folded|청년 매입임대'],
+    ['2026년 고령자 매입임대주택(공공모집) 입주자 모집공고', 'folded|매입임대'],
+  ]) assert.equal(of(title), expected, title);
   for (const title of [
     '제49차 장기전세주택(2025.12.15.공고) 예비 6차 입주대상자 발표',
     '2026년 하반기 일반 매입임대주택 입주대기자 선정결과 발표',
@@ -167,6 +178,13 @@ test('분류: 먼저 보여 줄 유형, 접는 유형, 빼는 글', () => {
     '행복주택 잔여세대 선착순 계약 결과 안내',
     '[취소] 2026년 3차 행복주택 입주자 모집공고',
     '2026년 3차 행복주택 입주자 모집공고 취소 안내',
+    '2026년 1차 국민임대주택 예비입주자 모집 공고 (다자녀 우선공급)',
+    '제52차 장기전세주택 입주자 모집공고 (1순위 청약접수 결과)',
+    '제52차 장기전세주택 입주자 모집공고 [청약 경쟁률]',
+    '제52차 장기전세주택 입주자 모집공고(2026.12.21.) 관련 자주 묻는 질문',
+    '제52차 장기전세주택 입주자 모집공고 FAQ',
+    '제52차 장기전세주택 입주자 모집공고(2026.12.21.) 주택공개 일정',
+    '2026년 3차 행복주택 입주자 모집공고 관련 청약 유의사항 안내',
   ]) assert.equal(of(title), 'excluded|null', title);
   // 유형 값이 있으면(마이홈) 유형을 먼저 본다
   assert.equal(of('[서울지역본부] 비분양전환형 든든전세주택 입주자 모집공고', '매입임대'), 'folded|매입임대');
@@ -296,10 +314,25 @@ test('고치는 글의 종류와 가리키는 공고', () => {
     ['제61차 장기전세주택 입주자 모집공고 취소 안내', 'cancel'],
     ['[취소공고] 제61차 장기전세주택 입주자 모집공고', 'cancel'],
     ['제61차 장기전세주택 입주자 모집 취소', 'cancel'],
-    ['제61차 장기전세주택 일부 단지 공급 취소 안내', 'change'],
+    ['제61차 장기전세주택 일부 단지 공급 취소 안내', 'note'],
+    ['제61차 장기전세주택 입주자 모집공고 중 고덕강일 공급 취소 안내', 'note'],
+    ['제61차 장기전세주택 입주자 모집공고(2026.12.21. 공고) 중 ○○단지 모집 취소 안내', 'note'],
+    ['제61차 장기전세주택 입주자 모집공고 공급세대 변경(취소) 안내', 'note'],
+    ['제61차 장기전세주택 서류심사대상자 서류제출 기간 변경 안내', 'note'],
+    ['제61차 장기전세주택 입주자 모집공고 붙임파일 변경 안내', 'note'],
+    ['제61차 장기전세주택 입주자 모집공고 관련 소득기준 변경 안내', 'note'],
+    ['제61차 장기전세주택 입주자 모집공고 관련 인터넷청약 취소 방법 안내', 'note'],
+    [`${TITLE} (당첨자 발표일 변경)`, 'note'],
+    [`${TITLE} (접수기간 변경)`, 'change'],
+    ['제61차 장기전세주택 청약접수 및 당첨자 발표 일정 변경', 'change'],
+    ['제61차 장기전세주택 공급일정 변경 안내', 'change'],
+    ['제61차 장기전세주택 입주자 모집공고문 오기 정정 안내', 'change'],
+    ['[정정공고] 제61차 장기전세주택 입주자 모집공고 소득기준', 'change'],
+    ['제9차 장기전세주택2(미리내집) 공급 철회 안내', 'cancel'],
+    ['제61차 장기전세주택 당첨 취소자 공고', null],
     ['행복주택 계약취소세대 입주자 모집공고', null],
     ['제61차 장기전세주택 예비 2차 입주대상자 발표(수정)', null],
-    ['제61차 장기전세주택 당첨자 발표일 변경 안내', 'change'],
+    ['제61차 장기전세주택 당첨자 발표일 변경 안내', 'note'],
   ]) assert.equal(correctionKind(title), kind, title);
   const notices = [TITLE, '제62차 장기전세주택 입주자 모집공고', '2026년 3차 행복주택 입주자 모집공고', '2025년 3차 행복주택 입주자 모집공고', '제9차 장기전세주택2(미리내집) 입주자 모집 공고(2026. 12. 21.)']
     .map((title) => ({ title, type: classifyRental({ title }).type }));
@@ -309,11 +342,67 @@ test('고치는 글의 종류와 가리키는 공고', () => {
     ['제61차 장기전세주택 접수기간 변경 안내', [0]],
     ['장기전세주택 제61차 모집 일정 변경', [0]],
     ['2026년 제3차 행복주택 청약접수 연기 안내', [2]],
-    ['3차 행복주택 모집 일정 변경', [2, 3]], // 연도를 모르면 둘 다 확인하게 한다
+    ['3차 행복주택 모집 일정 변경', []], // 올린 날을 모르면 어느 해 것인지 짐작하지 않는다
+    ['제61차 장기전세주택 잔여세대 입주자 모집공고 정정', []], // 따로 낸 공고
     ['제9차 장기전세주택2 접수기간 변경 안내', [4]],
     ['제63차 장기전세주택 접수기간 변경 안내', []],
     ['국민임대주택 접수기간 변경 안내', []],
   ]) assert.deepEqual(matchesTitle(title, notices).map((notice) => notices.indexOf(notice)), expected, title);
+  // 연도 없는 글은 120일 안에 낸 공고의 접수 일정을 바꿀 때만 잇는다
+  const dated = [{ title: '2026년 3차 행복주택 입주자 모집공고', type: '행복주택', noticeDate: '2026-12-23' }, { title: '2025년 3차 행복주택 입주자 모집공고', type: '행복주택', noticeDate: '2025-12-20' }];
+  const yearless = (title, date) => matchesTitle(title, dated, { date }).map((notice) => dated.indexOf(notice));
+  assert.deepEqual(yearless('3차 행복주택 모집 일정 변경', '2026-12-28'), [0]);
+  assert.deepEqual(yearless('3차 행복주택 모집 일정 변경', '2027-08-01'), []);
+  assert.deepEqual(yearless('3차 행복주택 예비입주자 계약일정 변경 안내', '2026-12-28'), []);
+  assert.deepEqual(yearless('2025년 3차 행복주택 청약접수 연기 안내', '2026-12-28'), [1]);
+});
+
+test('접수와 상관없는 변경, 일부 취소: 기간과 원문 주소는 그대로 두고 새 글의 주소만 붙인다', () => {
+  const { notices: previous } = mergeShNotices({ items: itemsOf(LEASE_ITEM), today });
+  for (const title of [
+    '제61차 장기전세주택 당첨자 발표일 변경 안내', '제61차 장기전세주택 서류심사대상자 서류제출 기간 변경 안내', '제61차 장기전세주택 입주자 모집공고 붙임파일 변경 안내',
+    '제61차 장기전세주택 입주자 모집공고 관련 소득기준 변경 안내', '제61차 장기전세주택 입주자 모집공고 관련 인터넷청약 취소 방법 안내',
+    '제61차 장기전세주택 입주자 모집공고 중 고덕강일 공급 취소 안내', '제61차 장기전세주택 입주자 모집공고 공급세대 변경(취소) 안내', '제61차 장기전세주택 고덕강일 모집 취소',
+  ]) {
+    const note = post(title, '■ 당첨자 발표: 2027. 7. 23.(금)');
+    const carried = mergeShNotices({ items: itemsOf(note), previous, previousAsOf: '2026-12-28', today });
+    const again = mergeShNotices({ items: itemsOf(note), previous: carried.notices, previousAsOf: today, today });
+    for (const { notices } of [mergeShNotices({ items: itemsOf(LEASE_ITEM, note), today }), carried, again]) {
+      assert.deepEqual(notices.map((n) => [n.id, n.periods.length, n.url, n.correction, n.updates]), [
+        ['sh-900001', 3, URL_OF(900001), undefined, [{ title, url: URL_OF(900050), date: '2026-12-24' }]],
+      ], title);
+    }
+  }
+  // 다른 해의 같은 차수, 이름이 넓은 취소 글은 잇지 않는다
+  for (const title of ['7차 행복주택 예비입주자 계약일정 변경 안내', '2025년 7차 행복주택 청약접수 연기 안내', '행복주택 입주자 모집공고 취소 안내']) {
+    const [happy] = mergeShNotices({ items: itemsOf(HAPPY_ITEM, post(title)), today }).notices;
+    assert.deepEqual([happy.id, happy.periods.length, happy.correction, happy.updates], ['sh-900002', 2, undefined, undefined], title);
+  }
+});
+
+test('바뀐 순위만 적은 정정공고는 앞 공고를 대신하지 않고, 여러 번 고쳐도 빠진 순위를 숨기지 않는다', () => {
+  const partial = post(`[정정공고] ${TITLE}`, '■ 정정사항: 2순위 청약일 정정', '○ [2순위] 2027. 1. 20.(수) 10:00 ~ 17:00');
+  const first = { ...partial, lines: ['○ [1순위] 2027. 1. 21.(목) ~ 1. 22.(금)'] };
+  const full = { ...LEASE_ITEM, seq: '900051', title: `[정정공고] ${TITLE}`, pubDate: 'Mon, 28 Dec 2026 02:00:00 GMT' };
+  for (const item of [partial, first]) {
+    const { notices } = mergeShNotices({ items: itemsOf(LEASE_ITEM, item), today });
+    assert.deepEqual(notices.map((n) => [n.id, n.periods, n.correction?.url]), [['sh-900001', [], URL_OF(900050)]]);
+    // 다음 빌드에 다시 1순위만 적은 글이 와도 비워 두고, 전체를 적은 글이 오면 바꾼다
+    const next = mergeShNotices({ items: itemsOf({ ...first, seq: '900051', pubDate: full.pubDate }), previous: notices, today });
+    assert.deepEqual(next.notices.map((n) => [n.id, n.periods, n.correction?.url]), [['sh-900001', [], URL_OF(900051)]]);
+    assert.deepEqual(mergeShNotices({ items: itemsOf(full), previous: notices, today }).notices.map((n) => [n.id, n.periods.length]), [['sh-900051', 3]]);
+  }
+  // 같은 글을 고쳐 바뀐 순위만 남긴 경우. 다음 빌드에도 비워 둔다
+  const { notices: previous } = mergeShNotices({ items: itemsOf(LEASE_ITEM), today });
+  const edited = { ...LEASE_ITEM, title: `[정정] ${TITLE}`, lines: first.lines };
+  const once = mergeShNotices({ items: itemsOf(edited), previous, today }).notices;
+  const twice = mergeShNotices({ items: itemsOf(edited), previous: once, today: '2026-12-30' }).notices;
+  for (const notices of [once, twice]) assert.deepEqual(notices.map((n) => [n.id, n.periods, n.correction]), [['sh-900001', [], { title: edited.title, url: URL_OF(900001), date: today }]]);
+  // 전체를 다시 적었으면 그대로 읽는다
+  assert.equal(mergeShNotices({ items: itemsOf({ ...LEASE_ITEM, title: edited.title }), previous, today }).notices[0].periods.length, 3);
+  // 잔여세대 재공고는 따로 낸 공고다
+  const leftover = post('제61차 장기전세주택 입주자 모집 재공고(잔여세대)', '■ 접수기간: 2027. 2. 1.(월) ~ 2. 2.(화)');
+  assert.deepEqual(mergeShNotices({ items: itemsOf(LEASE_ITEM, leftover), today }).notices.map((n) => [n.id, n.periods.length]).sort(), [['sh-900001', 3], ['sh-900050', 1]]);
 });
 
 test('정정·변경 안내 글: 앞 공고의 기간을 지우고 새 글로 잇는다', () => {
@@ -340,7 +429,11 @@ test('정정·변경 안내 글: 앞 공고의 기간을 지우고 새 글로 �
 test('정정·변경 글에서 접수 기간을 확실히 읽었으면 그 기간을 쓴다', () => {
   const change = (...lines) => post('제61차 장기전세주택 접수기간 변경 안내', ...lines);
   const after = (item) => mergeShNotices({ items: itemsOf(LEASE_ITEM, item), today }).notices.map((n) => [n.id, n.periods.map((p) => [p.label, p.start, p.end])]);
-  assert.deepEqual(after(change('■ 접수기간 : 2027. 1. 25.(월) ~ 1. 27.(수)')), [['sh-900001', [['접수', '2027-01-25', '2027-01-27']]]]);
+  const MOVED = ['○ [1순위] 2027. 1. 25.(월) ~ 1. 26.(화)', '○ [2순위] 2027. 1. 27.(수) 10:00 ~ 17:00', '○ [3·4순위] 2027. 1. 28.(목) 10:00 ~ 17:00'];
+  const PERIODS = [['1순위', '2027-01-25', '2027-01-26'], ['2순위', '2027-01-27', '2027-01-27'], ['3·4순위', '2027-01-28', '2027-01-28']];
+  assert.deepEqual(after(change(...MOVED)), [['sh-900001', PERIODS]]);
+  // 순위 없이 '접수기간'만 적으면 어느 순위인지 모른다
+  assert.deepEqual(after(change('■ 접수기간 : 2027. 1. 25.(월) ~ 1. 27.(수)')), [['sh-900001', []]]);
   // 일부 순위만 적은 글로 나머지 순위를 바꾸지 않는다
   const partial = change('■ 2순위 접수기간 : 2027. 1. 25.(월) ~ 1. 27.(수)');
   assert.deepEqual(after(partial), [['sh-900001', []]]);
@@ -349,7 +442,7 @@ test('정정·변경 글에서 접수 기간을 확실히 읽었으면 그 기�
   // 앞뒤 일정을 함께 적은 글은 어느 쪽인지 정하지 않는다
   assert.deepEqual(after(change('■ 접수기간', '(당초) 2027. 1. 14. ~ 1. 15.', '(변경) 2027. 1. 25. ~ 1. 27.')), [['sh-900001', []]]);
   // 전체를 다시 올린 정정공고는 그 글이 대신한다
-  assert.deepEqual(after({ ...post(`[정정공고] ${TITLE}`), lines: ['■ 접수기간 : 2027. 1. 25.(월) ~ 1. 27.(수)'] }), [['sh-900050', [['접수', '2027-01-25', '2027-01-27']]]]);
+  assert.deepEqual(after({ ...post(`[정정공고] ${TITLE}`), lines: MOVED }), [['sh-900050', PERIODS]]);
 });
 
 test('취소 공고: 앞 공고와 취소 글이 모두 빠진다', () => {

@@ -4,7 +4,7 @@ import {
   REASONS, attachJeonse, compareJeonse, createRentClient, parseRentXml,
 } from '../src/pipeline/rentals/jeonse.js';
 import {
-  collectMyhome, groupMyhome, parseMyhome, regionOf, toManwon, toWholeManwon,
+  carryMyhome, collectMyhome, groupMyhome, parseMyhome, regionOf, toManwon, toWholeManwon,
 } from '../src/pipeline/rentals/myhome.js';
 import {
   myhomeBody, myhomeRow, rentItem, rentXml,
@@ -107,7 +107,7 @@ test('마이홈 실패: 403, 게이트웨이, 형식 오류, 한쪽만 성공', 
     fetch: async (url) => respond(new URL(url).searchParams), key, today, sleep,
   });
   const empty = {
-    notices: [], checked: 0, excluded: 0, failed: ['서울', '하남'],
+    notices: [], checked: 0, excluded: 0, failed: ['서울', '하남'], seen: [],
   };
   assert.deepEqual(await run(() => new Response('Forbidden', { status: 403 })), { ...empty, skipped: 'myhome_not_approved' });
   assert.deepEqual(await run(() => new Response('', { status: 401 })), { ...empty, skipped: 'myhome_not_approved' });
@@ -338,4 +338,59 @@ test('전세 비교: 앞의 구가 느려도 마지막 구까지 시간을 나�
   assert.deepEqual(stats, {
     complexes: 3, compared: 2, calls: 14, seconds: 46, skipped: null, errors: ['aptrent_budget'],
   });
+});
+
+test('시간 한도: 남은 시간이 소수여도 정수로 넘긴다(AbortSignal.timeout은 정수만 받는다)', async () => {
+  // 7개 구로 나누면 몫이 12857.14…ms다
+  const districts = ['강서구', '마포구', '성동구', '강동구', '서초구', '송파구', '강북구'];
+  let clock = 0.5;
+  const { stats } = await attachJeonse([lease(districts.map((district) => complex(district, '가상동', [59, 50000])))], {
+    fetch: async () => {
+      clock += 2500.25;
+      return new Response(rentXml([rentItem()]));
+    },
+    key, today, sleep, now: () => clock,
+  });
+  assert.ok(stats.calls > 30);
+  assert.deepEqual(stats.errors, ['aptrent_budget']);
+  let left = 0;
+  const { checked, failed } = await collectMyhome({
+    fetch: async (url) => {
+      left += 20000.4;
+      return new Response(myhomeBody(new URL(url).searchParams.get('brtcCode') === '11' ? [] : [myhomeRow()]));
+    },
+    key, today, sleep, now: () => left,
+  });
+  assert.deepEqual([checked, failed], [1, []]);
+});
+
+test('마이홈 이어 싣기: 확인하지 못한 지역의 열린 공고만, 이번에 나온 공고는 되살리지 않는다', () => {
+  const rows = [
+    myhomeRow(),
+    myhomeRow({ pblancId: '1', brtcNm: '서울특별시', signguNm: '강서구' }),
+    myhomeRow({ pblancId: '2', beginDe: '20261221', endDe: '20261228' }),
+  ];
+  const previous = { asOf: '2026-12-28', notices: JSON.parse(JSON.stringify(groupMyhome(rows).notices)) };
+  const carry = (failed, extra = {}) => carryMyhome({
+    previous, today, failed, ...extra,
+  });
+  assert.deepEqual(carry(['서울', '하남']).map((n) => [n.id, n.region, n.carried, n.lastSeen]).sort(), [['myhome-1', '서울', true, '2026-12-28'], ['myhome-500', '하남', true, '2026-12-28']]);
+  assert.deepEqual(carry(['하남']).map((n) => n.id), ['myhome-500']);
+  assert.deepEqual(carry([]), []);
+  // 값은 그대로다. 두 번 이어도 마지막으로 확인한 날은 바뀌지 않는다
+  const { carried, lastSeen, ...same } = carry(['하남'])[0];
+  assert.deepEqual([carried, lastSeen, same], [true, '2026-12-28', previous.notices.find((n) => n.id === 'myhome-500')]);
+  assert.equal(carryMyhome({ previous: { asOf: today, notices: carry(['하남']) }, today, failed: ['하남'] })[0].lastSeen, '2026-12-28');
+  // 읽은 쪽에 나온 공고: 정정으로 바뀐 앞 공고, 취소된 공고
+  const { seen } = groupMyhome([myhomeRow({ pblancId: '501', sttusNm: '정정공고', beforePblancId: '500' }), myhomeRow({ pblancId: '1', sttusNm: '취소공고' })]);
+  assert.deepEqual(carry(['서울', '하남'], { seen }), []);
+  // 접수가 끝나면 빠진다
+  assert.deepEqual(carryMyhome({ previous, today: '2027-01-08', failed: ['서울', '하남'] }), []);
+  // 꼴이 다른 자료
+  const good = previous.notices.find((n) => n.id === 'myhome-500');
+  for (const bad of [undefined, null, {}, { notices: 'x' }, { notices: [null, 3, { ...good, id: 'myhome-"><' }, { ...good, id: 'sh-1' }, { ...good, region: '성남' }, { ...good, title: '' }] }]) {
+    assert.deepEqual(carryMyhome({ previous: bad, today, failed: ['서울', '하남'] }), []);
+  }
+  const [odd] = carryMyhome({ previous: { notices: [{ ...good, url: 'javascript:alert(1)', complexes: [null, { name: '가', units: [{ deposit: 'x', rent: 3 }] }], sources: 3, audience: ['x'] }] }, today, failed: ['하남'] });
+  assert.deepEqual([odd.url, odd.complexes[0].units[0].deposit, odd.complexes[0].units[0].rent, odd.sources, odd.audience], [null, null, 3, [], []]);
 });
