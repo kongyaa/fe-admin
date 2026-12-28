@@ -679,6 +679,7 @@ button.watch-cell { cursor: pointer; text-align: left; font: inherit; }
 .rent-list { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
 .rent-list h3, .rent-hanam h3 { font-size: 1.375rem; }
 .rlist { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.rlist + h3 { margin-top: 8px; }
 .ritem {
   display: flex; flex-direction: column; gap: 4px; width: 100%; text-align: left; padding: 14px 16px; cursor: pointer;
   background: var(--paper); border: 1px solid var(--ink);

@@ -1883,10 +1883,10 @@ export function rentRange(period, dow = false) {
 
 const isRank = (p) => /순위/.test(p?.label ?? '');
 
-/** 목록 줄의 접수일: 지금(또는 다음) 기간. 순위별이면 순위까지 '1순위 1/14~1/15'. 일정을 모르면 '접수일은 공고문 확인' */
+/** 목록 줄의 접수일: 지금(또는 다음) 기간. 순위별이면 순위까지 '1순위 1/14~1/15'. 일정을 모르면 공고일 '공고 12/18' */
 export function rentWhen(n, today) {
   const { period } = rentPhase(n, today);
-  if (!period) return '접수일은 공고문 확인';
+  if (!period) return n.noticeDate ? `공고 ${md(n.noticeDate)}` : '접수일 모름';
   return `${isRank(period) ? `${period.label} ` : ''}${rentRange(period)}`;
 }
 
