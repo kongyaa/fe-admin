@@ -1,7 +1,7 @@
 import { resolveAddress } from '../../sgg-codes.js';
 import { collectTagNames, formatTagNames } from '../../sources/molit.js';
 import {
-  AppError, completeMonths, defaultSleep, fetchWithRetry, median, parseNumber, safeError,
+  AppError, addDays, completeMonths, defaultSleep, fetchWithRetry, median, normalizeDate, parseNumber, safeError,
 } from '../../util.js';
 import { monthsPeriod } from '../block-performance.js';
 
@@ -19,8 +19,20 @@ export const MIN_DONG = { trades: 10, complexes: 2 };
 export const MIN_DISTRICT = { trades: 20, complexes: 3 };
 export const MAX_COMPLEX_NAMES = 5;
 export const BUDGET_MS = 90 * 1000;
-export const MAX_NETWORK_FAILURES = 2;
+// 비교 규칙(기간·면적·준공·건수 기준, 중간값 계산)의 판. 규칙을 바꾸면 올린다: 다른 판으로 계산한 이전 비교는 이어 쓰지 않는다
+export const RULE_VERSION = 1;
+// 이번에 조회하지 못한 구는 이전 배포의 비교를 이만큼까지 이어 쓴다(처음 계산한 날부터)
+export const MAX_CARRY_DAYS = 31;
+export const CONCURRENCY = 3;
+// 마지막 성공(없으면 시작) 뒤로 실패만 이만큼(재시도 포함) 두 구 이상에서 이어졌고 10초가 넘었으면 서비스가 멈춘 것으로 본다.
+// 바로 끊기는 실패는 시간을 쓰지 않으므로, 잠깐 끊긴 것 때문에 나머지 구를 포기하지 않는다
+export const DOWN_FAILURES = 6;
+export const DOWN_MS = 10000;
+const RETRIES = 1;
+const BACKOFF_MS = 500;
 const TIMEOUT_MS = 10000;
+// 남은 시간이 이보다 짧으면 부르지 않는다
+const MIN_TIMEOUT_MS = 1000;
 const NUM_OF_ROWS = 1000;
 const MAX_PAGES = 20;
 
@@ -60,8 +72,10 @@ export function parseRentXml(xml) {
 }
 
 /**
- * 전월세 조회(구·달마다 한 번만). 시간 예산(90초)을 넘기거나 연결 실패가 두 번이면 그 뒤로는 부르지 않는다.
+ * 전월세 조회(구·달마다 한 번만). 구는 차례로, 한 구의 달은 3개까지 함께 받는다. 시간 예산(90초)을 넘기지 않는다.
  * 남은 예산은 남은 구끼리 고르게 나눠, 앞의 구가 느려도 마지막 구까지 차례가 온다(prefetch).
+ * 응답 본문이 멈추거나 끊겨도 요청 실패와 똑같이 한 번 다시 받는다. 한 달을 못 받으면 그 구만 비우고,
+ * 성공 없이 실패만 이어지면(서비스가 멈춤) 그 뒤로는 부르지 않는다. calls는 다시 받은 것까지 센 실제 요청 수다.
  * 활용신청 전(401·403, 게이트웨이 20·30)이나 응답 형식이 다르면 바로 멈춘다. 오류는 종류만 남긴다.
  */
 export function createRentClient({
@@ -71,7 +85,9 @@ export function createRentClient({
   const errors = new Set();
   const tagNames = new Set();
   let calls = 0;
-  let networkFailures = 0;
+  let failures = 0;
+  let answeredAt = null;
+  const failedCodes = new Set();
   let stopped = false;
   let startedAt = null;
 
@@ -80,24 +96,50 @@ export function createRentClient({
     return startedAt + budgetMs - now();
   };
 
+  // 요청 하나를 본문까지 받는다(실패하면 한 번 더)
+  async function request(url, lawdCode, deadline) {
+    let failed = null;
+    for (let attempt = 0; ; attempt += 1) {
+      const left = Math.min(timeLeft(), deadline - now());
+      if (left < MIN_TIMEOUT_MS) throw new AppError(failed ?? 'aptrent_budget');
+      const timeoutMs = Math.floor(Math.min(TIMEOUT_MS, left));
+      let retryAfter = 0;
+      calls += 1;
+      try {
+        const response = await fetchWithRetry(async (...args) => {
+          const answer = await fetch(...args);
+          retryAfter = Number(answer.headers?.get?.('retry-after')) || 0;
+          if (!answer.ok) return answer;
+          const body = await answer.text();
+          return { ok: true, status: answer.status, text: async () => body };
+        }, url, {}, {
+          kind: 'aptrent', retries: 0, timeoutMs, sleep,
+        });
+        failures = 0;
+        answeredAt = now();
+        failedCodes.clear();
+        return await response.text();
+      } catch (error) {
+        const kind = safeError(error);
+        if (['aptrent_http_401', 'aptrent_http_403'].includes(kind)) throw new AppError('aptrent_not_approved');
+        if (!/^aptrent_(?:network|timeout|http_(?:429|5\d\d))$/.test(kind)) throw error;
+        // 남은 시간에 맞춰 줄인 제한에 걸린 첫 시도는 서비스 탓인지 알 수 없다
+        if (kind === 'aptrent_timeout' && attempt === 0 && timeoutMs < TIMEOUT_MS) throw new AppError('aptrent_budget');
+        failed = kind;
+        failures += 1;
+        failedCodes.add(lawdCode);
+        if (failures >= DOWN_FAILURES && failedCodes.size > 1 && now() - (answeredAt ?? startedAt) >= DOWN_MS) stopped = true;
+        if (stopped || attempt >= RETRIES) throw error;
+      }
+      await sleep(Math.max(BACKOFF_MS * 2 ** attempt, Math.min(retryAfter * 1000, TIMEOUT_MS)));
+    }
+  }
+
   async function fetchPage(lawdCode, dealYm, pageNo, deadline) {
-    const left = Math.min(timeLeft(), deadline - now());
-    if (left <= 0) throw new AppError('aptrent_budget');
-    calls += 1;
     const params = new URLSearchParams({
       serviceKey: key, LAWD_CD: lawdCode, DEAL_YMD: dealYm, numOfRows: String(NUM_OF_ROWS), pageNo: String(pageNo),
     });
-    let body;
-    try {
-      const response = await fetchWithRetry(fetch, `${RENT_URL}?${params}`, {}, {
-        kind: 'aptrent', retries: 1, timeoutMs: Math.floor(Math.max(1000, Math.min(TIMEOUT_MS, left))), sleep,
-      });
-      body = await response.text();
-    } catch (error) {
-      if (['aptrent_http_401', 'aptrent_http_403'].includes(error?.kind)) throw new AppError('aptrent_not_approved');
-      if (error instanceof AppError) throw error;
-      throw new AppError(error?.name === 'TimeoutError' ? 'aptrent_timeout' : 'aptrent_network');
-    }
+    const body = await request(`${RENT_URL}?${params}`, lawdCode, deadline);
     collectTagNames(body, tagNames);
     const page = parseRentXml(body);
     if (!page.resultCode) {
@@ -124,29 +166,28 @@ export function createRentClient({
     throw new AppError('aptrent_page_limit');
   }
 
-  // 여러 달의 거래. 한 달이라도 못 받으면 null(일부 달만으로 중간값을 내지 않는다).
+  // 여러 달의 거래. 한 달이라도 못 받으면 null(일부 달만으로 중간값을 내지 않는다). 못 받은 달이 나오면 그 구의 나머지 달은 부르지 않는다
   async function getTrades(lawdCode, months, deadline = Infinity) {
-    const all = [];
-    for (const dealYm of months) {
-      const cacheKey = `${lawdCode}-${dealYm}`;
-      if (!cache.has(cacheKey)) {
-        if (stopped) return null;
+    const keyOf = (dealYm) => `${lawdCode}-${dealYm}`;
+    const failed = () => months.some((dealYm) => cache.get(keyOf(dealYm)) === null);
+    const queue = months.filter((dealYm) => !cache.has(keyOf(dealYm)));
+    const worker = async () => {
+      while (queue.length > 0 && !stopped && !failed()) {
+        const dealYm = queue.shift();
         try {
-          cache.set(cacheKey, await fetchMonth(lawdCode, dealYm, deadline));
+          cache.set(keyOf(dealYm), await fetchMonth(lawdCode, dealYm, deadline));
         } catch (error) {
           const kind = safeError(error);
           errors.add(kind);
-          cache.set(cacheKey, null);
-          if (kind === 'aptrent_network' || kind === 'aptrent_timeout') networkFailures += 1;
+          cache.set(keyOf(dealYm), null);
           // 이 구의 몫만 다 썼으면 다음 구는 계속한다
-          if (networkFailures >= MAX_NETWORK_FAILURES || ['aptrent_not_approved', 'aptrent_parse'].includes(kind) || timeLeft() <= 0) stopped = true;
+          if (['aptrent_not_approved', 'aptrent_parse'].includes(kind) || timeLeft() <= 0) stopped = true;
         }
       }
-      const rows = cache.get(cacheKey);
-      if (!rows) return null;
-      all.push(...rows);
-    }
-    return all;
+    };
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker));
+    const rows = months.map((dealYm) => cache.get(keyOf(dealYm)));
+    return rows.every(Boolean) ? rows.flat() : null;
   }
 
   return {
@@ -193,7 +234,7 @@ function complexNames(rows) {
  * diffRate = 1 - 공고 보증금 / 중간값(양수면 공고 보증금이 낮다). 값은 만원.
  */
 export function compareJeonse({
-  rows, area, deposit, name = null, dong, district, months,
+  rows, area, deposit, name = null, dong, district, months, today = null,
 }) {
   const builtFrom = Number([...months].sort().at(-1).slice(0, 4)) - MAX_BUILDING_AGE;
   const near = jeonseTrades(rows, area).filter((row) => row.buildYear >= builtFrom);
@@ -212,6 +253,8 @@ export function compareJeonse({
       complexes: complexNames(picked),
       period: monthsPeriod(months),
       maxAge: MAX_BUILDING_AGE,
+      rule: RULE_VERSION,
+      asOf: today,
     },
     reason: null,
   };
@@ -221,19 +264,83 @@ export function compareJeonse({
 const isTarget = (notice, complex, unit) => /전세/.test(notice.type ?? '') && Boolean(complex.district)
   && unit.area > 0 && unit.deposit > 0 && !(unit.rent > 0);
 
+const listOf = (value) => (Array.isArray(value) ? value : []);
+
+// 이전 배포의 비교를 이어 쓸 수 있으면 그 값(계산한 날 asOf는 그대로), 아니면 null. 규칙이 같고 계산한 지 31일 안일 때만
+function carriedJeonse(old, today) {
+  const asOf = typeof old?.asOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(old.asOf) ? normalizeDate(old.asOf) : null;
+  if (!asOf || old.rule !== RULE_VERSION || asOf > today || asOf < addDays(today, -MAX_CARRY_DAYS)) return null;
+  if (!(old.median > 0) || !Number.isFinite(old.median) || !Number.isFinite(old.diffRate) || !Number.isInteger(old.samples)
+    || !['dong', 'district'].includes(old.scope) || typeof old.scopeLabel !== 'string' || !/^\d{4}-\d{2}~\d{4}-\d{2}$/.test(old.period)) return null;
+  return {
+    median: old.median,
+    diffRate: old.diffRate,
+    scope: old.scope,
+    scopeLabel: old.scopeLabel,
+    samples: old.samples,
+    complexes: listOf(old.complexes).filter((name) => typeof name === 'string').slice(0, MAX_COMPLEX_NAMES),
+    period: old.period,
+    maxAge: MAX_BUILDING_AGE,
+    rule: RULE_VERSION,
+    asOf,
+    carried: true,
+  };
+}
+
+// 같은 공고·단지·면적·보증금
+const unitKey = (notice, complex, unit) => JSON.stringify([notice.id, complex.name, complex.district ?? null, complex.dong ?? null, unit.area, unit.deposit]);
+
+function previousJeonse(previous, today) {
+  const found = new Map();
+  for (const notice of listOf(previous)) {
+    for (const complex of listOf(notice?.complexes)) {
+      for (const unit of listOf(complex?.units)) {
+        const jeonse = carriedJeonse(unit?.jeonse, today);
+        if (jeonse) found.set(unitKey(notice, complex, unit), jeonse);
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * 이전 배포의 공고를 통째로 남길 때(임대 자료를 만들지 못한 빌드) 비교도 같은 기준으로 거른다. 실패한 빌드가 31일을 늘리지 않게 한다.
+ * 반환 { notices, carried(비교를 이어 쓴 단지 수) }
+ */
+export function keepJeonse(notices, today) {
+  let carried = 0;
+  const kept = notices.map((notice) => (Array.isArray(notice.complexes) ? {
+    ...notice,
+    complexes: notice.complexes.map((complex) => {
+      if (!Array.isArray(complex?.units)) return complex;
+      const units = complex.units.map((unit) => {
+        if (!unit?.jeonse) return unit;
+        const jeonse = carriedJeonse(unit.jeonse, today);
+        return { ...unit, jeonse, jeonseReason: jeonse ? null : REASONS.failed };
+      });
+      if (units.some((unit) => unit?.jeonse)) carried += 1;
+      return { ...complex, units };
+    }),
+  } : notice));
+  return { notices: kept, carried };
+}
+
 /**
  * 공고들에 주변 전세 비교를 붙인다. 원래 객체는 바꾸지 않는다. 절대 throw하지 않는다(실패는 이유로 남긴다).
- * 반환 { notices, stats: { complexes, compared, calls, seconds, skipped, errors }, tagNames }
+ * previous: 이전 배포의 공고들. 이번에 조회하지 못한 주택형만 그때의 비교를 이어 쓴다(carried, asOf). 거래가 부족하면 이어 쓰지 않는다.
+ * 반환 { notices, stats: { complexes, compared, carried, calls, seconds, skipped, errors }, tagNames }. compared는 이번에 계산한 단지만 센다
  */
 export async function attachJeonse(notices, {
-  fetch, key, today, sleep, now, budgetMs,
+  fetch, key, today, sleep, now, budgetMs, previous = [],
 }) {
+  const before = previousJeonse(previous, today);
   const months = completeMonths(today, MONTHS);
   const client = key ? createRentClient({
     fetch, key, sleep, now, budgetMs,
   }) : null;
   let complexCount = 0;
   let compared = 0;
+  let carried = 0;
 
   const codeOf = (notice, complex) => resolveAddress(`${notice.region === '하남' ? '경기' : notice.region} ${complex.district}`).code;
   if (client) {
@@ -249,7 +356,7 @@ export async function attachJeonse(notices, {
     const rows = await client.getTrades(code, months);
     if (!rows) return { jeonse: null, reason: REASONS.failed };
     return compareJeonse({
-      rows, area: unit.area, deposit: unit.deposit, name: complex.name, dong: complex.dong, district: complex.district, months,
+      rows, area: unit.area, deposit: unit.deposit, name: complex.name, dong: complex.dong, district: complex.district, months, today,
     });
   }
 
@@ -260,6 +367,7 @@ export async function attachJeonse(notices, {
       const units = [];
       let targets = 0;
       let hits = 0;
+      let kept = 0;
       for (const unit of complex.units) {
         if (!isTarget(notice, complex, unit)) {
           units.push(unit);
@@ -267,11 +375,14 @@ export async function attachJeonse(notices, {
         }
         targets += 1;
         const { jeonse, reason } = await compareUnit(notice, complex, unit);
+        const old = [REASONS.failed, REASONS.noKey].includes(reason) ? before.get(unitKey(notice, complex, unit)) : null;
         if (jeonse) hits += 1;
-        units.push({ ...unit, jeonse, jeonseReason: reason });
+        if (old) kept += 1;
+        units.push({ ...unit, jeonse: jeonse ?? old ?? null, jeonseReason: old ? null : reason });
       }
       if (targets) complexCount += 1;
       if (hits) compared += 1;
+      if (kept) carried += 1;
       complexes.push({ ...complex, units });
     }
     result.push({ ...notice, complexes });
@@ -280,7 +391,7 @@ export async function attachJeonse(notices, {
   return {
     notices: result,
     stats: {
-      complexes: complexCount, compared, calls, seconds, skipped: client || complexCount === 0 ? null : 'no_key', errors,
+      complexes: complexCount, compared, carried, calls, seconds, skipped: client || complexCount === 0 ? null : 'no_key', errors,
     },
     tagNames: calls > 0 ? client.tagNames() : null,
   };

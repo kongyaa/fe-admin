@@ -13,6 +13,7 @@ import {
 } from '../src/pipeline/news.js';
 import { TOWN_STAGES } from '../src/pipeline/newtowns.js';
 import { AppError } from '../src/util.js';
+import { REASONS, RULE_VERSION } from '../src/pipeline/rentals/jeonse.js';
 import { collectRentals, rentalsLine } from '../src/pipeline/rentals/index.js';
 import { SH_RSS_URL } from '../src/pipeline/rentals/sh-rss.js';
 import { DATA_ROWS, LISTING_HTML, UNKNOWN_STAGE_ROW, seoulFixture } from './map-fixtures.js';
@@ -836,7 +837,7 @@ test('rentals: SH RSS, myhome, yaml details and jeonse comparison end up in proj
       checked: 1, count: 1, carried: 0, skipped: null, failed: [],
     },
     jeonse: {
-      complexes: 1, compared: 1, calls: 6, seconds: rentals.sources.jeonse.seconds, skipped: null, errors: [],
+      complexes: 1, compared: 1, carried: 0, calls: 6, seconds: rentals.sources.jeonse.seconds, skipped: null, errors: [],
     },
     excluded: 1,
   });
@@ -927,6 +928,27 @@ test('rentals: LH notices from the previous file survive a myhome outage, only f
   assert.deepEqual(half.rentals.notices.map((n) => [n.id, n.lastSeen]), [['myhome-500', '2026-12-28']]);
   // 다시 확인되면 표시가 사라진다
   assert.ok((await build(half.rentals, respond)).rentals.notices.every((n) => !('carried' in n)));
+});
+
+test('rentals: a failed collector does not extend the 31 days of a kept comparison', async () => {
+  const jeonse = {
+    median: 60000, diffRate: 0.194, scope: 'dong', scopeLabel: '마곡동', samples: 10, complexes: ['가'], period: '2026-05~2026-10', maxAge: 15, rule: RULE_VERSION, asOf: '2026-11-28',
+  };
+  const previous = {
+    asOf: '2026-12-28',
+    notices: [{
+      id: 'sh-900001', title: LEASE_ITEM.title, type: '장기전세', periods: [], end: '2027-01-19', complexes: [{ name: '단지', district: '강서구', dong: '마곡동', units: [{ area: 59, deposit: 48360, jeonse, jeonseReason: null }] }],
+    }],
+  };
+  const fail = (date, from) => collectRentals({
+    env: {}, fetch: async () => { throw new Error('offline'); }, today: date, previous: from, details: { notices: [null] },
+  });
+  const unitOf = ({ rentals }) => rentals.notices[0].complexes[0].units[0];
+  const first = await fail('2026-12-29', previous); // 31일째
+  assert.deepEqual([unitOf(first).jeonse, first.rentals.sources.jeonse.carried], [{ ...jeonse, carried: true }, 1]);
+  assert.match(rentalsLine(first.rentals), / jeonse=0\/0 jeonse_carried=1 calls=0 /);
+  const second = await fail('2026-12-30', first.rentals);
+  assert.deepEqual([unitOf(second).jeonse, unitOf(second).jeonseReason, second.rentals.sources.jeonse.carried], [null, REASONS.failed, 0]);
 });
 
 test('map network_causes: kinds, codes and counts only, also when the build fails', async () => {

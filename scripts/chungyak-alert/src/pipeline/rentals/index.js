@@ -2,7 +2,7 @@ import {
   AppError, decodeServiceKey, safeError,
 } from '../../util.js';
 import { FOLDED, MAIN, applySize } from './classify.js';
-import { attachJeonse } from './jeonse.js';
+import { attachJeonse, keepJeonse } from './jeonse.js';
 import { carryMyhome, collectMyhome } from './myhome.js';
 import { applyDetail } from './rentals-yaml.js';
 import {
@@ -51,14 +51,14 @@ async function readSh(sh, { fetch, readFile, sleep }) {
 
 // 만들다가 실패했을 때: 이전 배포의 열린 공고는 그대로 이어 싣는다
 function failedRentals({ today, projects, previous, kind }) {
-  const attempt = (make) => {
+  const attempt = (make, fallback = []) => {
     try {
       return make();
     } catch {
-      return [];
+      return fallback;
     }
   };
-  const notices = attempt(() => keepPrevious({ previous, today }));
+  const { notices, carried } = attempt(() => keepJeonse(keepPrevious({ previous, today }), today), { notices: [], carried: 0 });
   const lh = notices.filter((notice) => notice.id.startsWith('myhome-')).length;
   return {
     asOf: today,
@@ -68,7 +68,7 @@ function failedRentals({ today, projects, previous, kind }) {
         checked: 0, count: 0, carried: lh, skipped: kind, failed: ['서울', '하남'],
       },
       jeonse: {
-        complexes: 0, compared: 0, calls: 0, seconds: 0, skipped: kind, errors: [],
+        complexes: 0, compared: 0, carried, calls: 0, seconds: 0, skipped: kind, errors: [],
       },
       excluded: 0,
     },
@@ -104,7 +104,7 @@ export async function collectRentals({
       return { ...detailed, ...applySize(detailed) };
     }).sort(compareNotices);
     const jeonse = await attachJeonse(sized, {
-      fetch, key, today, sleep, now, budgetMs: jeonseBudgetMs,
+      fetch, key, today, sleep, now, budgetMs: jeonseBudgetMs, previous: previous?.notices,
     });
     return {
       rentals: {
@@ -174,7 +174,7 @@ export function rentalsLine(rentals) {
   const kinds = [...new Set([...skips.map(([, kind]) => kind).filter((kind) => !EXPECTED_SKIPS.has(kind)), ...jeonse.errors])];
   const count = (tier) => rentals.notices.filter((notice) => notice.tier === tier).length;
   return `map rentals sh=${sh.count} carried=${sh.carried} myhome=${myhome.count}${myhome.carried ? ` myhome_carried=${myhome.carried}` : ''} main=${count(MAIN)} folded=${count(FOLDED)}`
-    + ` excluded=${excluded} jeonse=${jeonse.compared}/${jeonse.complexes} calls=${jeonse.calls} sec=${jeonse.seconds} errors=${kinds.length}`
+    + ` excluded=${excluded} jeonse=${jeonse.compared}/${jeonse.complexes}${jeonse.carried ? ` jeonse_carried=${jeonse.carried}` : ''} calls=${jeonse.calls} sec=${jeonse.seconds} errors=${kinds.length}`
     + `${kinds.length ? ` kinds=${kinds.join(',')}` : ''}`
     + `${skips.length ? ` skipped=${skips.map(([name, kind]) => `${name}:${kind}`).join(',')}` : ''}`;
 }

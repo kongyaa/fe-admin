@@ -1740,6 +1740,8 @@ function rentJeonse(j, deposit, rent) {
     period: textOrNull(j.period),
     complexes: (Array.isArray(j.complexes) ? j.complexes : []).map(textOrNull).filter(Boolean).slice(0, 5),
     maxAge: positive(j.maxAge) ? j.maxAge : null,
+    // 이번에 조회하지 못해 지난번 계산을 보여 주는 비교의 계산일
+    keptFrom: j.carried === true ? realYmd(j.asOf) : null,
   };
 }
 
@@ -2074,6 +2076,7 @@ export function rentCompare(n) {
       basis: [
         [j.scope, j.maxAge ? `준공 ${j.maxAge}년 이내` : null].filter(Boolean).join(' ') || null, j.samples !== null ? `거래 ${j.samples.toLocaleString('ko-KR')}건` : null, j.period,
         j.complexes.length ? `비교 단지 ${j.complexes.join('·')}` : null,
+        j.keptFrom ? `${j.keptFrom}에 계산한 값(이번에는 실거래를 조회하지 못함)` : null,
       ].filter(Boolean).join(', '),
     };
   });

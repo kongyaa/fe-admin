@@ -253,6 +253,10 @@ test('주변 전세 comparison: computed from the two amounts, no blank parts, r
   assert.equal(text(66000).text, '공고 보증금이 주변 전세 중간값 6억보다 10% 높음');
   assert.equal(text(59900).text, '공고 보증금이 주변 전세 중간값 6억과 비슷함');
   assert.equal(text(59900).basis, '');
+  // 지난번 계산을 보여 줄 때만 계산한 날을 밝힌다
+  assert.equal(text(48000, { scopeLabel: '마곡동', asOf: '2026-12-20', carried: true }).basis, '마곡동, 2026-12-20에 계산한 값(이번에는 실거래를 조회하지 못함)');
+  assert.equal(text(48000, { scopeLabel: '마곡동', asOf: '2026-12-20' }).basis, '마곡동');
+  assert.equal(text(48000, { scopeLabel: '마곡동', asOf: 'x', carried: true }).basis, '마곡동');
   // 준공연도 제한은 자료에 있을 때만 적는다
   assert.equal(text(48000, { scopeLabel: '마곡동', maxAge: 15 }).basis, '마곡동 준공 15년 이내');
   const caveat = (jeonse) => app.rentCaveat(one({ complexes: [{ name: 'x', units: [{ area: 59, deposit: 48360, jeonse }] }] }));
