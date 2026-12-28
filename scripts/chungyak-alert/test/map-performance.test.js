@@ -15,6 +15,8 @@ import { createMolitClient } from '../src/sources/molit.js';
 import { buildMap, performanceLine, summaryLines } from '../src/pipeline/build-map.js';
 import { competitionEntry, parseNewtowns } from '../src/pipeline/newtowns.js';
 import { CONFIDENCE } from '../src/market-estimate.js';
+import { openTradeStore } from '../src/store/trade-store.js';
+import { WRITE_ENV, connectTo, freshDb } from './db-helpers.js';
 import { seoulFixture } from './map-fixtures.js';
 
 const app = await import('../site/app.js');
@@ -710,6 +712,38 @@ test('buildMap attaches 분양 성과 to announced sale blocks, caches MOLIT mon
     blocks: 3, priced: 3, estimated: 2, competition: 2, calls: log.length - detailCalls, errors: [], skipped: null,
   });
   assert.equal(summaryLines(data).at(-1), `map performance blocks=3 priced=3 estimated=2 competition=2 calls=${log.length - detailCalls} errors=0`);
+});
+
+test('buildMap gives the same map with and without the trade store; the second run fetches no stored month', async () => {
+  const now = new Date('2026-11-10T03:00:00Z');
+  const build = async (options = {}) => {
+    const log = [];
+    const lines = [];
+    const data = await buildMap({
+      fetch: cityFetch({ log }), env: { DATA_GO_KR_KEY: 'k' }, now, seoulFile, newtownsFile: townsFile, newsFile: noNews, sleep: noSleep,
+      onStoreLine: (line) => lines.push(line), ...options,
+    });
+    const months = log.filter((url) => ['trade', 'presale'].includes(kindOf(url))).length;
+    // calls(HTTP 요청 수)만 다르다
+    const { calls, ...stats } = data.sources.performance;
+    return {
+      months, lines, calls, data: { ...data, sources: { ...data.sources, performance: stats } },
+    };
+  };
+  const plain = await build();
+  assert.deepEqual([plain.months, plain.lines], [26, []]);
+  const pg = await freshDb();
+  const withStore = (extra = {}) => build({
+    env: { DATA_GO_KR_KEY: 'k', ...WRITE_ENV },
+    openStore: (options) => openTradeStore({ ...options, connect: connectTo(pg), now: () => now, ...extra }),
+  });
+  const first = await withStore();
+  assert.deepEqual([first.months, first.calls, first.lines], [26, plain.calls, ['db=ok hit=0 refreshed=26 stale=0 written=26']]);
+  const second = await withStore();
+  assert.deepEqual([second.months, second.calls, second.lines], [0, plain.calls - 26, ['db=ok hit=26 refreshed=0 stale=0 written=0']]);
+  const down = await withStore({ connect: async () => { throw Object.assign(new Error('x'), { code: 'ENOTFOUND' }); } });
+  assert.deepEqual([down.months, down.lines], [26, ['db=down kind=db_connect hit=0 refreshed=26 stale=0 written=0']]);
+  for (const run of [first, second, down]) assert.equal(JSON.stringify(run.data), JSON.stringify(plain.data));
 });
 
 test('buildMap keeps going when the competition API is not approved and a model lookup fails', async () => {

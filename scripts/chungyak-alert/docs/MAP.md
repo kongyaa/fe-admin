@@ -34,7 +34,7 @@
 
 로그 예: `map seoul=496 skipped=0 asOf=2026-06 towns=3 notices checked=812 linked=4 feed=72 calendar=11 changes=0 curated=23`(건너뛴 행이 있으면 `skipped=stage:1,duplicate:2`), 이어서 구간별·단계별 건수,
 관련 소식(네이버) 건수 `map news checked=122 matched=40 projects=122 errors=0 stopped=none`(키가 없으면 `map news skipped=no_key`, 오류가 있으면 끝에 `kinds=news_http_500,…`),
-마지막에 분양 성과 건수 `map performance blocks=4 priced=4 estimated=2 competition=3 calls=60 errors=0`(키가 없으면 끝에 `skipped=no_key`).
+분양 성과 건수 `map performance blocks=4 priced=4 estimated=2 competition=3 calls=60 errors=0`(키가 없으면 끝에 `skipped=no_key`), 마지막에 실거래 저장소 한 줄(`db=off` 등, `docs/DB.md`).
 이전 배포를 못 받으면 `changes=skipped:<종류>`, `news.yaml`이 없으면 `curated=skipped:news_missing`. 서울 자료에서 빠진 사업의 손으로 고른 기사는 `curated unmatched=<n>` 줄로 센다. 로그에는 건수와 오류 종류만 남는다.
 
 ## `projects.json`의 소식·달력·지역 현황
@@ -432,6 +432,7 @@ watchlist:
 ```
 
 `sources.performance = { blocks, priced, estimated, competition, calls, errors, skipped }`. `calls`는 이 단계의 실제 HTTP 요청 수(재시도 포함).
+국토부 실거래는 저장소가 켜져 있으면 저장된 달을 먼저 쓰고 최근 달만 부른다(`docs/DB.md`). 아래는 저장소가 없을 때의 수다.
 호출 수 예상(2026-11, 하남교산 A2·구리갈매 A-1·A-4·B-1): 블록마다 주택형 1회와 경쟁률 1회(8회),
 국토부 매매·분양권은 하남 12달(A2 공고 당시 6 + 현재 6), 구리 13달(A-4 6, B-1 6, 현재 중 새 달 1. A-1은 신혼희망타운이라 0)로 각 25회씩 50회, 합계 약 58회(달마다 1,000건을 넘으면 페이지만큼 늘어남).
 
