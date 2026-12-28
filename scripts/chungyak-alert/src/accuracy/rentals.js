@@ -11,7 +11,7 @@ const nameOf = (notice) => String(notice.name ?? notice.title ?? '이름 없는 
 
 /**
  * 우리가 계산한 주변 전세 중간값과 기관의 발표('보증금은 주변 전세의 80% 이하').
- * 지도는 발표와 어긋난 비교를 싣지 않고 jeonseRejected로 옮긴다. 화면에 실린 것(jeonse)만 세면 늘 100%이므로 둘 다 센다.
+ * 지도는 발표와 맞는 비교만 싣고 나머지는 jeonseHeld로 옮긴다. 화면에 실린 것(jeonse)만 세면 늘 100%이므로 둘 다 센다.
  */
 export function checkDeposits(site) {
   const { part, check, skip, finish } = createPart('deposit', '주변 전세 비교와 공식 발표');
@@ -23,7 +23,7 @@ export function checkDeposits(site) {
     const official = share > 0 && share <= 1;
     for (const complex of objectsOf(notice.complexes)) {
       for (const unit of objectsOf(complex.units)) {
-        const ours = unit.jeonse ?? unit.jeonseRejected ?? null;
+        const ours = unit.jeonse ?? unit.jeonseHeld ?? null;
         const hidden = !ours && unit.jeonseReason === REASONS.official;
         // 비교 대상이 아닌 주택형(월세가 있거나 보증금·면적을 모름)은 비교도 이유도 없다
         if (!ours && !unit.jeonseReason) continue;
@@ -42,6 +42,11 @@ export function checkDeposits(site) {
         }
       }
     }
+  }
+  // 지도 빌드도 같은 수를 센다. 다르면 자료의 꼴이 바뀌어 여기서 놓치고 있을 수 있다
+  const built = site.rentals.sources?.jeonse?.official;
+  if (built?.agree + built?.contradict > 0 && (built.agree !== part.matched || built.contradict !== part.checked - part.matched)) {
+    part.notes.push(`지도 빌드가 센 수(맞음 ${built.agree}, 어긋남 ${built.contradict})와 다릅니다. 자료의 꼴이 바뀌었는지 확인하세요.`);
   }
   if (part.checked) {
     part.notes.push(`공고 ${compared.size}건에서 나온 주택형들입니다. 발표는 상한이라, 맞았다는 것은 '어긋나지 않는다'는 뜻일 뿐 중간값이 정확하다는 뜻이 아닙니다.`);

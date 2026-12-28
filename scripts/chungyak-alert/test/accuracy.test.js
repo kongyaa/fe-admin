@@ -27,12 +27,18 @@ const capped = (units, extra = {}) => ({
 test('deposit: values the map hides for contradicting the city still count as contradictions', () => {
   const part = checkDeposits(rentalsOf(capped([
     unit(40000, 50000),
-    unit(40000, null, { jeonseReason: REASONS.official, jeonseRejected: { median: 45000, samples: 289, scopeLabel: '마곡동' } }),
+    unit(40000, null, { jeonseReason: REASONS.official, jeonseHeld: { check: 'contradict', median: 45000, samples: 289, scopeLabel: '마곡동' } }),
     unit(40000, null, { jeonseReason: REASONS.official }),
     unit(40000, null, { jeonseReason: REASONS.few }),
   ])));
   assert.deepEqual([part.checked, part.matched, part.notCheckable.total], [3, 1, 1]);
   assert.match(part.items[0], /45,000만원.*50,000만원 이상/);
+});
+
+test('deposit: a different count from the map build is pointed out', () => {
+  const site = rentalsOf(capped([unit(40000, 50000)]));
+  const count = (official) => checkDeposits({ ...site, rentals: { ...site.rentals, sources: { jeonse: { official } } } }).notes.length;
+  assert.equal(count({ agree: 1, contradict: 3 }), count({ agree: 1, contradict: 0 }) + 1);
 });
 
 test('deposit: no official figure is not checkable, and monthly-rent units are not targets', () => {
