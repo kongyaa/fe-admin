@@ -15,7 +15,8 @@ export const HISTORY_FILE = 'history.json';
 export const MAIN_ARTIFACT = 'chungyak-accuracy-history';
 export const WORKFLOW_FILE = 'chungyak-accuracy.yml';
 export const MAX_HISTORY_BYTES = 20 * 1024 * 1024;
-// 아티팩트는 90일 보관이라 그 안의 주간 실행은 13번이다. 손으로 돌린 실행까지 조금 넉넉히 본다
+// 아티팩트는 90일 보관이라 그 안의 주간 실행은 13번이다. 손으로 돌린 실행까지 조금 넉넉히 본다.
+// 기록이 있는 실행만 센다. 기록 없이 실패한 실행이 이어져도 그 앞의 기록까지 간다(목록은 최대 100개)
 const MAX_RUNS = 20;
 const MAIN_EVENTS = ['schedule', 'workflow_dispatch'];
 
@@ -125,8 +126,11 @@ export function createArtifactStore({
           && run.head_repository?.full_name === repository && String(run.id) !== String(runId))
         .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
       let failed = null;
-      for (const run of runs.slice(0, MAX_RUNS)) {
+      let candidates = 0;
+      for (const run of runs) {
+        if (candidates >= MAX_RUNS) break;
         const found = await fromRun(run);
+        if (!['missing', 'expired'].includes(found.state)) candidates += 1;
         if (run.conclusion === 'failure' && !found.history?.weeks.at(-1)?.stalled) continue;
         if (found.history) return failed ? { ...found, detail: failed.detail ?? failed.state } : found;
         failed ??= found;

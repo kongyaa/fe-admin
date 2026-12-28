@@ -79,6 +79,17 @@ test('artifact store: a run that failed on purpose after a long hold is inherite
   }
 });
 
+test('artifact store: a long row of failed runs without an artifact does not hide the good history before them', async () => {
+  const failed = Array.from({ length: 20 }, (_, i) => ({ run: mainRun(i + 6, { conclusion: 'failure' }), artifact: null }));
+  const loaded = await storeOf(github([...failed, { run: mainRun(5), artifact: { bytes: zipOf(saved()) } }])).load();
+  assert.deepEqual([loaded.state, loaded.detail, loaded.history?.startedAt], ['loaded', null, '2026-12-29']);
+  // 기록이 있는 실행은 20개까지만 받아 본다
+  const calls = [];
+  const broken = Array.from({ length: 25 }, (_, i) => ({ run: mainRun(i + 1), artifact: { bytes: zipOf('{') } }));
+  assert.equal((await storeOf(github(broken, calls)).load()).state, 'malformed');
+  assert.equal(calls.filter((url) => url.endsWith('/zip')).length, 20);
+});
+
 test('artifact store: missing, expired and malformed histories start over with a reason', async () => {
   const cases = [
     [[], 'first', null],
