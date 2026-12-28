@@ -323,7 +323,8 @@ export function scheduleWeeks(events, today, matches = () => true) {
     rows.set(key, row);
   }
   return [...weeks].sort(([a], [b]) => a.localeCompare(b)).map(([start, rows]) => ({
-    start, title: weekTitle(start), rows: [...rows.values()].sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end)),
+    start, title: weekTitle(start), rows: [...rows.values()]
+      .sort((a, b) => a.start.localeCompare(b.start) || Number(a.saleKind === '임대') - Number(b.saleKind === '임대') || a.end.localeCompare(b.end)),
   }));
 }
 

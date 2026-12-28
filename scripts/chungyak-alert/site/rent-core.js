@@ -474,11 +474,3 @@ export function rentUpdateLabel(s) {
   return [title, isYmd(s.date) ? s.date.slice(5) : null].filter(Boolean).join(' ');
 }
 
-/** 요약판 칸: 장기 거주형 중 접수 중·곧 접수 { open, soon, total, items: ['미리내집 9차 D-6', …], more } */
-export function rentTile(rentals, today) {
-  if (!rentals) return null;
-  const { open, soon } = rentGroups(rentals.notices, today);
-  const list = [...open, ...soon];
-  if (!list.length) return null;
-  return { open: open.length, soon: soon.length, total: list.length, items: list.slice(0, 3).map((n) => `${n.name} ${rentDday(n, today, { short: true })}`), more: Math.max(0, list.length - 3) };
-}

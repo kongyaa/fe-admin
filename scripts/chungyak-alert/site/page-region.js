@@ -126,9 +126,12 @@ const okRow = ({ project: p }) => (!state.listGu || p.district === state.listGu)
 
 function candidateRow({ project: p, timing: t }, group) {
   const on = state.picks.includes(p.id);
+  const age = stageAge(p, state.todayYm);
+  // '시기를 아직 모르는 곳' 묶음은 제목이 이미 말하므로 단계와 지난 기간만 굵게
+  const when = group === 'wait' && age ? h('b', {}, age) : [h('b', {}, t.label), age && ['unknown', 'likely'].includes(t.kind) ? h('span', { class: 'sub' }, ` ${age}`) : null];
   return h('li', { class: 'cand-row' },
     h('div', { class: 'cand-name' }, navLink(linkFor(p), p.name ?? '', { class: 'strong big', key: `cd:${group}:${p.id}` }), ' ', h('span', { class: 'sub nowrap' }, `${p.district ?? ''} ${kindText(p)}`.trim())),
-    h('div', { class: 'cand-when' }, h('b', {}, t.label), t.kind === 'unknown' || t.kind === 'likely' ? h('span', { class: 'sub' }, ` ${stageAge(p, state.todayYm)}`) : null),
+    h('div', { class: 'cand-when' }, when),
     h('div', { class: 'cand-size sub' }, p.region === '서울' && p.kind !== '공공주택지구' ? `분양 ${fmtCount(p.saleHouseholds)}` : fmtCount(p.households)),
     h('button', { type: 'button', class: 'pick-btn', 'data-pick': p.id, 'data-key': `pk:${group}:${p.id}`, 'aria-pressed': String(on), 'aria-label': `${p.name} ${on ? '비교에서 빼기' : '비교에 담기'}` }, on ? '담음' : '비교 담기'));
 }
@@ -243,10 +246,17 @@ export function renderAll(r, { rerender = false } = {}) {
   applyFilters({ keepPage: true });
 }
 
+/** 공고 중이거나 분양 계획이 보도된 사업인지(지구는 블록의 계획) */
+function isPlanned(p) {
+  if (['live', 'plan'].includes(state.timing.get(p.id)?.kind)) return true;
+  const plan = stageGroup(p) === 'town' ? townPlan(p, state.today) : null;
+  return Boolean(plan?.plan) && !plan.late;
+}
+
 function applyFilters({ keepPage = false } = {}) {
   const f = state.filters;
   if (!keepPage) state.shown = PAGE_SIZE;
-  state.visible = state.projects.filter((p) => matchesFilters(p, f, { planned: ['live', 'plan'].includes(state.timing.get(p.id)?.kind), hay: state.hay.get(p.id) }));
+  state.visible = state.projects.filter((p) => matchesFilters(p, f, { planned: isPlanned(p), hay: state.hay.get(p.id) }));
   const locked = kindLocked(f);
   for (const [name, value] of [['area', f.area], ['kind', f.kind], ['when', f.when]]) {
     for (const btn of $('filters').querySelectorAll(`[data-${name}]`)) btn.setAttribute('aria-pressed', String(btn.getAttribute(`data-${name}`) === value));

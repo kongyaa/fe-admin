@@ -8,24 +8,6 @@ export const DEFAULT_STAGES = {
   town: ['후보지', '지구지정', '지구계획승인', '부지조성 착공', '블록별 분양', '준공'],
 };
 
-// 정렬 순서이기도 하다: 공고 중 → 1년 안 → 3년 안 → 3년 뒤·미정 → 공고 있었음 → 예상 지남 → 분양했을 가능성 → 준공
-// 파이프라인(src/pipeline/expected-window.js)의 BUCKETS와 같게 둔다.
-export const BUCKET_ORDER = ['live', 'soon', 'mid', 'far', 'announced', 'overdue', 'likely_sold', 'done'];
-export const BUCKET_INFO = {
-  live: { label: '공고 중', cls: 'c-live' },
-  soon: { label: '1년 안', cls: 'c-soon' },
-  mid: { label: '3년 안', cls: 'c-mid' },
-  far: { label: '3년 뒤·미정', cls: 'c-far' },
-  announced: { label: '공고 있었음', cls: 'c-ann' },
-  overdue: { label: '예상 지남', cls: 'c-over' },
-  likely_sold: { label: '분양했을 가능성', cls: 'c-sold' },
-  done: { label: '준공', cls: 'c-done' },
-};
-
-// 이 단계에서 예상 시기가 지났으면 지연이 아니라 이미 분양했을 가능성으로 본다(파이프라인과 같은 목록)
-export const LIKELY_SOLD_STAGES = ['이주', '착공', '일반분양'];
-const STATUS_BUCKETS = ['done', 'announced', 'likely_sold', 'overdue'];
-
 /** 한국 시간 기준 오늘 날짜 'YYYY-MM-DD' */
 export function kstYmd(date = new Date()) {
   return new Date(date.getTime() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -46,33 +28,6 @@ export function monthsBetween(a, b) {
   const y = toYm(b);
   if (!x || !y) return null;
   return (Number(y.slice(0, 4)) - Number(x.slice(0, 4))) * 12 + (Number(y.slice(5, 7)) - Number(x.slice(5, 7)));
-}
-
-/**
- * 예상 시기 구간: live(공고 중: 마감 전 공고 연결) | soon(12개월 안) | mid(36개월 안) | far(그 뒤·미정)
- * | announced(지난 공고만 연결) | overdue(예상 지남) | likely_sold(분양했을 가능성) | done(준공)
- * todayYm 은 'YYYY-MM' (한국 시간 기준 이번 달)
- */
-export function bucketOf(project, todayYm) {
-  if (project?.live) return 'live';
-  const status = project?.windowStatus;
-  if (STATUS_BUCKETS.includes(status)) return status;
-  const from = toYm(project?.window?.from);
-  if (status === 'far' || !from) return 'far';
-  const to = toYm(project?.window?.to) ?? from;
-  // 만든 뒤 시간이 지나 범위가 다 지났으면 단계로 가른다
-  if (monthsBetween(todayYm, to) < 0) return LIKELY_SOLD_STAGES.includes(project?.stage) ? 'likely_sold' : 'overdue';
-  const months = monthsBetween(todayYm, from);
-  if (months < 12) return 'soon';
-  if (months < 36) return 'mid';
-  return 'far';
-}
-
-/** 예상 시기 필터('all' | '12' | '36')에 구간이 맞는지 */
-export function whenMatches(bucket, when) {
-  if (when === '12') return bucket === 'live' || bucket === 'soon';
-  if (when === '36') return bucket === 'live' || bucket === 'soon' || bucket === 'mid';
-  return true;
 }
 
 /** '종로구' → '종로', '하남시' → '하남'. '중구'처럼 두 글자면 그대로 */
@@ -122,8 +77,6 @@ export function matchesFilters(project, filters, { planned = false, hay = null }
 }
 
 export const DEFAULT_FILTERS = Object.freeze({ area: 'all', kind: 'all', stage: '', when: 'all', district: null, q: '' });
-// 폭에 따라 저절로 접고 펴는 <details class="fold auto"> 의 id(index.html). 휴대폰 폭에서만 접는다(initFolds)
-export const AUTO_FOLD_IDS = Object.freeze(['disclaimer', 'filters-box']);
 // 경기·인천은 공공주택지구뿐이라 지역이 경기·인천이면 유형(재개발·재건축) 필터는 쓸 수 없다
 export const TOWN_AREA = '경기·인천';
 // 지역 '경기·인천'에 드는 사업 지역(region) 값
@@ -158,18 +111,6 @@ export function nextFilters(filters, key, value) {
 
 export const stageName = (stage) => String(stage ?? '').slice(String(stage ?? '').indexOf(':') + 1);
 
-/** 필터 상자 안의 조건(지역·유형·시기·단계·검색어) 중 기본값이 아닌 수. 구 선택은 지도에서 하므로 세지 않는다 */
-export function activeFilterCount(filters) {
-  const f = { ...DEFAULT_FILTERS, ...filters };
-  return [f.area !== 'all', f.kind !== 'all', f.when !== 'all', Boolean(f.stage), Boolean(f.q)].filter(Boolean).length;
-}
-
-/** 좁은 화면에서 접힌 필터 상자의 제목 */
-export function filterSummary(filters) {
-  const n = activeFilterCount(filters);
-  return n ? `필터 (${n}개 적용)` : '필터';
-}
-
 /** 지금 걸린 조건을 사람이 읽는 말로: ['서울', '1년 안', '단계 이주', '강남구', '검색 ‘개포’'] */
 export function filterConditions(filters) {
   const f = { ...DEFAULT_FILTERS, ...filters };
@@ -197,25 +138,6 @@ export function emptyState(filters) {
   return { title, conditions, clearQuery: Boolean(f.q), reset: others > 0 };
 }
 
-/** 목록 순서: 구간(공고 중 먼저), 예상 시작 달, 이름 */
-export function compareProjects(a, b, todayYm) {
-  const ra = BUCKET_ORDER.indexOf(bucketOf(a, todayYm));
-  const rb = BUCKET_ORDER.indexOf(bucketOf(b, todayYm));
-  if (ra !== rb) return ra - rb;
-  const fa = toYm(a.window?.from);
-  const fb = toYm(b.window?.from);
-  if (fa !== fb) {
-    if (!fa) return 1;
-    if (!fb) return -1;
-    return fa < fb ? -1 : 1;
-  }
-  return String(a.name ?? '').localeCompare(String(b.name ?? ''), 'ko');
-}
-
-export function sortProjects(projects, todayYm) {
-  return [...projects].sort((a, b) => compareProjects(a, b, todayYm));
-}
-
 /** http(s) 주소만 통과시킨다. 그 밖(javascript:, data: 등)은 null */
 export function safeHttpUrl(value) {
   try {
@@ -226,71 +148,15 @@ export function safeHttpUrl(value) {
   }
 }
 
-/** 'YYYY-MM~YYYY-MM' (같으면 한 번만). 예상 범위가 없으면 null */
-export function windowRange(project) {
-  const from = toYm(project?.window?.from);
-  if (!from) return null;
-  const to = toYm(project?.window?.to) ?? from;
-  return from === to ? from : `${from}~${to}`;
-}
-
-/** 연결된 공고 중 가장 늦은 공고일의 'YYYY-MM'. 없으면 null */
-export function latestAnnounce(project) {
-  const months = (Array.isArray(project?.notices) ? project.notices : []).map((n) => toYm(n?.announceDate)).filter(Boolean);
-  return months.length ? months.sort().at(-1) : null;
-}
-
 /** 읽을 자료 파일: 주소에 ?sample=1 이 있으면 예시 자료, 아니면 projects.json */
 export function dataFile(search) {
   return new URLSearchParams(String(search ?? '')).get('sample') === '1' ? 'sample-projects.json' : 'projects.json';
 }
 
-/**
- * 목록·상세·타임라인에 보여 줄 예상 범위. 1년 안·3년 안인데 시작 달이 이번 달보다 앞이면(이미 시작된 범위)
- * 지난 시작 달 대신 '지금~끝 달'로 보여 준다(자료는 그대로, 보이는 말만). 범위가 없으면 null
- */
-export function windowRangeLabel(project, todayYm) {
-  const range = windowRange(project);
-  if (!range) return null;
-  const bucket = bucketOf(project, todayYm);
-  const from = toYm(project.window.from);
-  const now = toYm(todayYm);
-  if ((bucket === 'soon' || bucket === 'mid') && now && from < now) return `지금~${toYm(project.window.to) ?? from}`;
-  return range;
-}
-
-/** 상세·목록에 보여줄 예상 청약 문구 */
-export function windowLabel(project, todayYm) {
-  const bucket = bucketOf(project, todayYm);
-  const range = windowRangeLabel(project, todayYm);
-  if (bucket === 'done') return '준공';
-  if (bucket === 'overdue') return range ? `${range} (지남)` : '예상 지남';
-  if (bucket === 'likely_sold') return range ? `${range} (지남, 분양했을 가능성)` : '분양했을 가능성';
-  if (bucket === 'announced') {
-    const latest = latestAnnounce(project);
-    return latest ? `공고 있었음(${latest})` : '공고 있었음';
-  }
-  if (bucket === 'live') return range ?? '공고 중';
-  return range ?? '3년 뒤·미정';
-}
-
 // --- 블록별 분양 지구 ---------------------------------------------------------
 
-export const DEFAULT_WINDOW_LABEL = '예상 청약';
 // 사전청약은 본청약 전 예약이라 최근 분양에 세지 않는다(파이프라인 PRE_SUBSCRIPTION 과 같은 값)
 export const PRE_SUBSCRIPTION = '사전청약';
-
-/** 예상 기간의 이름. 블록별 분양 지구는 projects.json 의 windowLabel('다음 블록 예상'), 그 밖은 '예상 청약' */
-export function windowFactLabel(project) {
-  const label = typeof project?.windowLabel === 'string' ? project.windowLabel.trim() : '';
-  return label || DEFAULT_WINDOW_LABEL;
-}
-
-/** 목록·타임라인의 짧은 접두어: 기본은 '예상', 블록별 분양 지구는 '다음 블록 예상' */
-export function windowPrefix(project) {
-  const label = windowFactLabel(project);
-  return label === DEFAULT_WINDOW_LABEL ? '예상' : label;
-}
 
 export const entriesOf = (list) => (Array.isArray(list) ? list : []).filter((e) => e && typeof e === 'object' && !Array.isArray(e));
 
@@ -309,7 +175,6 @@ export function sourceOutlet(source) {
 }
 
 // --- 관련 소식(네이버 뉴스 검색) ---
-export const NEWS_LIMIT = 5;
 // 파이프라인은 빌드 날 기준 14일 안의 기사만 싣는다(src/pipeline/news.js NEWS_PUBLISH_DAYS).
 // 빌드가 멈춰 예전 배포가 오래 남더라도 약관의 보관 한도(21일)가 지난 기사는 화면에 보이지 않게 한 번 더 거른다.
 export const NEWS_SHOW_DAYS = 21;
@@ -322,23 +187,6 @@ export function ymdDaysBefore(ymd, days) {
   if (!m) return null;
   const time = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) - days * 24 * 60 * 60 * 1000;
   return Number.isNaN(time) ? null : new Date(time).toISOString().slice(0, 10);
-}
-
-/**
- * 사업의 관련 소식: [{ title, outlet, date, url }] 최신순 NEWS_LIMIT 건.
- * 제목이 있고 주소가 http(s)인 것만, 날짜가 today 기준 NEWS_SHOW_DAYS 일 안(그날 포함, 미래 제외)인 것만 남긴다.
- * news 가 없거나 배열이 아니면 빈 배열
- */
-export function newsItems(project, today) {
-  const cutoff = ymdDaysBefore(today, NEWS_SHOW_DAYS);
-  if (!cutoff) return [];
-  return entriesOf(project?.news).flatMap((n) => {
-    const title = textOrNull(n.title);
-    const url = safeHttpUrl(n.url);
-    const date = /^\d{4}-\d{2}-\d{2}$/.test(String(n.date ?? '')) ? n.date : null;
-    if (!title || !url || !date || date < cutoff || date > today) return [];
-    return [{ title, outlet: textOrNull(n.outlet), date, url }];
-  }).sort((a, b) => b.date.localeCompare(a.date)).slice(0, NEWS_LIMIT);
 }
 
 /** 관련 소식 한 줄의 덧말: '언론사 · 날짜'(없는 값은 뺀다) */
@@ -554,12 +402,6 @@ export function blockRows(project, today) {
     || naturalBlock(a.block, b.block) || Number(a.rental) - Number(b.rental));
 }
 
-/** 상태별 줄 수 [{ status, count }] (상태 순서, 0은 뺌) */
-export function blockStatusCounts(rows) {
-  return BLOCK_STATUS_ORDER.map((status) => ({ status, count: rows.filter((r) => r.status === status).length }))
-    .filter((c) => c.count > 0);
-}
-
 /**
  * 지구 전체 블록 수 문구: 출처가 한 말임을 앞에 밝힌다 '시티뉴스(2025-11): 39개 블록 중 16개 사업승인'.
  * 표의 '사업승인' 칩 수(출처로 확인해 넣은 줄, 공고가 난 블록은 다른 상태)와 같은 집합이 아니다. 전체 블록 수가 없으면 null
@@ -584,21 +426,6 @@ export function blockTypeLabel(row) {
 export function blockDateLabel(row) {
   if (!row?.date) return '';
   return row.status === BLOCK_LIVE ? `마감 ${row.date}` : row.date;
-}
-
-/** 경과 한 줄: '사전청약 2021-11-18', 임대 줄의 본청약은 '공고 2026-10-27', 접수 중은 '접수 중(마감 2026-11-11)' */
-export function blockTimelineLabel(item, rental = false) {
-  if (item?.stage === BLOCK_LIVE) return `접수 중(마감 ${item.date})`;
-  const stage = rental && item?.stage === '본청약' ? '공고' : item?.stage;
-  return `${stage} ${item?.date ?? ''}`.trim();
-}
-
-/** 다음 예정 문구: '2026-하반기 (하남일보 2026-03-08)', 기간 끝이 이번 달보다 앞이면 끝에 ' · 지남' */
-export function blockPlanLabel(plan, todayYm) {
-  if (!plan?.expected) return null;
-  const src = plan.source ? `${sourceOutlet(plan.source)}${plan.source.date ? ` ${plan.source.date}` : ''}` : null;
-  const passed = plan.to && todayYm && monthsBetween(todayYm, plan.to) < 0;
-  return `${plan.expected}${src ? ` (${src})` : ''}${passed ? ' · 지남' : ''}`;
 }
 
 // --- 분양 성과(공고 난 블록의 분양가·경쟁률·주변 시세 비교) ------------------------
@@ -649,6 +476,7 @@ function cleanPoint(point) {
     comparables: (Array.isArray(point.comparables) ? point.comparables : []).map(textOrNull).filter(Boolean).slice(0, 5),
     comparableCount: countOrNull(point.comparableCount),
     samples: countOrNull(point.samples),
+    fetchedOn: ymdOrNull(point.staleTrades?.fetchedOn),
   };
 }
 
@@ -733,6 +561,7 @@ export function marketPointText(point, label) {
     where,
     point.samples !== null ? `실거래 ${point.samples.toLocaleString('ko-KR')}건` : null,
     point.period,
+    point.fetchedOn ? `실거래 받은 날 ${point.fetchedOn}` : null,
   ].filter(Boolean);
   return `${head} (${parts.join(', ')})`;
 }
@@ -750,44 +579,6 @@ export function marketLines(perf) {
   }
   if (perf?.now) points.push({ shown: perf.now.shown, text: marketPointText(perf.now, '현재 기준') });
   return { points, caveat: points.some((p) => p.shown) ? MARKET_CAVEAT : null };
-}
-
-/**
- * 구별 집계: 서울 사업만, 구 이름 → { n: 전체, soon: 공고 중·1년 안, mid: 3년 안, live: 공고 중 }
- * bucketFn(project) 로 구간을 받는다(화면에서는 미리 계산한 값을 넘김).
- */
-export function tileStats(projects, bucketFn) {
-  const stats = new Map();
-  for (const p of projects) {
-    if (p?.region !== '서울') continue;
-    const s = stats.get(p.district) ?? { n: 0, soon: 0, mid: 0, live: 0 };
-    const b = bucketFn(p);
-    s.n += 1;
-    if (b === 'live' || b === 'soon') s.soon += 1;
-    else if (b === 'mid') s.mid += 1;
-    if (b === 'live') s.live += 1;
-    stats.set(p.district, s);
-  }
-  return stats;
-}
-
-// 구 칸의 큰 숫자(1년 안) 색: 이만큼 이상이면 경계선 빨강(hot)
-export const HOT_SOON = 6;
-
-/** 구 칸 색 3단계: 1년 안(공고 중 포함) 6곳 이상 → hot, 1곳 이상 → has, 없으면 '' */
-export function tileClass(stat) {
-  const soon = stat?.soon ?? 0;
-  if (soon >= HOT_SOON) return 'hot';
-  if (soon >= 1) return 'has';
-  return '';
-}
-
-/**
- * 타일에 쓰는 숫자: 크게 보일 main 은 1년 안(공고 중 포함) 수로 색(tileClass)과 같은 질문에 답하고,
- * total 은 그 구의 전체 사업 수(작게 '/36').
- */
-export function tileCount(stat) {
-  return { main: stat?.soon ?? 0, total: stat?.n ?? 0 };
 }
 
 /** 해시 없이 이름만 있는 화면 주소. '#region/list' 처럼 지역 아래에 목록과 전체 사업이 있다 */
@@ -863,15 +654,9 @@ export function isStateHash(hash) {
   return Boolean(id || district || town || page) || rent !== undefined || Object.hasOwn(OLD_ANCHORS, h.replace(/^#/, ''));
 }
 
-/** '#p=<id>' 에서 id 를 꺼낸다 */
-export function idFromHash(hash) {
-  return parseHash(hash).id;
-}
-
 // --- 화면 테마: 시스템(기기 설정, 기본) · 라이트 · 다크 -----------------------
 // 키는 site/theme-init.js 와 같게 둔다(그쪽은 처음 그리기 전에 같은 값을 읽는다).
 export const THEME_KEY = 'bunyang-map-theme';
-export const THEME_CHOICES = ['system', 'light', 'dark'];
 
 /** 저장값·버튼값을 'light' | 'dark' | 'system' 으로. 정확히 'light'·'dark' 만 고정하고 나머지는 시스템(theme-init.js 와 같은 규칙) */
 export function normalizeTheme(value) {
@@ -925,7 +710,6 @@ export function applyTheme(theme, { root, meta, buttons = [] }) {
   }
   return t;
 }
-
 
 // --- 날짜·수집 시각 -----------------------------------------------------------
 
@@ -1063,7 +847,6 @@ export function isNewItem(item, baseline) {
 // --- 새 소식(feed) ------------------------------------------------------------
 
 export const FEED_KINDS = ['공고', '접수', '뉴스', '일정', '단계'];
-export const FEED_KIND_LABEL = { all: '전체', 공고: '청약 공고', 접수: '접수 일정', 뉴스: '뉴스', 일정: '일정 보도', 단계: '단계 변경' };
 export const FEED_KIND_CLASS = { 공고: 'k-notice', 접수: 'k-apply', 뉴스: 'k-news', 일정: 'k-plan', 단계: 'k-stage' };
 // 블록 없이 지구 전체에 걸린 소식을 고르는 값('#t=…&b=지구전체')
 export const WHOLE_TOWN = '지구전체';
@@ -1081,7 +864,7 @@ export function cleanFeed(list) {
     seen.add(id);
     const src = f.source && typeof f.source === 'object' ? f.source : {};
     return [{
-      id, date: f.date, kind: f.kind, title, i,
+      id, storyId: textOrNull(f.storyId), date: f.date, kind: f.kind, title, i,
       projectId: f.projectId === null || f.projectId === undefined ? null : String(f.projectId),
       block: textOrNull(f.block),
       rental: f.rental === true,
@@ -1125,17 +908,6 @@ export function blockLatestText(items, today) {
   const first = list[0];
   const outlet = textOrNull(first.source?.title);
   return `최근 ${shortDate(first.date, today)} ${outlet ? `${outlet} ` : ''}기사 (${NEWS_CREDIT})`;
-}
-
-/** 지구 화면 머리의 예상 근거 한 줄: '다음 블록 예상 근거 · 규칙: 오늘부터 0~2년'. 근거가 없으면 null */
-export function windowBasisNote(project) {
-  const basis = textOrNull(project?.windowBasis);
-  return basis ? `${windowFactLabel(project)} 근거 · ${basis}` : null;
-}
-
-/** 사업 목록의 '소식 N': 그 사업의 뉴스 소식 수(손으로 고른 기사와 네이버 관련 소식, visibleFeed 뒤의 feed) */
-export function projectNewsCount(feed, projectId) {
-  return (Array.isArray(feed) ? feed : []).filter((f) => f.kind === '뉴스' && f.projectId === projectId).length;
 }
 
 /** 소식의 블록(비교용 key): 'A9·A11' → ['A9', 'A11'], 블록이 없으면 [] */
@@ -1187,29 +959,6 @@ export function inBlock(item, block, split = null) {
   const { key, rental } = selParts(block);
   if (!blocks.includes(key)) return false;
   return !split?.has(key) || (item?.rental === true) === rental;
-}
-
-/** 소식 거르기 { kind: 'all' | 종류, onlyNew, projectId, block, split }. NEW 판단은 isNew(item) */
-export function filterFeed(feed, filter = {}, isNew = () => false) {
-  const { kind = 'all', onlyNew = false, projectId = null, block = null, split = null } = filter ?? {};
-  return (Array.isArray(feed) ? feed : []).filter((f) => (kind === 'all' || f.kind === kind)
-    && (!onlyNew || isNew(f)) && (!projectId || f.projectId === projectId) && inBlock(f, block, split));
-}
-
-/** 종류별 개수 { all, 공고, 접수, 뉴스, 일정, 단계 } */
-export function feedKindCounts(feed) {
-  const out = { all: 0, ...Object.fromEntries(FEED_KINDS.map((k) => [k, 0])) };
-  for (const f of Array.isArray(feed) ? feed : []) {
-    out.all += 1;
-    if (f.kind in out) out[f.kind] += 1;
-  }
-  return out;
-}
-
-/** 종류별 개수 글자: '청약 공고 1, 접수 일정 2, 뉴스 1' (0 은 뺌) */
-export function kindBreakdown(items) {
-  const c = feedKindCounts(items);
-  return FEED_KINDS.filter((k) => c[k]).map((k) => `${FEED_KIND_LABEL[k]} ${c[k]}`).join(', ');
 }
 
 /** 출처 글자 '메트로신문 2026-11-03'. 낸 곳: outlet → 제목 끝 괄호 → 짧은 제목(20자까지) → 주소 호스트 */
@@ -1271,98 +1020,13 @@ export function receivingNow(projects, today) {
   return out.sort((a, b) => a.end.localeCompare(b.end));
 }
 
-// 이 날수 안에 접수가 시작하는 공고가 있으면 블록별 분양 단계가 아니어도 '분양 중인 신도시'에 넣는다
-export const SELLING_SOON_DAYS = 14;
-
-/**
- * 공고의 접수 상태: 'open'(오늘 접수 중) | 'soon'(limit 날까지 접수 시작) | null.
- * 접수 단계가 없으면 공고일~마감일(파이프라인 live 와 같은 기준)을 접수 기간으로 본다.
- */
-export function noticeReception(notice, today, limit = addDays(today, SELLING_SOON_DAYS)) {
-  let stages = receptionStages(notice);
-  if (!stages.length && isYmd(notice?.end)) stages = [{ start: isYmd(notice.announceDate) ? notice.announceDate : notice.end, end: notice.end }];
-  if (stages.some((st) => st.start <= today && today <= st.end)) return 'open';
-  if (stages.some((st) => st.start > today && st.start <= limit)) return 'soon';
-  return null;
-}
-
-/**
- * '블록별로 분양 중인 신도시'에 보일 공공주택지구: 블록별 분양 단계이거나, 이어진 공고의 접수가 열려 있거나 14일 안에 시작하는 곳.
- * 순서: 접수 중인 지구 먼저, 그다음 다음 블록 예상 시기(window.from)가 이른 순(없으면 뒤), 이름순.
- */
-export function sellingTowns(projects, today) {
-  const limit = addDays(today, SELLING_SOON_DAYS);
-  return (Array.isArray(projects) ? projects : [])
-    .filter((p) => p?.kind === '공공주택지구')
-    .map((p) => {
-      // 임대 공고(행복주택 등)는 분양 중으로 세지 않는다
-      const states = entriesOf(p.notices).filter((n) => !isRentalNotice(n)).map((n) => noticeReception(n, today, limit));
-      return { p, open: states.includes('open'), soon: states.includes('soon') };
-    })
-    .filter((x) => x.p.stage === '블록별 분양' || x.open || x.soon)
-    .sort((a, b) => Number(b.open) - Number(a.open)
-      || (toYm(a.p.window?.from) ?? '9999-99').localeCompare(toYm(b.p.window?.from) ?? '9999-99')
-      || String(a.p.name ?? '').localeCompare(String(b.p.name ?? ''), 'ko'))
-    .map((x) => x.p);
-}
-
-/** 접수 중 한 줄: '구리갈매역세권 B-1 1순위, 11-11 마감' (임대면 끝에 '(임대)') */
-export function receivingText(r, name = r?.project?.name) {
-  const who = [name, r?.block].filter(Boolean).join(' ');
-  return `${who} ${r?.stage ?? '접수'}, ${String(r?.end ?? '').slice(5)} 마감${r?.rental ? ' (임대)' : ''}`;
-}
-
 // --- 요약판 --------------------------------------------------------------------
 
 export const PLANNED_STATUSES = ['다음 예정(보도)', '계획 보도'];
 
-/** 다음 예정 블록(보도): 블록별 분양 지구의 임대가 아닌 '다음 예정(보도)'·'계획 보도' 줄 [{ project, block, expected }] */
-export function plannedBlocks(projects, today) {
-  return (Array.isArray(projects) ? projects : []).filter(isBlockTownProject).flatMap((p) => blockRows(p, today)
-    .filter((r) => !r.rental && PLANNED_STATUSES.includes(r.status))
-    .map((r) => ({ project: p, block: r.block, expected: r.plan?.expected ?? null })));
-}
-
-/** '하남교산 A9·A11 (2026-하반기), 구리갈매역세권 S-1' — 지구별로 묶고, 예정 시기가 모두 같으면 괄호로 */
-export function plannedText(list) {
-  const groups = new Map();
-  for (const x of Array.isArray(list) ? list : []) {
-    const key = x.project?.id ?? x.project?.name;
-    const g = groups.get(key) ?? { name: x.project?.name ?? '', blocks: [], expected: new Set() };
-    g.blocks.push(x.block);
-    g.expected.add(x.expected ?? '');
-    groups.set(key, g);
-  }
-  return [...groups.values()].map((g) => {
-    const [only] = g.expected;
-    return `${g.name} ${g.blocks.join('·')}${g.expected.size === 1 && only ? ` (${only})` : ''}`;
-  }).join(', ');
-}
-
-/** 서울 1년 안(공고 중 포함) 사업 수와 구별 수(많은 순) { total, byDistrict: [[구, n], …] } */
-export function seoulSoon(projects, bucketFn) {
-  const by = new Map();
-  let total = 0;
-  for (const p of Array.isArray(projects) ? projects : []) {
-    if (p?.region !== '서울') continue;
-    const b = bucketFn(p);
-    if (b !== 'live' && b !== 'soon') continue;
-    total += 1;
-    by.set(p.district, (by.get(p.district) ?? 0) + 1);
-  }
-  return { total, byDistrict: [...by].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]), 'ko')) };
-}
-
 // --- 청약 일정(달력) ------------------------------------------------------------
 
-export const CALENDAR_DAYS = 21;
 export const WINNER_LABEL = '당첨자 발표';
-
-/** 일정 색: 당첨자 발표 → win(파랑), 임대 → rent(점선), 그 밖 접수 → live(초록) */
-export function calendarTone(event) {
-  if (event?.label === WINNER_LABEL) return 'win';
-  return event?.rental === true ? 'rent' : 'live';
-}
 
 /** projects.json 의 calendar 를 화면용으로: 날짜·이름이 맞는 것만, 날짜 순 */
 export function cleanCalendar(list) {
@@ -1371,38 +1035,6 @@ export function cleanCalendar(list) {
     projectId: e.projectId === null || e.projectId === undefined ? null : String(e.projectId),
     block: textOrNull(e.block), title: textOrNull(e.title), rental: e.rental === true, url: safeHttpUrl(e.url),
   })).sort((a, b) => a.date.localeCompare(b.date) || a.i - b.i).map(({ i, ...e }) => e);
-}
-
-/**
- * 오늘부터 n 일 칸: [{ date, dow, isToday, weekend, label('11/10' — 첫날과 1일만 달 표시), events }]
- */
-export function calendarDays(calendar, today, n = CALENDAR_DAYS) {
-  const byDate = new Map();
-  for (const e of Array.isArray(calendar) ? calendar : []) {
-    if (!byDate.has(e.date)) byDate.set(e.date, []);
-    byDate.get(e.date).push(e);
-  }
-  return Array.from({ length: n }, (_, i) => {
-    const date = addDays(today, i);
-    const dow = weekdayOf(date);
-    const month = Number(date.slice(5, 7));
-    const day = Number(date.slice(8, 10));
-    return { date, dow, isToday: i === 0, weekend: dow === 0 || dow === 6, label: i === 0 || day === 1 ? `${month}/${day}` : String(day), events: byDate.get(date) ?? [] };
-  });
-}
-
-/** 달력 칸 안의 짧은 글자: 'B-1 1순위', 블록이 없으면 사업 이름, 당첨자 발표는 '당첨' */
-export function calendarShort(event, nameOf = () => '') {
-  const label = event?.label === WINNER_LABEL ? '당첨' : stageShort(event?.label);
-  return `${event?.block ?? nameOf(event?.projectId) ?? ''} ${label}`.trim();
-}
-
-/** 화면 읽기용 일정 글: 일정이 있는 날만 [{ date: '11/10', text: '구리갈매역세권 B-1 1순위, …' }] */
-export function agendaItems(days, nameOf = () => '') {
-  return (Array.isArray(days) ? days : []).filter((d) => d.events.length).map((d) => ({
-    date: `${Number(d.date.slice(5, 7))}/${Number(d.date.slice(8, 10))}`,
-    text: d.events.map((e) => `${[nameOf(e.projectId), e.block, e.label].filter(Boolean).join(' ')}${e.rental ? '(임대)' : ''}`).join(', '),
-  }));
 }
 
 // --- 지구(블록별 분양) -----------------------------------------------------------
@@ -1463,26 +1095,6 @@ export function blockSteps(row) {
 /** 지구 화면(#t=)으로 볼 사업: 블록별 분양 지구, 또는 출처가 있는 블록이 있는 공공주택지구(광명시흥처럼 분양 전이어도 블록이 정해진 곳) */
 export const isTownView = (project) => isBlockTownProject(project)
   || (project?.kind === '공공주택지구' && entriesOf(project?.blocks).length > 0);
-
-/**
- * 지구의 지금 상태 한 줄 { tone: 'live' | 'win' | 'plan' | 'muted', label, text }.
- * 접수 중이면 '지금 접수 중'·'B-1 1순위 오늘, 당첨 발표 11-17', 아니면 앞으로 잡힌 일정, 아니면 예상 시기.
- */
-export function townHeadline(project, calendar, today, todayYm) {
-  const live = receivingNow([project], today)[0];
-  if (live) {
-    const what = [live.block, live.stage].filter(Boolean).join(' ');
-    const when = live.start === today ? '오늘' : '접수 중';
-    const tail = live.winnerDate ? `당첨 발표 ${live.winnerDate.slice(5)}` : `${live.end.slice(5)} 마감`;
-    return { tone: 'live', label: '지금 접수 중', text: `${what} ${when}, ${tail}${live.rental ? ' (임대)' : ''}` };
-  }
-  const next = (Array.isArray(calendar) ? calendar : []).find((e) => e.projectId === project?.id && e.date >= today);
-  if (next) {
-    return { tone: next.label === WINNER_LABEL ? 'win' : 'live', label: '다음 일정', text: `${[next.block, next.label].filter(Boolean).join(' ')} ${next.date.slice(5)}${next.rental ? ' (임대)' : ''}` };
-  }
-  const bucket = bucketOf(project, todayYm);
-  return { tone: ['soon', 'mid', 'live'].includes(bucket) ? 'plan' : 'muted', label: windowFactLabel(project), text: windowLabel(project, todayYm) };
-}
 
 /** 관심 지구 목록(watchlist): 이름이 있는 것만 { name, kind, region, tracked, projectId } */
 export function cleanWatchlist(list) {
@@ -1565,11 +1177,6 @@ export function stampLine(generatedAt, now = new Date()) {
   return when ? `${when} 수집, 다음 ${nextCollection(now).time}` : '수집 시각 정보 없음';
 }
 
-/** 지금 접수 중인 사업(지구) 수: 접수 중인 공고가 있는 서로 다른 사업. 요약판 칸과 머리말이 같이 쓴다 */
-export function liveProjectCount(projects, today) {
-  return new Set(receivingNow(projects, today).map((r) => r.project?.id)).size;
-}
-
 /** 한글 등 입력기 조합 중의 키(조합을 끝내는 Enter 포함)인지. 이때는 검색 단축키를 쓰지 않는다 */
 export function isComposingKey(e) {
   return e?.isComposing === true || e?.keyCode === 229;
@@ -1577,11 +1184,6 @@ export function isComposingKey(e) {
 
 // 검색 결과 수 알림: 이만큼 입력이 멈췄을 때, 수가 바뀐 경우만
 export const SEARCH_ANNOUNCE_MS = 300;
-
-/** 아직 보지 않은(NEW) 소식 수 */
-export function unseenCount(feed, baseline) {
-  return entriesOf(feed).filter((f) => isNewItem(f, baseline)).length;
-}
 
 // 검색 결과 묶음과 묶음마다 먼저 보일 수. 이 수만큼 채운 뒤 남은 자리는 같은 순서로 더 채운다(모두 SEARCH_MAX 안)
 export const SEARCH_GROUPS = Object.freeze([['신도시', 3], ['블록', 4], ['사업', 5], ['소식', 3]]);

@@ -69,9 +69,13 @@ export function endedCard(e, { key = 'en' } = {}) {
     lines.length ? h('dl', { class: 'mini' }, lines.map(([t, v]) => h('div', {}, h('dt', {}, t), h('dd', {}, v)))) : null);
 }
 
+const ENDED_SHOWN = 6; // 처음 보이는 끝난 분양 수
+
 function endedSection() {
   const list = endedSales(state.projects, state.data.home?.rates, state.today).slice(0, PAGE_SIZE);
   return section('end-h', '최근 끝난 분양', list.length ? '지난 여섯 달 동안 접수가 끝난 공고입니다. 확인된 경쟁률과 분양가, 지금 시세만 적었습니다.' : null,
-    list.length ? h('ul', { class: 'ended' }, list.map((e) => endedCard(e))) : h('p', { class: 'empty' }, '지난 여섯 달 동안 접수가 끝난 분양 공고가 자료에 없습니다.'),
+    list.length ? h('ul', { class: 'ended' }, list.slice(0, ENDED_SHOWN).map((e) => endedCard(e))) : h('p', { class: 'empty' }, '지난 여섯 달 동안 접수가 끝난 분양 공고가 자료에 없습니다.'),
+    list.length > ENDED_SHOWN ? h('details', { class: 'memo' }, h('summary', {}, `${list.length - ENDED_SHOWN}곳 더 보기`),
+      h('ul', { class: 'ended' }, list.slice(ENDED_SHOWN).map((e) => endedCard(e)))) : null,
     list.some((e) => e.rate) ? h('p', { class: 'sub foot-note' }, '경쟁률 자료: 청약홈 실시간 집계이며 최종 발표와 다를 수 있습니다.') : null);
 }

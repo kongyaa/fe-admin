@@ -259,7 +259,8 @@ body.sheet-open { overflow: hidden; }
   min-height: 44px; padding: 0 12px; border: 1px solid var(--edge); background: var(--paper); color: var(--ink); font-size: .875rem; cursor: pointer;
 }
 .picks button:hover, .pick-btn:hover { background: var(--grid); }
-.picks button[aria-pressed="true"], .pick-btn[aria-pressed="true"], .star-btn[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.picks button[aria-pressed="true"], .star-btn[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.pick-btn[aria-pressed="true"] { background: var(--survey); color: var(--paper); border-color: var(--survey); }
 .field { display: inline-flex; align-items: center; gap: 8px; font-size: .875rem; }
 .field select, .field input { min-height: 44px; border: 1px solid var(--edge); background: var(--paper); padding: 0 10px; font-size: .9375rem; min-width: 0; max-width: 100%; }
 .field input::placeholder { color: var(--muted); opacity: 1; }
@@ -324,9 +325,10 @@ a.cal-bar:hover { text-decoration: underline; }
 .cal-tight .cal-today, .cal-tight .cal-holiday { display: none; }
 .cal-band { height: 8px; margin: 0 2px 3px; }
 .cal-rows { list-style: none; margin: 0; padding: 2px 0 4px; }
-.cal-row { display: grid; grid-template-columns: 14px 78px minmax(0, 1fr); gap: 8px; align-items: center; min-height: 44px; padding: 4px 0; font-size: .875rem; line-height: 1.45; color: var(--ink); text-decoration: none; }
+.cal-row { display: grid; grid-template-columns: 14px 88px minmax(0, 1fr); gap: 8px; align-items: center; min-height: 44px; padding: 4px 0; font-size: .875rem; line-height: 1.45; color: var(--ink); text-decoration: none; }
 a.cal-row:hover { text-decoration: underline; }
 .cal-rows li + li { border-top: 1px solid var(--grid); }
+.cal-row b { white-space: nowrap; letter-spacing: -.02em; }
 .cal-key { height: 11px; }
 
 /* --- 홈: 가격과 경쟁률 --- */
@@ -394,13 +396,13 @@ a.cal-row:hover { text-decoration: underline; }
 .gu-panel h2 { padding: 14px 16px; border-bottom: 1px solid var(--ink); }
 .gu-panel ul { list-style: none; margin: 0; padding: 0; }
 .gu-panel li { padding: 12px 16px; border-bottom: 1px solid var(--grid); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; }
-.gp-name { flex: 1 1 200px; min-width: 0; }
+.gp-name { flex: 1 1 150px; min-width: 0; }
 .gp-size { font-size: .875rem; text-align: right; }
 .gp-none { padding: 16px 16px 0; }
 .gp-all { padding: 4px 16px; }
 .town-grid, .far-grid { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; background: var(--rule); border: 1px solid var(--rule); }
 .town-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
-.town-grid li { background: var(--paper); padding: 12px 16px; min-height: 48px; display: flex; justify-content: space-between; gap: 12px; }
+.town-grid li { background: var(--paper); padding: 12px 16px; min-height: 48px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .town-grid li > span { font-size: .875rem; text-align: right; }
 .far-grid { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
 .far-grid li { background: var(--paper); padding: 14px 16px; }
@@ -500,7 +502,8 @@ a.cal-row:hover { text-decoration: underline; }
 .tl-title { font-size: .9375rem; line-height: 1.5; }
 .tl-empty { font-size: .875rem; color: var(--muted); }
 .memo { font-size: .875rem; color: var(--muted); }
-.memo summary { cursor: pointer; color: var(--ink); font-weight: 500; min-height: 40px; display: flex; align-items: center; }
+.memo summary { cursor: pointer; color: var(--survey); text-decoration: underline; text-underline-offset: 3px; min-height: 44px; display: inline-flex; align-items: center; }
+.memo .ended { margin-top: 8px; color: var(--ink); }
 .memo p { margin-top: 6px; white-space: pre-line; max-width: 90ch; }
 
 /* 지구 화면 */
@@ -699,7 +702,8 @@ a.cal-row:hover { text-decoration: underline; }
   .day-sec > h2 { flex-basis: 100%; }
   .sched-when { flex-basis: 96px; }
   .sched-row { gap: 2px 12px; }
-  .sched-body { flex-basis: 170px; }
+  .sched-body { flex-basis: 140px; }
+  .sched-tags { flex-direction: column; align-items: flex-end; }
   .region-cols { gap: 22px; }
   .gu-map { gap: 3px; }
   .compare { padding: 8px 12px; }
@@ -722,9 +726,8 @@ a.cal-row:hover { text-decoration: underline; }
 @media (pointer: coarse), (max-width: 520px) {
   .btn, .fchip, .linkish, .theme-menu button { min-height: 44px; }
   a.cal-bar { min-height: 44px; display: flex; align-items: center; }
-  .memo summary { min-height: 44px; }
   /* 소식 줄과 블록 카드의 출처 링크도 높이 44px 이상 */
-  .tl-src a, .bcard-src a, .perf a, .rsrc a, .rent-hanam .sub a, .src-list a, .source-list a, .town-grid a, .news-similar a, .similar li a { display: inline-flex; align-items: center; min-height: 44px; }
+  .tl-src a, .bcard-src a, .perf a, .rsrc a, .rent-hanam .sub a, .src-list a, .source-list a, .news-similar a, .similar li a { display: inline-flex; align-items: center; min-height: 44px; }
   .tl-meta { row-gap: 0; }
   .tl-item { gap: 0; }
   .bcard-src { display: flex; flex-wrap: wrap; align-items: center; column-gap: 4px; }

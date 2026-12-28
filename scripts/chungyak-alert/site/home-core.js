@@ -18,6 +18,7 @@ const households = (n) => (positive(n) ? `${n.toLocaleString('ko-KR')}세대` : 
 
 /** 착공하고 이만큼 지났는데 이어진 공고가 없으면 '이미 분양했을 가능성'(파이프라인 expected-window.js 와 같은 값) */
 export const LIKELY_SOLD_MONTHS = 30;
+export const LIKELY_SOLD_STAGES = ['착공', '일반분양'];
 /** 이주하고 이만큼 지나야 가까운 후보로 본다 */
 export const MOVED_MONTHS = 12;
 /** 이보다 적은 표본의 비율은 보이지 않는다 */
@@ -88,7 +89,7 @@ export function timing(project, today) {
   }
   if (past) return { ...out, kind: 'announced', label: past.announceDate ? `${monthLabel(toYm(past.announceDate))} 공고` : '공고 있었음', notice: past };
   if (p.stage === '준공' || p.windowStatus === 'done') return { ...out, kind: 'done', label: '준공' };
-  if (p.stage === '착공' && (stageMonths(p, todayYm) ?? 0) > LIKELY_SOLD_MONTHS) return { ...out, kind: 'likely', label: '이미 분양했을 가능성' };
+  if (LIKELY_SOLD_STAGES.includes(p.stage) && (stageMonths(p, todayYm) ?? 0) > LIKELY_SOLD_MONTHS) return { ...out, kind: 'likely', label: '이미 분양했을 가능성' };
   return out;
 }
 
@@ -343,7 +344,7 @@ function basisText(b) {
 
 /**
  * 홈의 가격 비교 줄. 근거(지역, 거래 수)가 없는 비교는 빼고, 접수가 끝난 공고(ended)도 뺀다.
- * 임대의 비율은 기관이 보증금 상한을 발표한 공고(depositCap)만 보인다.
+ * 임대의 비율은 기관이 보증금 상한을 발표한 공고(depositCap)만 보인다(발표한 상한만 적는 줄도 마찬가지).
  * [{ saleKind, who, name, area, href, gap: '35% 낮음', width(막대에서 가격이 차지하는 비율 0~1), price, compare, basis, official, cap }] 싼 순, 발표만 있는 줄은 뒤에
  */
 export function priceItems(list, { byId = new Map(), rentals = null, ended = new Set() } = {}) {
@@ -370,7 +371,7 @@ export function priceItems(list, { byId = new Map(), rentals = null, ended = new
         compare: `${b.scopeLabel.trim()} ${rent ? '전세 중간값' : '주변 시세'} ${fmtManwon(x.compare)}`, basis: basisText(b),
       }];
     }
-    const rate = rent && official ? officialRate(official.text) : null;
+    const rate = cap && official ? officialRate(official.text) : null;
     return rate ? [{ ...base, rate, gap: `${Math.round(rate * 100)}% 이상 낮음`, width: 1 - rate, official, cap: null, compare: `${official.text}, ${official.by} 발표`, basis: null }] : [];
   }).sort((a, b) => Number(Boolean(a.official)) - Number(Boolean(b.official)) || b.rate - a.rate);
 }
@@ -410,7 +411,7 @@ export function homeRates(list) {
 
 // --- 최근 끝난 분양 -------------------------------------------------------------------------
 
-export const ENDED_DAYS = 183;
+export const ENDED_DAYS = 183; // '최근 끝난 분양'에 두는 기간(공고일 기준, 여섯 달)
 
 /**
  * 접수가 끝난 최근 분양 공고 [{ key, name, place, date, project, block, rate(cleanRates 줄), performance(블록 분양 성과), url }] 최근 공고 순.

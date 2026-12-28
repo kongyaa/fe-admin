@@ -103,7 +103,7 @@ function stepsSection(p, t) {
   const sale = { plan: ['분양', t.label], live: ['분양', '공고 중'], sold: ['분양', t.sold ? monthLabel(t.sold.month) : null], announced: ['분양', t.label] }[t.kind] ?? null;
   return section('hist-h', '지나온 단계', null,
     h('ol', { class: 'steps' }, stages.slice(0, idx + 1).map((name, i) => h('li', { 'aria-current': i === idx ? 'step' : null },
-      h('b', {}, name), h('span', { class: 'sub block' }, typeof dates[name] === 'string' ? monthLabel(dates[name]) : '날짜 자료 없음', i === idx && months ? `, ${stageAge(p, state.todayYm).replace(`${p.stage} `, '')}` : null))),
+      h('b', {}, name), h('span', { class: 'sub block' }, monthLabel(toYm(dates[name])) ?? '날짜 자료 없음', i === idx && months ? `, ${stageAge(p, state.todayYm).replace(`${p.stage} `, '')}` : null))),
     sale && stages[idx] !== '일반분양' ? h('li', { class: 'is-sale' }, h('b', {}, sale[0]), h('span', { class: 'sub block' }, sale[1])) : null));
 }
 
@@ -113,13 +113,13 @@ function priceSection(p) {
   const rates = cleanRates(state.data.home?.rates).filter((r) => r.projectId === p.id);
   const near = endedSales(state.projects, state.data.home?.rates, state.today).filter((e) => e.place && e.place === p.district && e.project?.id !== p.id && (e.rate || e.performance)).slice(0, 4);
   if (!price.length && !rates.length && !near.length) return null;
-  return section('price-h', price.length || rates.length ? '가격과 경쟁률' : '같은 구의 최근 분양', null,
+  return section('price-h', '가격 가늠', null,
     price.length || rates.length ? h('ul', { class: 'ended' },
       price.map((x) => h('li', { class: 'ended-card' }, h('b', {}, `${x.name}${x.area ? ` ${Math.floor(x.area)}㎡` : ''}, 주변 시세보다 ${x.gap}`), h('span', { class: 'block' }, x.price), h('span', { class: 'block' }, x.compare), x.basis ? h('span', { class: 'sub block' }, x.basis) : null)),
       rates.map((r) => h('li', { class: 'ended-card' }, h('b', {}, `1순위 ${r.shortfall ? '미달, ' : ''}${rateLabel(r.rate)}`), h('span', { class: 'block' }, `${r.name}, ${monthLabel(r.date.slice(0, 7))} 공고`),
         r.price ? h('span', { class: 'block' }, `분양가 최고 ${fmtManwon(r.price)}${r.area ? ` (${Math.floor(r.area)}㎡)` : ''}`) : null,
         h('span', { class: 'sub block' }, '청약홈 실시간 집계이며 최종 발표와 다를 수 있습니다.')))) : null,
-    near.length && (price.length || rates.length) ? h('h3', {}, '같은 구의 최근 분양') : null,
+    near.length ? h('h3', {}, '같은 구의 최근 분양') : null,
     near.length ? h('ul', { class: 'ended' }, near.map((e) => endedCard(e, { key: 'near' }))) : null);
 }
 
