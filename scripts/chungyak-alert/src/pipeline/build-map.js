@@ -15,7 +15,7 @@ import {
 import { linkNotices } from './link-notices.js';
 import { loadNews, resolveNews } from './curated-news.js';
 import {
-  NEWS_PUBLISH_DAYS, collectNews, createNewsClient, newsTargets,
+  NEWS_PUBLISH_DAYS, carryNews, collectNews, createNewsClient, newsTargets, resumeFrom,
 } from './news.js';
 import { TOWN_STAGES, loadNewtowns } from './newtowns.js';
 import { DEFAULT_PREVIOUS_URL, buildChanges, loadPrevious } from './previous.js';
@@ -118,11 +118,12 @@ async function collectPerformance(projects, {
 
 // 관련 소식(네이버 뉴스 검색). 구간(bucket)과 noticeMatch가 필요해 bucketOf 뒤, toPublic 전에 부른다.
 // 기사는 오늘 기준 14일(NEWS_PUBLISH_DAYS)까지만 싣는다. 지도는 하루 두 번 다시 만들지만 다음 빌드까지 남는 기간을
-// 넉넉히 7일(MAP_REBUILD_DAYS)로 잡아 14 + 7 = 21일, 약관의 서버 보관 한도(21일) 안에 든다. 새 소식(feed)의 네이버 기사도
-// 이번 빌드의 news에서만 만든다(이전 배포에서 잇지 않는다).
-// 키가 없으면 skipped=no_key. 어떤 실패도 지도 빌드를 멈추지 않는다(사업별 실패는 collectNews가, 남은 예외는 여기서 kind로 센다).
+// 넉넉히 7일(MAP_REBUILD_DAYS)로 잡아 14 + 7 = 21일, 약관의 서버 보관 한도(21일) 안에 든다.
+// 이번에 검색하지 못한 사업(PR 빌드, 429, 시간 한도, 네트워크 오류)의 기사는 이전 배포에서 잇는다(collectMapNews). 처음에는 보관 기간이
+// 늘지 않게 아예 잇지 않았는데, 한도 초과 한 번에 기사가 모두 사라졌다. 이은 기사도 기사 날짜로 같은 14일을 재므로 한도는 그대로다.
+// PR 빌드는 네이버를 부르지 않는다(skipped=pull_request, 같은 키의 한도를 배포 빌드가 쓰게). 키가 없으면 skipped=no_key. 어떤 실패도 지도 빌드를 멈추지 않는다(사업별 실패는 collectNews가, 남은 예외는 여기서 kind로 센다).
 // stats.projects는 검색 대상 사업 수(newsTargets), checked는 실제로 검색한 수(멈추면 더 적다), matched는 기사가 남은 수.
-async function collectMapNews(projects, {
+async function searchMapNews(targets, {
   fetch, env, today, sleep, news,
 }) {
   const empty = (extra) => ({
@@ -133,12 +134,12 @@ async function collectMapNews(projects, {
     },
   });
   try {
+    if (env.GITHUB_EVENT_NAME === 'pull_request') return empty({ skipped: 'pull_request' });
     const id = String(env.NAVER_CLIENT_ID ?? '').trim();
     const secret = String(env.NAVER_CLIENT_SECRET ?? '').trim();
     if (!id || !secret) return empty({ skipped: 'no_key' });
     maskValue(id, env);
     maskValue(secret, env);
-    const targets = newsTargets(projects);
     const result = await news({
       projects: targets,
       client: createNewsClient({ fetch, env, sleep }),
@@ -157,11 +158,26 @@ async function collectMapNews(projects, {
         skipped: null,
         errors: [...new Set(result.errors ?? [])],
         stopped: result.stopped ?? null,
+        next: result.next ?? null,
       },
     };
   } catch (error) {
     return empty({ errors: [error instanceof AppError ? error.kind : 'news_failed'] });
   }
+}
+
+// 검색하고, 검색하지 못한 사업의 기사는 이전 배포에서 잇는다. previous: loadPrevious의 data(없으면 null).
+// stats.carried는 기사를 이은 사업 수, next는 다음 실행이 검색을 시작할 사업 id(중간에 멈추지 않았으면 null, 검색을 안 했으면 이전 값).
+async function collectMapNews(projects, { previous, today, ...options }) {
+  const targets = newsTargets(projects);
+  const resume = targets.some((project) => project.id === previous?.newsNext) ? previous.newsNext : null;
+  const result = await searchMapNews(resumeFrom(targets, resume), { today, ...options });
+  const carried = carryNews(previous?.projects, targets, { searched: result.searched, today });
+  return {
+    ...result,
+    byId: { ...carried, ...result.byId },
+    stats: { next: resume, ...result.stats, carried: Object.keys(carried).length },
+  };
 }
 
 async function collectNotices({ fetch, env, today, sleep }) {
@@ -305,23 +321,23 @@ export async function buildMap({
   const perf = await collectPerformance(staged, {
     fetch, env, today, sleep, fullNotices: notices.notices, performance, config,
   });
-  const newsResult = await collectMapNews(staged, {
-    fetch, env, today, sleep, news,
+  const tap = tapPrevious({ fetch, readFile });
+  const prev = await loadPrevious({
+    fetch: tap.fetch, ...(previous ?? {}), readFile: tap.readFile, sleep,
   });
-  // 분양 성과(블록 줄)와 관련 소식(네이버, 이번 빌드에서 받은 것만)을 붙인 내부 사업
+  const newsResult = await collectMapNews(staged, {
+    fetch, env, today, sleep, news, previous: prev.data,
+  });
+  // 분양 성과(블록 줄)와 관련 소식(네이버)을 붙인 내부 사업
   const internal = staged.map((project) => {
     const withPerf = attachPerformance(project, perf.results);
     const items = newsResult.byId[project.id];
     return Array.isArray(items) && items.length ? { ...withPerf, news: items } : withPerf;
   });
 
-  const tap = tapPrevious({ fetch, readFile });
-  const prev = await loadPrevious({
-    fetch: tap.fetch, ...(previous ?? {}), readFile: tap.readFile, sleep,
-  });
   // 이전 배포를 못 읽으면 changes는 since: null, items: [](buildChanges), 이어 오던 단계 소식도 없다
   const changes = buildChanges(prev.data, internal);
-  // 새 소식의 뉴스: news.yaml 기사(계속 둔다)와 네이버 관련 소식(internal의 news, 이번 빌드의 14일 안 기사만. 이전 배포에서 잇지 않는다)
+  // 새 소식의 뉴스: news.yaml 기사(계속 둔다)와 네이버 관련 소식(internal의 news, 14일 안 기사만)
   const feed = buildFeed({
     projects: internal,
     news: curated.items,
@@ -383,11 +399,11 @@ export function performanceLine(stats) {
     + `competition=${stats.competition} calls=${stats.calls} errors=${errors}${stats.skipped ? ` skipped=${stats.skipped}` : ''}`;
 }
 
-// 관련 소식 한 줄(건수와 오류 종류만). 키가 없으면 skipped=no_key. 오류가 있으면 끝에 종류(kinds=…)를 붙인다.
+// 관련 소식 한 줄(건수와 오류 종류만). 키가 없으면 skipped=no_key, PR 빌드면 skipped=pull_request. carried는 이전 배포의 기사를 이은 사업 수. 오류가 있으면 끝에 종류(kinds=…)를 붙인다.
 export function newsLine(stats) {
-  if (stats.skipped) return `map news skipped=${stats.skipped}`;
+  if (stats.skipped) return `map news skipped=${stats.skipped} carried=${stats.carried}`;
   const errors = Array.isArray(stats.errors) ? stats.errors : [];
-  return `map news checked=${stats.checked} matched=${stats.matched} projects=${stats.projects} `
+  return `map news checked=${stats.checked} matched=${stats.matched} carried=${stats.carried} projects=${stats.projects} `
     + `errors=${errors.length} stopped=${stats.stopped ?? 'none'}${errors.length ? ` kinds=${errors.join(',')}` : ''}`;
 }
 

@@ -417,7 +417,8 @@ test('buildFeed merges curated and Naver news, drops a Naver item whose URL a cu
   assert.deepEqual(dropCoveredNaver([naver]), [naver]);
 });
 
-test('Naver items are never carried from the previous feed', () => {
+// 이전 배포의 네이버 기사는 사업의 news로만 잇는다(news.js carryNews). 소식(feed)에서 이으면 네 값 검사와 14일 기준을 거치지 않는다
+test('Naver items are never carried from the previous feed itself', () => {
   const projects = [{ id: 'seoul-1', region: '서울' }];
   const old = {
     kind: '뉴스', projectId: 'seoul-1', date: '2026-11-01', title: '단계 변경: 아님', source: { title: '뉴시스', url: 'https://www.newsis.com/1', provider: 'naver' },
@@ -569,7 +570,7 @@ test('buildMap feed carries both curated news and this build\'s Naver news; logs
   assert.equal(data.sources.news.matched, 1);
   const lines = summaryLines(data);
   assert.match(lines[0], / curated=\d+$/);
-  assert.ok(lines.some((line) => /^map news checked=\d+ matched=1 projects=\d+ errors=0 stopped=none$/.test(line)));
+  assert.ok(lines.some((line) => /^map news checked=\d+ matched=1 carried=0 projects=\d+ errors=0 stopped=none$/.test(line)));
   assert.ok(lines.every((line) => !line.includes('http') && !line.includes('test-id')));
 });
 
