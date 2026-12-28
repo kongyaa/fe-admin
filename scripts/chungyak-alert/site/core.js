@@ -458,6 +458,9 @@ export function discountLabel(rate) {
   return `${pct}% ${rate > 0 ? '낮음' : '높음'}`;
 }
 
+/** 새 실거래를 받지 못해 저장해 둔 것으로 잰 시세의 표시: '2026-12-28' → '12월 28일에 받은 실거래'. 날짜가 없으면 null */
+export const fetchedText = (ymd) => (isYmd(ymd) ? `${Number(ymd.slice(5, 7))}월 ${Number(ymd.slice(8))}일에 받은 실거래` : null);
+
 export const areaLabel = (area) => `${Number(area.toFixed(2))}㎡`;
 
 function cleanPoint(point) {
@@ -561,7 +564,7 @@ export function marketPointText(point, label) {
     where,
     point.samples !== null ? `실거래 ${point.samples.toLocaleString('ko-KR')}건` : null,
     point.period,
-    point.fetchedOn ? `실거래 받은 날 ${point.fetchedOn}` : null,
+    fetchedText(point.fetchedOn),
   ].filter(Boolean);
   return `${head} (${parts.join(', ')})`;
 }

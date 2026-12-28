@@ -9,6 +9,7 @@ import {
 } from '../src/pipeline/home-price.js';
 import { REASONS } from '../src/pipeline/block-performance.js';
 import { REASONS as RENT_REASONS } from '../src/pipeline/rentals/jeonse.js';
+import { freshDb, storeOn } from './db-helpers.js';
 import { seoulFixture } from './map-fixtures.js';
 
 const today = '2026-12-29'; // 화요일
@@ -214,10 +215,42 @@ test('buildHomeMarket: sale and rental together, cheapest first, the rest only c
   assert.deepEqual([result.stats.priceCalls, result.stats.ratesCalls, result.stats.errors], [14, 0, []]);
 });
 
+test('buildHomeMarket reads and saves months through the shared store, and keeps the price when 국토부 is down', async () => {
+  const pg = await freshDb();
+  const input = {
+    projects: [{ id: 'town-hanam', name: '하남교산', district: '하남시', region: '경기', kind: '공공주택지구', blocks: [], notices: [summary('s1', '2027-01-04', '2027-01-05')] }],
+    notices: [hanam('s1', { stages: [stage('1순위 해당', '2027-01-04')] })],
+  };
+  const run = async (iso, { down = false } = {}) => {
+    const log = [];
+    const api = apiFetch({ log, models: { s1: [mdl('084.9800A', 64000)] } });
+    const fetch = async (url) => {
+      if (down && new URL(url).hostname === 'apis.data.go.kr') {
+        log.push(url);
+        throw new TypeError('fetch failed');
+      }
+      return api(url);
+    };
+    const store = storeOn(pg, { now: () => new Date(iso) });
+    await store.finish(); // 앞 단계(분양 성과)가 끝나 연결을 닫은 뒤에도 읽고 쓴다
+    const result = await market(fetch, { ...input, store });
+    return { ...result, line: store.line(), months: log.filter((url) => new URL(url).hostname === 'apis.data.go.kr').length };
+  };
+  const plain = await market(apiFetch({ models: { s1: [mdl('084.9800A', 64000)] } }), input);
+  const first = await run('2026-12-29T03:00:00Z');
+  assert.deepEqual([first.price, first.line], [plain.price, 'db=ok hit=0 refreshed=12 stale=0 written=12']);
+  const second = await run('2026-12-29T09:00:00Z');
+  assert.deepEqual([second.price, second.months, second.line], [plain.price, 0, 'db=ok hit=12 refreshed=0 stale=0 written=0']);
+  const kept = await run('2026-12-30T03:00:00Z', { down: true });
+  assert.equal(kept.price[0].compare, plain.price[0].compare);
+  assert.deepEqual(kept.price[0].basis, { ...plain.price[0].basis, staleTrades: { months: 8, fetchedOn: '2026-12-29' } }); // 매매 두 달과, 0건이라 날마다 확인하는 분양권 여섯 달
+  assert.deepEqual(kept.stats.errors, ['presale_network', 'molit_network']);
+});
+
 test('buildHomeMarket: rates are 청약홈 1순위 only, highest first, checked against the unit counts', async () => {
   const log = [];
   const notices = [full('a'), full('b'), full('half'), full('off'), full('none'), hanam('t', { name: '하남교산 A2블록 공공분양' })];
-  const projects = [{ id: 'town-hanam', name: '하남교산', district: '하남시', region: '경기', kind: '공공주택지구', notices: [{ key: 't' }], blocks: [{ block: 'A2', rental: false, performance: { noticeKey: 't', market: { now: { estimate: 90000, discountRate: 0.2, confidence: '중', scopeLabel: '하남시', period: 'p' } } } }] }];
+  const projects = [{ id: 'town-hanam', name: '하남교산', district: '하남시', region: '경기', kind: '공공주택지구', notices: [{ key: 't' }], blocks: [{ block: 'A2', rental: false, performance: { noticeKey: 't', market: { now: { estimate: 90000, discountRate: 0.2, confidence: '중', scopeLabel: '하남시', period: 'p', staleTrades: { months: 2, fetchedOn: '2026-12-28' } } } } }] }];
   const { rates, stats } = await market(apiFetch({
     log,
     rates: {
@@ -233,6 +266,7 @@ test('buildHomeMarket: rates are 청약홈 1순위 only, highest first, checked 
     ['하남교산 A2', '하남시', 100, false, 'town-hanam'], ['가상 b', '중랑구', 20, false, null], ['가상 a', '중랑구', 0.8, true, null],
   ]);
   assert.deepEqual([rates[0].price, rates[0].area, rates[0].market.estimate, rates[1].market], [72000, 85, 90000, null]);
+  assert.deepEqual(rates[0].market.staleTrades, { months: 2, fetchedOn: '2026-12-28' });
   assert.deepEqual([rates[1].applicants, rates[1].households, rates[1].announceDate], [1000, 50, '2026-11-10']);
   assert.deepEqual([stats.rates, stats.ratesFound, stats.ratesHeld], [3, 6, { partial: 1, mismatch: 1, missing: 1 }]);
   assert.equal(log.filter((url) => new URL(url).hostname === 'apis.data.go.kr').length, 0);

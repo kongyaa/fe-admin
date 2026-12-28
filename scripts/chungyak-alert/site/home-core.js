@@ -3,7 +3,7 @@
 
 import {
   NEWS_SHOW_DAYS, NON_APT_NOTICE_TYPES, REMAINDER_NOTICE_TYPES, addDays, blockKey, blockRows, countOrNull, discountLabel, entriesOf,
-  feedSourceLabel, finite, fmtManwon, isNaverItem, isRentalNotice, isTownView, isYmd, linkFor, monthLabel, monthsBetween, noticeBlock, positive,
+  feedSourceLabel, fetchedText, finite, fmtManwon, isNaverItem, isRentalNotice, isTownView, isYmd, linkFor, monthLabel, monthsBetween, noticeBlock, positive,
   receptionStages, safeHttpUrl, textOrNull, toYm, weekdayOf,
 } from './core.js';
 import { SALE_AUDIENCE, shortNotice } from './calendar-core.js';
@@ -355,12 +355,12 @@ export function periodLabel(period) {
   return y1 === y2 ? `${y1}년 ${Number(a)}~${Number(b)}월` : `${y1}년 ${Number(a)}월~${y2}년 ${Number(b)}월`;
 }
 
-// 지난번에 계산한 값이면 언제 계산했는지 밝힌다
+// 지난번에 계산한 값이면 언제 계산했는지, 저장해 둔 실거래로 쟀으면 언제 받은 것인지 밝힌다
 function basisText(b, today) {
   return [
     positive(b.complexes) ? `비교 단지 ${b.complexes}곳` : null,
     `거래 ${b.samples.toLocaleString('ko-KR')}건`, periodLabel(b.period), textOrNull(b.confidence) ? `신뢰도 ${b.confidence}` : null,
-    isYmd(b.asOf) && b.asOf !== today ? `${dayLabel(b.asOf)}에 계산한 값` : null,
+    isYmd(b.asOf) && b.asOf !== today ? `${dayLabel(b.asOf)}에 계산한 값` : null, fetchedText(b.staleTrades?.fetchedOn),
   ].filter(Boolean).join(', ');
 }
 
@@ -466,7 +466,7 @@ export function cleanRates(list) {
       applicants: countOrNull(r.applicants), households: countOrNull(r.households), projectId: r.projectId === null || r.projectId === undefined ? null : String(r.projectId),
       area: positive(r.area) ? r.area : null, price: positive(r.price) ? r.price : null, url: safeHttpUrl(r.url),
       market: positive(m?.estimate) ? {
-        estimate: m.estimate, discountRate: finite(m.discountRate) ? m.discountRate : null, confidence: textOrNull(m.confidence), scopeLabel: textOrNull(m.scopeLabel), period: textOrNull(m.period),
+        estimate: m.estimate, discountRate: finite(m.discountRate) ? m.discountRate : null, confidence: textOrNull(m.confidence), scopeLabel: textOrNull(m.scopeLabel), period: textOrNull(m.period), fetchedOn: m.staleTrades?.fetchedOn ?? null,
       } : null,
     }];
   });

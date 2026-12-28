@@ -168,10 +168,13 @@ export function openDb({
     readOnly,
     query: (text, params) => call((db) => db.query(text, params)),
     exec: (text) => call((db) => db.exec(text)),
+    // 닫은 뒤 다시 쓰면 새로 잇는다(쉬는 동안 연결을 붙잡지 않으려고 단계마다 닫는다)
     async close() {
-      if (!ready) return;
+      const last = ready;
+      ready = null;
+      if (!last) return;
       try {
-        await withTimeout(ready.then((raw) => raw.close()), (CLOSE_TIMEOUT_S + 1) * 1000);
+        await withTimeout(last.then((raw) => raw.close()), (CLOSE_TIMEOUT_S + 1) * 1000);
       } catch {
         // 잇지 못했거나 닫지 못해도 결과에는 영향이 없다
       }

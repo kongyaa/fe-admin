@@ -270,6 +270,51 @@ test('nothing is written before finish, and writing stops at the write budget', 
   assert.equal(store.line(), 'db=ok hit=0 refreshed=4 stale=0 written=2 unsaved=2');
 });
 
+test('two steps share one run: known months are not read or fetched again, and a dead API is not asked again for stored months', async () => {
+  const pg = await freshDb();
+  const calls = [];
+  let down = false;
+  const fetch = molitFetch(() => (down ? new TypeError('fetch failed') : [itemXml()]), calls);
+  await runOnce(pg, { fetch, months: ['202611', '202610', '202609'] });
+  down = true;
+  const sql = [];
+  const store = storeOn(pg, { now: at('2026-11-11T03:00:00Z'), calls: sql });
+  const reads = () => sql.filter((text) => text.includes('from chungyak.fetch_ledger')).length;
+  const step = async (months) => {
+    const rows = await store.wrapSale(saleClient(fetch)).getTrades('41450', months);
+    await store.finish();
+    return rows.length;
+  };
+  calls.length = 0;
+  assert.equal(await step(['202611', '202610']), 2);
+  const asked = calls.length;
+  assert.ok(asked > 0);
+  assert.deepEqual([await step(['202611', '202610']), reads(), calls.length], [2, 1, asked]);
+  assert.deepEqual([await step(['202609']), reads(), calls.length], [1, 2, asked]);
+  // 저장된 값이 없는 달은 새 조회기로 한 번 더 묻는다
+  await assert.rejects(step(['202501']), { kind: 'molit_network' });
+  assert.ok(calls.length > asked);
+  assert.equal(store.line(), 'db=ok hit=0 refreshed=0 stale=3 written=0 api_errors=molit_network');
+  await store.finish();
+  assert.equal((await ledger(pg, 'sale', '41450-202609')).last_error, 'molit_network');
+});
+
+test('each step sets its own refresh budget', async () => {
+  const pg = await freshDb();
+  let clockMs = 0;
+  const calls = [];
+  const fetch = molitFetch(() => { clockMs += 100; return [itemXml()]; }, calls);
+  await runOnce(pg, { fetch, months: ['202611', '202610'], codes: ['41450', '41310'] });
+  const store = storeOn(pg, { now: at('2026-11-11T03:00:00Z'), clock: () => clockMs });
+  store.wrapSale(saleClient(fetch));
+  calls.length = 0;
+  await store.refreshOldest([{ code: '41450', months: ['202611', '202610'] }], { budgetMs: 100 });
+  assert.equal(calls.length, 1);
+  await store.refreshOldest([{ code: '41310', months: ['202611', '202610'] }], { budgetMs: 200 });
+  assert.equal(calls.length, 3);
+  await store.finish();
+});
+
 test('refreshes start from the month tried longest ago, so a short budget reaches every month and a failing one cannot block', async () => {
   const pg = await freshDb();
   const calls = [];

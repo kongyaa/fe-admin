@@ -11,6 +11,7 @@ import {
 // - DB 읽기가 한 번 실패하면 이번 실행은 DB를 끄고 API로만 돈다. 어떤 DB 오류도 밖으로 나가지 않는다.
 // - 저장된 값으로 버틴 달은 watchStale로 어느 계산에 쓰였는지까지 알린다(출력의 staleTrades).
 // - 쓰기는 모아 두었다가 finish에서 한다. 분양권 조회기의 시간 예산은 벽시계라 중간에 쓰면 저장 시간이 예산을 깎는다.
+// - 분양 성과와 홈의 시세 비교가 저장소 하나를 함께 쓴다. 단계마다 새 조회기를 감싸도 이번 실행에 정한 달은 다시 읽거나 받지 않는다.
 
 export const REFRESH_BUDGET_MS = 60000;
 export const WRITE_BUDGET_MS = 60000;
@@ -51,7 +52,7 @@ async function loadMonths(db, kind, lawdCode, months) {
 /**
  * db: openDb의 결과. now는 받은 시각·KST 날짜, clock은 걸린 시간(ms)용 시계.
  * refreshBudgetMs: 이미 저장된 달을 다시 받는 데 쓸 수 있는 시간. 다 쓰면 남은 달은 저장된 값을 쓰고 다음 실행으로 미룬다.
- * 저장된 값이 없는 달은 이 예산과 관계없이 지금처럼 API가 정한 한도 안에서 받는다.
+ * 단계마다 refreshOldest의 budgetMs로 다시 정한다. 저장된 값이 없는 달은 이 예산과 관계없이 지금처럼 API가 정한 한도 안에서 받는다.
  */
 export function createTradeStore({
   db, now = () => new Date(), clock = () => performance.now(),
@@ -67,10 +68,13 @@ export function createTradeStore({
   let writeError = null;
   let refreshSpent = 0;
   let readSpent = 0;
-  let finished = null;
+  let refreshLimit = refreshBudgetMs;
+  // 연결이 안 된 API(종류별). 저장된 값이 있는 달은 이번 실행에서 더 묻지 않는다(단계마다 시간 초과를 다시 기다리지 않게)
+  const outage = new Map();
   // 오래된 저장 값을 쓴 달(종류:scope → 받은 날). all은 이번 실행 전체, watching은 지금 지켜보는 계산 하나
   const stale = { all: new Map(), watching: null };
   const readers = {};
+  const known = { sale: new Map(), presale: new Map() };
   const summary = (used) => (used.size ? { months: used.size, fetchedOn: [...used.values()].sort()[0] } : null);
 
   const note = (kind, scope, error, empty = {}) => notes.set(`${kind}:${scope}`, {
@@ -79,7 +83,7 @@ export function createTradeStore({
 
   function wrap(kind, fetchMonth) {
     const { parserVersion } = KINDS[kind];
-    const months = new Map();
+    const months = known[kind];
     const fresh = (scope, value) => isFresh(value, {
       kind, scope, today: kstToday(now()), parserVersion,
     });
@@ -136,7 +140,11 @@ export function createTradeStore({
         counts.hit += 1;
         return value.rows;
       }
-      if (value && refreshSpent >= refreshBudgetMs) return keep(scope, entry);
+      if (value && refreshSpent >= refreshLimit) return keep(scope, entry);
+      if (value && outage.has(kind)) {
+        note(kind, scope, outage.get(kind));
+        return keep(scope, entry);
+      }
       const startedAt = now().getTime();
       const started = clock();
       try {
@@ -145,6 +153,7 @@ export function createTradeStore({
         const reason = safeError(error);
         apiErrors.add(reason);
         note(kind, scope, reason);
+        if (/_(timeout|network)$/.test(reason)) outage.set(kind, reason);
         if (!value) throw error;
         return keep(scope, entry);
       } finally {
@@ -177,9 +186,10 @@ export function createTradeStore({
   // 저장이 막히면(연결·권한·용량) false
   async function saveMonths() {
     const started = clock();
-    for (const [index, item] of saves.entries()) {
+    const batch = saves.splice(0);
+    for (const [index, item] of batch.entries()) {
       if (clock() - started >= writeBudgetMs) {
-        extra.unsaved += saves.length - index;
+        extra.unsaved += batch.length - index;
         return true;
       }
       const json = encodeRows(item.kind, item.rows);
@@ -196,7 +206,7 @@ export function createTradeStore({
           writeError = safeError(error);
           // 그 달의 값 문제(22·23 계열)면 그 달만 건너뛰고, 나머지는 이어서 실패하므로 멈춘다
           if (!/^db_sql_2[23]/.test(writeError)) {
-            extra.unsaved += saves.length - index;
+            extra.unsaved += batch.length - index;
             return false;
           }
         }
@@ -209,7 +219,9 @@ export function createTradeStore({
 
   // 받지 못한 달과 보류한 0건의 기록. 한 번에 쓴다. 0건 횟수는 실패로 끊기지 않게 새 값이 있을 때만 바꾼다.
   async function saveNotes() {
-    if (notes.size === 0) return;
+    const batch = [...notes.values()];
+    notes.clear();
+    if (batch.length === 0) return;
     try {
       await db.query(
         `insert into chungyak.fetch_ledger as l (kind, scope, last_attempt_at, last_error, empty_days, empty_on)
@@ -220,7 +232,7 @@ export function createTradeStore({
          on conflict (kind, scope) do update set
            last_attempt_at = excluded.last_attempt_at, last_error = excluded.last_error,
            empty_days = coalesce(excluded.empty_days, l.empty_days), empty_on = coalesce(excluded.empty_on, l.empty_on)`,
-        [JSON.stringify([...notes.values()])],
+        [JSON.stringify(batch)],
       );
     } catch (error) {
       writeError = safeError(error);
@@ -253,15 +265,17 @@ export function createTradeStore({
      * 이번 실행이 쓸 달(needs: [{ code, months }])을 미리 읽고, 다시 받을 때가 된 달을 마지막 시도가 오래된 순서로 받는다.
      * 쓰는 순서대로 받으면 예산이 늘 같은 곳에서 떨어져 뒤쪽 달은 영영 옛 값으로 남는다. 시도한 시각으로 줄을 세우므로
      * 계속 실패하는 달이 앞을 막지도 않는다. 예외를 내지 않는다.
+     * budgetMs: 이 단계가 지금부터 다시 받는 데 쓸 수 있는 시간.
      */
-    async refreshOldest(needs) {
+    async refreshOldest(needs, { budgetMs } = {}) {
+      if (budgetMs !== undefined) refreshLimit = refreshSpent + budgetMs;
       const byCode = new Map();
       for (const { code, months } of needs) byCode.set(code, new Set([...(byCode.get(code) ?? []), ...months]));
       for (const reader of Object.values(readers)) for (const [code, months] of byCode) await reader.load(code, [...months]);
       const queue = Object.values(readers).flatMap((reader) => reader.due())
         .sort((a, b) => a.attemptMs - b.attemptMs || a.key.localeCompare(b.key));
       for (const item of queue) {
-        if (refreshSpent >= refreshBudgetMs) return;
+        if (refreshSpent >= refreshLimit) return;
         await item.refresh();
       }
     },
@@ -277,16 +291,13 @@ export function createTradeStore({
     // 이번 실행 전체의 오래된 저장 값과, 그렇게 가려졌을 수 있는 API 실패 종류
     staleSummary: () => summary(stale.all),
     apiErrors: () => [...apiErrors],
-    // 모아 둔 달을 저장하고 연결을 닫는다. 예외를 내지 않는다.
-    finish() {
-      finished ??= (async () => {
-        if (!down && !db.readOnly) {
-          if (await saveMonths()) await saveNotes();
-          if (isConnectionKind(writeError)) down = writeError;
-        }
-        await db.close();
-      })();
-      return finished;
+    // 모아 둔 달을 저장하고 연결을 닫는다. 단계가 끝날 때마다 부르고, 다음 단계가 읽으면 새로 잇는다. 예외를 내지 않는다.
+    async finish() {
+      if (!down && !db.readOnly) {
+        if (await saveMonths()) await saveNotes();
+        if (isConnectionKind(writeError)) down = writeError;
+      }
+      await db.close();
     },
     // 로그 한 줄. 건수와 종류만.
     line() {
