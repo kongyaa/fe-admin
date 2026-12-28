@@ -13,7 +13,13 @@ import {
 } from '../src/pipeline/news.js';
 import { TOWN_STAGES } from '../src/pipeline/newtowns.js';
 import { AppError } from '../src/util.js';
+import { REASONS, RULE_VERSION } from '../src/pipeline/rentals/jeonse.js';
+import { collectRentals, rentalsLine } from '../src/pipeline/rentals/index.js';
+import { SH_RSS_URL } from '../src/pipeline/rentals/sh-rss.js';
 import { DATA_ROWS, LISTING_HTML, UNKNOWN_STAGE_ROW, seoulFixture } from './map-fixtures.js';
+import {
+  HAPPY_ITEM, LEASE_ITEM, NEWS_ITEM, myhomeBody, myhomeRow, rentItem, rentXml, shFeed, toEucKr,
+} from './rentals-fixtures.js';
 
 const today = '2026-11-10';
 const noSleep = async () => {};
@@ -197,7 +203,7 @@ test('run exits non-zero when the Seoul source fails', async () => {
     log: (line) => lines.push(line),
   });
   assert.equal(code, 1);
-  assert.deepEqual(lines, ['map failed=seoul_http_404']);
+  assert.deepEqual(withoutCauses(lines), ['map failed=seoul_http_404']);
 });
 
 test('invalid newtowns.yaml fails the build', async () => {
@@ -206,7 +212,7 @@ test('invalid newtowns.yaml fails the build', async () => {
   const lines = [];
   const code = await run({ argv: ['--out', join(dir, 'bad.json'), '--seoul-file', seoulFile, '--newtowns', bad, '--news', noNews], env: {}, today, log: (l) => lines.push(l) });
   assert.equal(code, 1);
-  assert.deepEqual(lines, ['map failed=newtowns_stage']);
+  assert.deepEqual(withoutCauses(lines), ['map failed=newtowns_stage']);
 });
 
 test('argument parsing', () => {
@@ -224,7 +230,7 @@ test('skipped Seoul rows are reported, and too many unknown values fail the buil
   const lines = [];
   const code = await run({ argv: ['--out', join(dir, 'drift.json'), '--seoul-file', drift, '--newtowns', townsFile, '--news', noNews], env: {}, today, log: (l) => lines.push(l) });
   assert.equal(code, 1);
-  assert.deepEqual(lines, ['map failed=seoul_values']);
+  assert.deepEqual(withoutCauses(lines), ['map failed=seoul_values']);
 
   // 대부분이 모르는 단계 값(원자료 값이 바뀐 경우)
   const unknown = {};
@@ -763,4 +769,249 @@ test('a Naver API that always times out costs a few calls and the map still buil
     checked: 2, matched: 0, projects: 4, skipped: null, errors: ['news_timeout'], stopped: 'news_timeout',
   });
   assert.equal(newsLineOf(summaryLines(data)), 'map news checked=2 matched=0 projects=4 errors=1 stopped=news_timeout kinds=news_timeout');
+});
+
+// 임대 메뉴(rentals)
+
+const rentalToday = '2026-12-29';
+const rentalTowns = join(dir, 'rental-towns.yaml');
+writeFileSync(rentalTowns, `${readFileSync(townsFile, 'utf8')}    blocks:
+      - { block: A20, type: 통합공공임대, rental: true, households: 249, status: 사업승인, statusDate: "2025-11-24", sources: { title: 기사, url: "https://example.com/b" } }
+      - { block: A5, type: 공공분양, households: 452, status: 사업승인, sources: { title: 기사, url: "https://example.com/c" } }
+`);
+const rentalDetails = join(dir, 'rentals.yaml');
+writeFileSync(rentalDetails, `
+asOf: "2026-12-29"
+notices:
+  - seq: "900001"
+    summary: 보증금만 내는 임대
+    complexes:
+      - { name: 가상단지, district: 강서구, dong: 마곡동, households: 10, units: [{ area: 59, deposit: 48000 }] }
+    sources: [{ title: 기사, url: "https://example.com/d", date: "2026-12-21" }]
+`);
+// 호출 수와 걸린 초는 자료·속도에 따라 달라 #으로 바꿔 견준다
+const withoutCauses = (lines) => lines.filter((line) => !line.startsWith('map network_causes '));
+const rentalLineOf = (lines) => lines.find((line) => line.startsWith('map rentals sh=')).replace(/ calls=\d+ sec=\d+ /, ' calls=# sec=# ');
+const rentalRun = async ({ out, fetch, env = {}, argv = [], date = rentalToday }) => {
+  const lines = [];
+  const path = join(dir, out);
+  const code = await run({
+    argv: ['--out', path, '--seoul-file', seoulFile, '--newtowns', rentalTowns, '--news', noNews, '--rentals', rentalDetails, ...argv],
+    env,
+    today: date,
+    fetch,
+    log: (line) => lines.push(line),
+  });
+  return { code, lines, rentals: code === 0 ? JSON.parse(readFileSync(path, 'utf8')).rentals : null };
+};
+const secret = 'rental-secret+key==';
+
+test('rentals: SH RSS, myhome, yaml details and jeonse comparison end up in projects.json', async () => {
+  const requested = new Set();
+  const { code, lines, rentals } = await rentalRun({
+    out: 'rental-full.json',
+    env: { DATA_GO_KR_KEY: encodeURIComponent(secret) },
+    fetch: async (url) => {
+      if (url === SH_RSS_URL) return new Response(toEucKr(shFeed([LEASE_ITEM, HAPPY_ITEM, NEWS_ITEM])));
+      const { pathname, searchParams } = new URL(url);
+      requested.add(pathname.split('/').at(-1));
+      if (pathname.endsWith('rsdtRcritNtcList')) {
+        assert.equal(searchParams.get('serviceKey'), secret);
+        return new Response(myhomeBody(searchParams.get('brtcCode') === '41' ? [myhomeRow()] : []));
+      }
+      if (pathname.endsWith('getRTMSDataSvcAptRent')) return new Response(rentXml(['가상1단지', '가상2단지'].map((aptNm) => rentItem({ aptNm }))));
+      return new Response('raw-body', { status: 404 });
+    },
+  });
+  assert.equal(code, 0);
+  assert.equal(rentalLineOf(lines), 'map rentals sh=2 carried=0 myhome=1 main=3 folded=0 excluded=1 jeonse=1/1 calls=# sec=# errors=0');
+  assert.match(lines.at(-1), /^map rentals aptrent tags=aptNm,/);
+  assert.equal(lines.filter((line) => /^map network_causes (?:none|[\w:+,]+)$/.test(line)).length, 1);
+  assert.ok(lines.every((line) => !line.includes(secret) && !line.includes(encodeURIComponent(secret)) && !line.includes('raw-body') && !line.includes('http://') && !line.includes('https://')));
+  assert.ok(requested.has('getRTMSDataSvcAptRent'));
+  assert.deepEqual(Object.keys(rentals), ['asOf', 'sources', 'notices', 'hanamBlocks']);
+  assert.equal(rentals.asOf, rentalToday);
+  assert.deepEqual(rentals.sources, {
+    sh: { count: 2, carried: 0, skipped: null },
+    myhome: {
+      checked: 1, count: 1, carried: 0, skipped: null, failed: [],
+    },
+    jeonse: {
+      complexes: 1, compared: 1, carried: 0, official: { agree: 0, contradict: 0 }, calls: 6, seconds: rentals.sources.jeonse.seconds, skipped: null, errors: [],
+    },
+    excluded: 1,
+  });
+  // 접수가 빠른 순서
+  assert.deepEqual(rentals.notices.map((n) => [n.id, n.start]), [['myhome-500', '2027-01-05'], ['sh-900002', '2027-01-11'], ['sh-900001', '2027-01-14']]);
+  const lease = rentals.notices[2];
+  assert.deepEqual([lease.sizeOk, lease.summary], [true, '보증금만 내는 임대']);
+  // 공식 발표가 없는 공고의 비교는 확인하지 못한 값으로만 남긴다
+  const [unit] = lease.complexes[0].units;
+  assert.deepEqual([unit.jeonse, unit.jeonseReason, unit.jeonseHeld.check, unit.jeonseHeld.diffRate, unit.jeonseHeld.byComplex.length], [null, REASONS.unconfirmed, 'unconfirmed', 0.2, 2]);
+  assert.deepEqual(rentals.hanamBlocks, [{
+    town: '하남교산', block: 'A20', type: '통합공공임대', households: 249, status: '사업승인', statusDate: '2025-11-24', plan: null, sources: [{ title: '기사', url: 'https://example.com/b', date: null }],
+  }]);
+});
+
+test('rentals: every source failing still builds the map, logs only kinds, and keeps notices from the previous file', async () => {
+  const feedFile = join(dir, 'sh.xml');
+  writeFileSync(feedFile, toEucKr(shFeed([LEASE_ITEM, HAPPY_ITEM])));
+  const offline = async (url) => { throw new Error(`offline ${url} ${secret}`); };
+  // 받아 둔 파일을 쓰면 RSS 주소를 부르지 않는다
+  const calls = [];
+  const first = await rentalRun({
+    out: 'rental-previous.json', argv: ['--sh-file', feedFile], fetch: async (url) => { calls.push(url); return offline(url); },
+  });
+  assert.ok(calls.every((url) => !url.includes('i-sh.co.kr')));
+  assert.equal(rentalLineOf(first.lines), 'map rentals sh=2 carried=0 myhome=0 main=2 folded=0 excluded=0 jeonse=0/1 calls=# sec=# errors=0 skipped=myhome:no_key,jeonse:no_key');
+  const second = await rentalRun({
+    out: 'rental-carried.json', argv: ['--previous', join(dir, 'rental-previous.json')], env: { DATA_GO_KR_KEY: secret }, fetch: async () => new Response(`raw-body ${secret}`, { status: 403 }),
+  });
+  assert.equal(second.code, 0);
+  assert.equal(
+    rentalLineOf(second.lines),
+    'map rentals sh=0 carried=2 myhome=0 main=2 folded=0 excluded=0 jeonse=0/1 calls=# sec=# errors=3 kinds=sh_http_403,myhome_not_approved,aptrent_not_approved skipped=sh:sh_http_403,myhome:myhome_not_approved',
+  );
+  assert.ok(second.lines.every((line) => !line.includes(secret) && !line.includes('raw-body')));
+  assert.deepEqual(second.rentals.notices.map((n) => [n.id, n.summary]), [['sh-900002', null], ['sh-900001', '보증금만 내는 임대']]);
+  // 이전 주소로 받아도 이어진다. 접수가 끝난 공고는 빠진다
+  const previousText = readFileSync(join(dir, 'rental-previous.json'), 'utf8');
+  const third = await rentalRun({
+    out: 'rental-url.json', argv: ['--no-sh'], date: '2027-01-14', fetch: async (url) => { assert.ok(!url.includes('i-sh.co.kr')); return new Response(previousText); },
+  });
+  assert.deepEqual(third.rentals.notices.map((n) => n.id), ['sh-900001']);
+  assert.deepEqual(third.rentals.sources.sh, { count: 0, carried: 1, skipped: 'no_sh' });
+});
+
+test('rentals: when the collector itself fails, open notices from the previous file survive this build and the next', async () => {
+  const projects = [];
+  const previous = {
+    asOf: '2026-12-28',
+    notices: [
+      { id: 'sh-900001', title: LEASE_ITEM.title, tier: 'main', periods: [{ label: '1순위', start: '2027-01-14', end: '2027-01-15' }], start: '2027-01-14', end: '2027-01-15', noticeDate: '2026-12-21', url: 'https://www.i-sh.co.kr/x' },
+      { id: 'myhome-500', title: '국민임대 모집', tier: 'main', periods: [], start: null, end: null, noticeDate: '2026-12-10' },
+      { id: 'sh-1', title: '끝난 공고', tier: 'main', periods: [{ label: '접수', start: '2026-12-01', end: '2026-12-02' }], start: '2026-12-01', end: '2026-12-02', noticeDate: '2026-11-20' },
+      null, { id: 3 },
+    ],
+  };
+  const common = { fetch: async () => { throw new Error('offline'); }, env: {}, projects };
+  // 상세 자료의 꼴이 깨져 수집 함수 안에서 예외가 난 경우
+  const failed = await collectRentals({
+    ...common, today: rentalToday, previous, details: { notices: [null] },
+  });
+  assert.equal(failed.rentals.sources.sh.skipped, 'rentals_failed');
+  assert.deepEqual(failed.rentals.notices.map((n) => [n.id, n.carried, n.lastSeen, n.end]), [['sh-900001', true, '2026-12-28', '2027-01-15'], ['myhome-500', true, '2026-12-28', null]]);
+  assert.match(rentalsLine(failed.rentals), / carried=1 myhome=0 myhome_carried=1 .* kinds=rentals_failed /);
+  // 다음 빌드는 정상이고 SH RSS에는 이 공고가 없다
+  const next = await collectRentals({ ...common, today: '2026-12-30', previous: failed.rentals });
+  assert.deepEqual(next.rentals.notices.map((n) => [n.id, n.carried, n.lastSeen, n.end]), [['sh-900001', true, '2026-12-28', '2027-01-15']]);
+  // 이전 자료가 없거나 꼴이 달라도 멈추지 않는다
+  for (const bad of [null, {}, { notices: 'x' }]) {
+    assert.deepEqual((await collectRentals({ ...common, today: rentalToday, previous: bad, details: { notices: [null] } })).rentals.notices, []);
+  }
+});
+
+test('rentals: LH notices from the previous file survive a myhome outage, only for the regions that failed', async () => {
+  const seoulRow = myhomeRow({ pblancId: '700', brtcNm: '서울특별시', signguNm: '강서구' });
+  const build = (previous, myhome) => collectRentals({
+    today: rentalToday, env: { DATA_GO_KR_KEY: secret }, previous, sleep: async () => {}, fetch: async (url) => myhome(new URL(url).searchParams.get('brtcCode')),
+  });
+  const respond = (code) => new Response(myhomeBody(code === '11' ? [seoulRow] : [myhomeRow()]));
+  const first = await build(null, respond);
+  assert.deepEqual(first.rentals.notices.map((n) => n.id).sort(), ['myhome-500', 'myhome-700']);
+  const down = () => { throw new TypeError('fetch failed', { cause: { code: 'ETIMEDOUT' } }); };
+  const outage = await build({ ...first.rentals, asOf: '2026-12-28' }, down);
+  assert.deepEqual(outage.rentals.notices.map((n) => [n.id, n.carried, n.lastSeen]).sort(), [['myhome-500', true, '2026-12-28'], ['myhome-700', true, '2026-12-28']]);
+  assert.deepEqual(outage.rentals.sources.myhome, {
+    checked: 0, count: 0, carried: 2, skipped: 'myhome_network', failed: ['서울', '하남'],
+  });
+  assert.match(rentalsLine(outage.rentals), / myhome=0 myhome_carried=2 /);
+  // 하남만 실패: 서울은 이번 자료가 기준이라 없어진 공고를 되살리지 않는다
+  const half = await build(outage.rentals, (code) => (code === '11' ? new Response(myhomeBody([])) : down()));
+  assert.deepEqual(half.rentals.notices.map((n) => [n.id, n.lastSeen]), [['myhome-500', '2026-12-28']]);
+  // 다시 확인되면 표시가 사라진다
+  assert.ok((await build(half.rentals, respond)).rentals.notices.every((n) => !('carried' in n)));
+});
+
+test('rentals: the log counts units that agree with and contradict the official deposit share', () => {
+  const line = (official) => rentalsLine({
+    notices: [],
+    sources: {
+      sh: { count: 1, carried: 0, skipped: null }, myhome: { count: 0, carried: 0, skipped: null }, excluded: 0,
+      jeonse: {
+        complexes: 6, compared: 4, carried: 0, official, calls: 40, seconds: 20, skipped: null, errors: [],
+      },
+    },
+  });
+  assert.match(line({ agree: 2, contradict: 3 }), / jeonse=4\/6 official_agree=2 official_contradict=3 calls=40 /);
+  assert.match(line({ agree: 0, contradict: 0 }), / jeonse=4\/6 calls=40 /);
+});
+
+test('rentals: a failed collector does not extend the 31 days of a kept comparison', async () => {
+  const jeonse = {
+    median: 60000, p25: 58000, p75: 62000, diffRate: 0.194, scope: 'dong', scopeLabel: '마곡동', samples: 10, complexes: ['가'],
+    byComplex: [{ name: '가', dong: '마곡동', buildYear: 2020, trades: 10, median: 60000 }], period: '2026-05~2026-10', maxAge: 15, rule: RULE_VERSION, asOf: '2026-11-28',
+  };
+  const previous = {
+    asOf: '2026-12-28',
+    notices: [{
+      id: 'sh-900001', title: LEASE_ITEM.title, type: '장기전세', depositCap: { share: 0.9, by: '서울시', source: null }, periods: [], end: '2027-01-19', complexes: [{ name: '단지', district: '강서구', dong: '마곡동', units: [{ area: 59, deposit: 48360, jeonse, jeonseReason: null }] }],
+    }],
+  };
+  const fail = (date, from) => collectRentals({
+    env: {}, fetch: async () => { throw new Error('offline'); }, today: date, previous: from, details: { notices: [null] },
+  });
+  const unitOf = ({ rentals }) => rentals.notices[0].complexes[0].units[0];
+  const first = await fail('2026-12-29', previous); // 31일째
+  assert.deepEqual([unitOf(first).jeonse, first.rentals.sources.jeonse.carried], [{ ...jeonse, carried: true }, 1]);
+  assert.match(rentalsLine(first.rentals), / jeonse=0\/0 jeonse_carried=1 calls=0 /);
+  // 공식 발표가 없으면 이어 온 비교도 싣지 않고, 싣지 않은 값도 같은 기준으로 잇는다
+  const uncapped = await fail('2026-12-29', { ...previous, notices: [{ ...previous.notices[0], depositCap: undefined }] });
+  assert.deepEqual([unitOf(uncapped).jeonse, unitOf(uncapped).jeonseReason, unitOf(uncapped).jeonseHeld], [null, REASONS.unconfirmed, { ...jeonse, carried: true, check: 'unconfirmed' }]);
+  assert.deepEqual([unitOf(await fail('2026-12-29', uncapped.rentals)).jeonseHeld, 'jeonseHeld' in unitOf(await fail('2026-12-30', uncapped.rentals))], [unitOf(uncapped).jeonseHeld, false]);
+  const second = await fail('2026-12-30', first.rentals);
+  assert.deepEqual([unitOf(second).jeonse, unitOf(second).jeonseReason, second.rentals.sources.jeonse.carried], [null, REASONS.failed, 0]);
+});
+
+test('map network_causes: kinds, codes and counts only, also when the build fails', async () => {
+  const lines = [];
+  const code = await run({
+    argv: ['--no-sh', '--out', join(dir, 'causes.json')], env: {}, today: rentalToday, log: (line) => lines.push(line),
+    fetch: async (url) => { throw new TypeError(`fetch failed ${url} ${secret}`, { cause: { code: 'ENETUNREACH' } }); },
+  });
+  assert.equal(code, 1);
+  assert.equal(lines.length, 2);
+  assert.match(lines[1], /^map network_causes [\w:+,]*ENETUNREACH:\d+[\w:+,]*$/);
+  assert.ok(!lines.join().includes('http') || !lines.join().includes('://'));
+  assert.ok(!lines.join().includes(secret));
+});
+
+test('rentals: a repost that replaces a notice keeps the yaml details of the original seq', async () => {
+  const feedFile = join(dir, 'sh-repost.xml');
+  writeFileSync(feedFile, toEucKr(shFeed([LEASE_ITEM, { ...LEASE_ITEM, seq: '900009', title: `[정정공고] ${LEASE_ITEM.title}` }])));
+  const { rentals } = await rentalRun({ out: 'rental-repost.json', argv: ['--sh-file', feedFile], fetch: async () => { throw new Error('offline'); } });
+  assert.deepEqual(rentals.notices.map((n) => [n.id, n.replaces, n.summary]), [['sh-900009', 'sh-900001', '보증금만 내는 임대']]);
+});
+
+test('rentals: an old previous file without rentals works, and a broken rentals.yaml fails the build', async () => {
+  const oldFile = join(dir, 'old-projects.json');
+  writeFileSync(oldFile, JSON.stringify({ generatedAt: '2026-12-28', projects: [] }));
+  const fetch = async () => { throw new Error('unexpected request'); };
+  const old = await rentalRun({ out: 'rental-old.json', argv: ['--no-sh', '--previous', oldFile], fetch });
+  assert.equal(old.code, 0);
+  assert.deepEqual(old.rentals.notices, []);
+  assert.equal(rentalLineOf(old.lines), 'map rentals sh=0 carried=0 myhome=0 main=0 folded=0 excluded=0 jeonse=0/0 calls=# sec=# errors=0 skipped=sh:no_sh,myhome:no_key');
+  const bad = join(dir, 'bad-rentals.yaml');
+  writeFileSync(bad, 'notices:\n  - seq: "1"\n');
+  const broken = await rentalRun({ out: 'rental-bad.json', argv: ['--no-sh', '--rentals', bad], fetch });
+  assert.deepEqual([broken.code, withoutCauses(broken.lines)], [1, ['map failed=rentals_source']]);
+  const missing = await rentalRun({ out: 'rental-missing.json', argv: ['--no-sh', '--previous', oldFile, '--rentals', join(dir, 'none.yaml')], fetch });
+  assert.equal(missing.code, 0);
+});
+
+test('rentals flags', () => {
+  assert.equal(parseArgs(['--sh-file', 'a.xml']).shFile, 'a.xml');
+  assert.equal(parseArgs(['--no-sh']).noSh, true);
+  assert.throws(() => parseArgs(['--sh-file']), { kind: 'map_args' });
+  assert.throws(() => parseArgs(['--no-sh', '--sh-file', 'a.xml']), { kind: 'map_args' });
 });

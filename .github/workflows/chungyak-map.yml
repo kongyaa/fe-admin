@@ -59,6 +59,8 @@ jobs:
           NAVER_CLIENT_ID: ${{ secrets.NAVER_CLIENT_ID }}
           NAVER_CLIENT_SECRET: ${{ secrets.NAVER_CLIENT_SECRET }}
           NAVER_NEWS_ENDPOINT: ${{ vars.NAVER_NEWS_ENDPOINT }}
+          # chungyak-alert.yml과 같은 설정: 러너에서 국토부 연결이 한꺼번에 실패하는 일을 줄인다(IPv4 먼저, 주소 자동 선택 끔)
+          NODE_OPTIONS: --dns-result-order=ipv4first --no-network-family-autoselection
 
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -2637,5 +2637,353 @@
    "tracked": true,
    "projectId": "town-guri-topyeong-hangang"
   }
- ]
+ ],
+ "rentals": {
+  "asOf": "2026-11-10",
+  "sources": {
+   "sh": {
+    "count": 4,
+    "carried": 0,
+    "skipped": null
+   },
+   "myhome": {
+    "checked": 20,
+    "count": 0,
+    "skipped": null
+   },
+   "jeonse": {
+    "complexes": 1,
+    "compared": 1,
+    "calls": 6,
+    "skipped": null,
+    "errors": []
+   },
+   "excluded": 3
+  },
+  "notices": [
+   {
+    "agency": "SH",
+    "region": "서울",
+    "district": null,
+    "summary": null,
+    "conditions": "예시 공고입니다. 실제 신청 조건이 아닙니다.",
+    "winnerDate": "2027-06-30",
+    "facts": [
+     {
+      "label": "보증금",
+      "value": "주변 전세 시세의 80% 이하"
+     }
+    ],
+    "complexes": [
+     {
+      "name": "예시 단지 A",
+      "district": "강서구",
+      "dong": "예시동",
+      "households": 90,
+      "station": null,
+      "units": [
+       {
+        "area": 59,
+        "deposit": 42000,
+        "rent": null,
+        "jeonse": {
+         "median": 52500,
+         "diffRate": 0.2,
+         "scope": "district",
+         "scopeLabel": "강서구",
+         "samples": 24,
+         "complexes": [
+          "예시 비교 1",
+          "예시 비교 2",
+          "예시 비교 3"
+         ],
+         "period": "2026-05~2026-10",
+         "maxAge": 15
+        },
+        "jeonseReason": null
+       },
+       {
+        "area": 84,
+        "deposit": null,
+        "rent": null,
+        "jeonse": null,
+        "jeonseReason": null
+       }
+      ]
+     }
+    ],
+    "url": "https://www.i-sh.co.kr/",
+    "sources": [],
+    "id": "sample-rent-1",
+    "name": "예시 미리내집",
+    "title": "예시 장기전세주택Ⅱ(미리내집) 입주자모집공고",
+    "type": "장기전세2(미리내집)",
+    "tier": "main",
+    "sizeOk": true,
+    "audience": [
+     "신혼부부"
+    ],
+    "audienceText": "무주택세대구성원 중 신혼부부·예비신혼부부",
+    "households": 120,
+    "householdsText": "총 120세대(예비입주자 포함)",
+    "noticeDate": "2026-11-06",
+    "periods": [
+     {
+      "label": "인터넷",
+      "start": "2027-01-25",
+      "end": "2027-02-03",
+      "startTime": "10:00",
+      "endTime": "17:00"
+     }
+    ],
+    "start": "2027-01-25",
+    "end": "2027-02-03"
+   },
+   {
+    "agency": "SH",
+    "region": "서울",
+    "district": null,
+    "summary": null,
+    "conditions": "예시 공고입니다. 실제 신청 조건이 아닙니다.",
+    "winnerDate": null,
+    "facts": [],
+    "complexes": [],
+    "url": "https://www.i-sh.co.kr/",
+    "sources": [],
+    "id": "sample-rent-2",
+    "name": "예시 장기전세",
+    "title": "예시 장기전세주택 입주자모집공고",
+    "type": "장기전세",
+    "tier": "main",
+    "sizeOk": true,
+    "audience": [
+     "일반"
+    ],
+    "audienceText": "서울 거주 무주택세대구성원",
+    "households": 300,
+    "householdsText": "총 300세대",
+    "noticeDate": "2026-11-04",
+    "periods": [
+     {
+      "label": "1순위",
+      "start": "2027-02-15",
+      "end": "2027-02-16"
+     },
+     {
+      "label": "2순위",
+      "start": "2027-02-18",
+      "end": "2027-02-18"
+     }
+    ],
+    "start": "2027-02-15",
+    "end": "2027-02-18"
+   },
+   {
+    "agency": "SH",
+    "region": "서울",
+    "district": null,
+    "summary": null,
+    "conditions": null,
+    "winnerDate": null,
+    "facts": [],
+    "complexes": [],
+    "url": "https://www.i-sh.co.kr/",
+    "sources": [],
+    "id": "sample-rent-3",
+    "name": "예시 행복주택",
+    "title": "예시 행복주택 입주자모집공고",
+    "type": "행복주택",
+    "tier": "main",
+    "sizeOk": null,
+    "audience": [
+     "청년",
+     "신혼부부",
+     "일반"
+    ],
+    "audienceText": null,
+    "households": 80,
+    "householdsText": "80호",
+    "noticeDate": "2026-11-09",
+    "periods": [],
+    "start": null,
+    "end": null,
+    "carried": true,
+    "lastSeen": "2026-11-09"
+   },
+   {
+    "agency": "SH",
+    "region": "서울",
+    "district": null,
+    "summary": null,
+    "conditions": null,
+    "winnerDate": null,
+    "facts": [],
+    "complexes": [],
+    "url": "https://www.i-sh.co.kr/",
+    "sources": [],
+    "id": "sample-rent-4",
+    "name": "예시 청년 매입임대",
+    "title": "예시 청년 매입임대주택 입주자모집공고",
+    "type": "매입임대",
+    "tier": "folded",
+    "sizeOk": null,
+    "audience": [
+     "청년"
+    ],
+    "audienceText": null,
+    "households": 50,
+    "householdsText": "50호",
+    "noticeDate": "2026-11-05",
+    "periods": [
+     {
+      "label": "인터넷",
+      "start": "2027-02-08",
+      "end": "2027-02-10"
+     }
+    ],
+    "start": "2027-02-08",
+    "end": "2027-02-10"
+   }
+  ],
+  "hanamBlocks": [
+   {
+    "town": "하남교산",
+    "block": "A20",
+    "type": "통합공공임대",
+    "households": 249,
+    "status": "다음 예정(보도)",
+    "statusDate": "2025-12-13",
+    "plan": {
+     "expected": "2026-하반기",
+     "from": "2026-07",
+     "to": "2026-12",
+     "source": {
+      "title": "하남교산 내년부터 일반⸱공공 분양체제 본격화 (하남Times, 지역지)",
+      "url": "http://m.hanamtimes.com/news/articleView.html?idxno=12557",
+      "date": "2025-12-13",
+      "outlet": "하남Times"
+     }
+    },
+    "sources": [
+     {
+      "title": "하남교산 내년부터 일반⸱공공 분양체제 본격화 (하남Times, 지역지)",
+      "url": "http://m.hanamtimes.com/news/articleView.html?idxno=12557",
+      "date": "2025-12-13",
+      "outlet": "하남Times"
+     }
+    ]
+   },
+   {
+    "town": "하남교산",
+    "block": "S2",
+    "type": "분양전환 공공임대(373)·선택형(41)",
+    "households": 414,
+    "status": "다음 예정(보도)",
+    "statusDate": "2025-12-13",
+    "plan": {
+     "expected": "2026-하반기",
+     "from": "2026-07",
+     "to": "2026-12",
+     "source": {
+      "title": "하남교산 내년부터 일반⸱공공 분양체제 본격화 (하남Times, 지역지)",
+      "url": "http://m.hanamtimes.com/news/articleView.html?idxno=12557",
+      "date": "2025-12-13",
+      "outlet": "하남Times"
+     }
+    },
+    "sources": [
+     {
+      "title": "하남교산 내년부터 일반⸱공공 분양체제 본격화 (하남Times, 지역지)",
+      "url": "http://m.hanamtimes.com/news/articleView.html?idxno=12557",
+      "date": "2025-12-13",
+      "outlet": "하남Times"
+     }
+    ]
+   },
+   {
+    "town": "하남교산",
+    "block": "A1",
+    "type": "통합공공임대",
+    "households": 723,
+    "status": "사업승인",
+    "statusDate": "2025-11-24",
+    "plan": null,
+    "sources": [
+     {
+      "title": "하남, 교산 공동주택 41% 주택건설승인 (시티뉴스, 지역지)",
+      "url": "http://www.ctnews.co.kr/39834",
+      "date": "2025-11-24",
+      "outlet": "시티뉴스"
+     }
+    ]
+   },
+   {
+    "town": "하남교산",
+    "block": "A3",
+    "type": "통합공공임대(GH)",
+    "households": 1100,
+    "status": "사업승인",
+    "statusDate": "2026-04-23",
+    "plan": null,
+    "sources": [
+     {
+      "title": "하남교산에 통합공공임대 1100가구 공급…복지·일자리 결합 모델 도입 (글로벌이코노믹)",
+      "url": "https://www.g-enews.com/article/General-News/2026/04/2026042710544162568fbfc802b3_1",
+      "date": "2026-04-27"
+     }
+    ]
+   },
+   {
+    "town": "하남교산",
+    "block": "A12",
+    "type": "통합공공임대",
+    "households": 788,
+    "status": "사업승인",
+    "statusDate": "2025-11-24",
+    "plan": null,
+    "sources": [
+     {
+      "title": "하남, 교산 공동주택 41% 주택건설승인 (시티뉴스, 지역지)",
+      "url": "http://www.ctnews.co.kr/39834",
+      "date": "2025-11-24",
+      "outlet": "시티뉴스"
+     }
+    ]
+   },
+   {
+    "town": "하남교산",
+    "block": "A15",
+    "type": "통합공공임대",
+    "households": 915,
+    "status": "사업승인",
+    "statusDate": "2025-11-24",
+    "plan": null,
+    "sources": [
+     {
+      "title": "하남, 교산 공동주택 41% 주택건설승인 (시티뉴스, 지역지)",
+      "url": "http://www.ctnews.co.kr/39834",
+      "date": "2025-11-24",
+      "outlet": "시티뉴스"
+     }
+    ]
+   },
+   {
+    "town": "하남교산",
+    "block": "A16",
+    "type": "통합공공임대",
+    "households": 1146,
+    "status": "사업승인",
+    "statusDate": "2025-11-24",
+    "plan": null,
+    "sources": [
+     {
+      "title": "하남, 교산 공동주택 41% 주택건설승인 (시티뉴스, 지역지)",
+      "url": "http://www.ctnews.co.kr/39834",
+      "date": "2025-11-24",
+      "outlet": "시티뉴스"
+     }
+    ]
+   }
+  ]
+ }
 }

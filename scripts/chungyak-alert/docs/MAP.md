@@ -27,6 +27,7 @@
    받지 못하면(`previous_http_404`, `previous_network`, `previous_json`, `previous_shape`, `previous_too_large` 등) `changes`를 `{ since: null, items: [] }`로 두고 `sources.previous.skipped`와 로그(`previous skipped=<종류>`)에 종류만 남긴 채 계속한다.
    이때 이전 `feed`에서 이어 오던 단계 소식도 읽지 못해 이번 빌드부터 사라진다(되살리지 않는다). 하루 두 번 도는 빌드에서 드문 일이라 받아들인 손실이다.
 9. 새 소식·달력: `feed.js`가 공고 연결·블록별 현황·분양 성과·관련 소식 뒤의 사업으로 `feed`와 `calendar`를 만든다. `뉴스` 소식은 손으로 고른 기사와 네이버 관련 소식을 합친다(아래 `projects.json`의 소식·달력).
+10. 임대: `rentals/index.js`가 SH RSS, 마이홈(LH) 공고, `data/rentals.yaml` 상세, 전월세 실거래로 `rentals`를 만든다(아래 "임대"). `rentals.yaml` 형식 오류만 빌드를 멈추고, 나머지 실패는 종류만 남기고 계속한다.
 
 서울 자료가 실패하거나 `newtowns.yaml`이 형식에 맞지 않으면 0이 아닌 코드로 끝나 이전 배포가 유지된다.
 서울 자료에서 단계나 사업유형 값을 몰라 건너뛴 행(`skipped.stage + skipped.kind`)이 데이터 행의 5%를 넘어도 `seoul_values`로 멈춘다. 원자료의 값 이름이 바뀐 경우다. 건너뛴 수는 `sources.seoul.skipped`와 로그에 남는다.
@@ -34,8 +35,9 @@
 
 로그 예: `map seoul=496 skipped=0 asOf=2026-06 towns=3 notices checked=812 linked=4 feed=72 calendar=11 changes=0 curated=23`(건너뛴 행이 있으면 `skipped=stage:1,duplicate:2`), 이어서 구간별·단계별 건수,
 관련 소식(네이버) 건수 `map news checked=122 matched=40 projects=122 errors=0 stopped=none`(키가 없으면 `map news skipped=no_key`, 오류가 있으면 끝에 `kinds=news_http_500,…`),
-마지막에 분양 성과 건수 `map performance blocks=4 priced=4 estimated=2 competition=3 calls=60 errors=0`(키가 없으면 끝에 `skipped=no_key`).
-이전 배포를 못 받으면 `changes=skipped:<종류>`, `news.yaml`이 없으면 `curated=skipped:news_missing`. 서울 자료에서 빠진 사업의 손으로 고른 기사는 `curated unmatched=<n>` 줄로 센다. 로그에는 건수와 오류 종류만 남는다.
+임대 건수 `map rentals sh=6 carried=0 myhome=3 main=3 folded=3 excluded=12 jeonse=3/4 calls=24 sec=12 errors=0`(전세 비교의 호출 수와 걸린 초, 오류가 있으면 `kinds=<종류>,…`, 못 읽은 자료가 있으면 `skipped=sh:<종류>,myhome:<종류>`, 이어 온 LH 공고가 있으면 `myhome_carried=<n>`),
+그다음 분양 성과 건수 `map performance blocks=4 priced=4 estimated=2 competition=3 calls=60 errors=0`(키가 없으면 끝에 `skipped=no_key`).
+이전 배포를 못 받으면 `changes=skipped:<종류>`, `news.yaml`이 없으면 `curated=skipped:news_missing`. 서울 자료에서 빠진 사업의 손으로 고른 기사는 `curated unmatched=<n>` 줄로 센다. 끝에 연결 실패의 원인 코드와 건수를 `map network_causes <호출 종류>:<코드>:<건수>,…` 한 줄로 남긴다(없으면 `none`, 빌드가 실패해도 남긴다). 로그에는 건수와 오류 종류만 남는다.
 
 ## `projects.json`의 소식·달력·지역 현황
 
@@ -471,6 +473,94 @@ items:
 - 블록 이름은 지구 화면의 표기로 바꿔 내보낸다(`A1` → `A-1`). 서울 사업 기사는 400일이 지나면 새 소식에서 빠지고, 지구 기사는 날짜와 관계없이 남는다.
 - 청약홈 공고나 분양 이력 소식이 이미 보여 주는 내용(공고일·세대 수)만 담은 기사는 넣지 않는다. 분양 이력의 출처와 같은 기사를 넣으면 그 이력 소식 대신 기사가 보인다.
 
+## 임대 (`rentals`, `src/pipeline/rentals/`)
+
+서울·하남에서 오래 살 수 있는 임대 공고를 먼저 보여 주는 메뉴의 자료다. 알림 배치(`main.js`)의 임대 제외 규칙(`excludeRental`)과는 따로 돌고, 신청자 개인의 자격은 판단하지 않는다.
+
+### 자료
+
+- SH 공고(`sh-rss.js`): 공식 RSS를 빌드마다 한 번 받는다(재시도 없음, 2MB 상한, EUC-KR). 본문에서 모집공고일, 공급호수, 신청자격 첫 문장(160자), 접수 기간, 서류심사 대상 발표, 당첨자 발표를 읽는다. 공고문 PDF와 첨부는 열지 않는다.
+- 접수 기간(`sh-periods.js`, 표는 `sh-text.js`): 이 날짜를 보고 신청하므로 확실히 읽은 것만 싣고, 아니면 `periods: []`로 둔다(화면은 "공고문 확인"과 원문 링크).
+  - 인터넷·방문·순위별로 나누고 같은 기간은 이름을 합친다(`인터넷·방문`). 시각을 알면 `startTime`·`endTime`(HH:MM)을 붙인다. 방법마다 시각이 다르면 시각은 뺀다.
+  - 구분은 물결표·줄표·`부터 … 까지`, 끝은 `1. 6.`·`6.(수)`·`6일`도 읽는다. 구분 기호에서 끊긴 줄은 다음 줄과 잇는다. 표는 날짜 칸을 머리글과 짝짓는다.
+  - 접수 줄은 줄 전체가 `아는 이름 + 날짜 + (시각·덧붙임)`의 되풀이일 때만 읽는다. 모르는 구분 기호(`─`, `내지`), 날짜 뒤에 적은 이름(`1. 14. ~ 1. 15.(1순위)`), 이름 없는 다른 날짜, 모르는 말(`방문접수 사전신청`), 400자를 넘는 줄은 읽지 못한 줄이다.
+  - 연도 없는 `1. 11.(월) ~ 1. 13.(수)`는 공고일부터 180일 안이고 시작과 끝의 요일이 모두 맞을 때만 연도를 정한다.
+  - 비우는 경우: 끝이 날짜가 아님(`마감 시까지`, 시작일만 `접수 시작` 항목으로 남긴다), 60일 초과, 연도를 정할 수 없는 시작일, 적힌 요일이 날짜와 다름, 날짜 나열, `변경`·`당초`처럼 바뀐 일정 표시, 공고일과 맞지 않는 연도.
+    접수 줄 하나라도 못 읽으면 나머지 기간도 비운다(마감이 앞당겨 보이거나 순위가 빠지지 않게).
+  - 한 줄에서 접수 이름 하나에 기간 하나만 읽는다. 서류·계약·입주·발표·공개·취소·대출·추첨·산정·예약·관람·연습·통장·출력·경쟁률·현황 등의 날짜는 접수로 읽지 않고, 그런 줄이 나오면 접수 항목은 끝난 것으로 본다.
+  - 주택공개·추첨·발표·서류·계약 같은 항목의 아래 단계(■ > ○ > -)에 있는 `신청기간`·`접수` 줄은 읽지 않는다.
+  - 기간을 바꾸지 않는 덧붙임은 받아들인다: `3일간`, `공휴일 제외`·`주말 포함`, `예정`, `시간엄수`, `등기우편 접수`, 방문 접수의 `…에 한함`. `입주신청 기간`은 다른 접수 기간이 없을 때만 읽는다.
+- 이어 싣기: RSS에는 최신 글 약 29건만 있다. 이전 배포의 `rentals.notices` 중 접수가 안 끝난 SH 공고(기간을 모르면 공고일 45일 안)를 RSS에 없을 때와 RSS를 못 받았을 때 이어 싣는다(`carried`).
+  이어 온 공고에는 `carried: true`와 마지막으로 RSS에서 본 빌드의 날짜 `lastSeen`을 붙이고, 화면은 "최근 SH 목록에서는 확인되지 않음, 원문 확인"을 보여 준다.
+  RSS에 있는 글은 RSS가 기준이다. 상세와 전세 비교는 이어 오지 않고 빌드마다 다시 붙인다.
+  임대 자료를 만들다가 예외가 나면(`rentals_failed`) 이전 배포의 열린 공고를 모두 그대로 싣는다. 이전 배포를 못 받으면 밀려난 공고는 빠지고 되살리지 못한다(받아들인 손실. RSS에 있는 공고는 그대로 나온다).
+- 정정·변경·연기·취소 글: 날짜·괄호·바뀐 내용을 뺀 이름이 같거나 유형·차수·연도가 같은 앞 공고에 반영한다. 제목에 연도가 없으면 120일 안에 낸 공고의 접수 일정을 바꾸는 글만 잇고, 잔여세대·추가모집 글은 그런 공고끼리만 잇는다.
+  - 접수·청약·모집 일정을 바꾼 글과 정정공고·재공고만 앞 공고의 기간에 영향을 준다. 발표일·서류·계약·붙임파일·소득기준·일부 단지 취소 등은 기간과 원문 주소를 두고 새 글을 `updates: [{ title, url, date }]`에 붙인다(화면의 "추가 안내").
+  - 접수 기간을 확실히 읽었고 앞 공고의 접수 이름(순위·방법)을 모두 담은 정정공고는 앞 공고를 대신한다(`replaces`에 원래 id, `rentals.yaml` 상세는 원래 `seq`로 잇는다). 안내 글은 같은 조건에서 기간만 바꾼다.
+  - 읽지 못했거나 바뀐 순위만 적었으면 앞 공고의 기간을 지우고 주소를 새 글로 바꾼다(`correction: { title, url, date }`). 이런 공고는 정정 글의 날짜부터 45일 동안 보인다. 지운 접수 이름은 `clearedLabels`에 남겨 다음 글과 견준다.
+  - 모집 전체를 취소한 글이고 이름이 같을 때만 앞 공고를 뺀다. `계약취소세대 모집`은 취소가 아니고, `… 중 고덕강일 공급 취소`처럼 일부만 취소한 글은 주소만 붙인다.
+  - 같은 글의 제목이 바뀌어 분류에서 빠지면 사라지지 않게 이전 공고를 기간 없이 남긴다. 같은 글을 고치면서 바뀐 순위만 남겼을 때도 기간을 비운다.
+  - 알려진 한계: 정정 글이 RSS에서 먼저 사라지고 앞 공고만 남으면(정정 글이 삭제된 경우 등) RSS의 앞 공고를 그대로 읽으므로, 정정·추가 안내를 반영한 상태(`correction`·`clearedLabels`·`updates`)를 잃고 고치기 전의 기간이 다시 보인다.
+- LH 공고(`myhome.js`): 마이홈 모집공고 API로 서울 전체와 하남을 받아 `pblancId`로 묶는다. 하남은 시군구 코드로 물어보고, 하남 행이 없으면 경기 전체를 받아 이름으로 거른다. 정정공고가 가리키는 앞 공고와 취소공고는 뺀다. 금액은 원 → 만원(보증금은 만원 단위, 월세는 소수 첫째 자리). 이 자료에는 전용면적이 없다(`area: null`).
+  전체 60초 안에서 서울과 하남을 따로 조회한다. 한쪽이 실패하거나 쪽 수 상한(10쪽)에 걸려도 읽은 쪽은 쓰고, `sources.myhome.skipped`에 첫 실패 종류, `failed`에 다 확인하지 못한 지역을 남긴다.
+  확인하지 못한 지역은 이전 배포의 LH 공고 중 접수가 안 끝난 것을 이어 싣는다(`carried`·`lastSeen`, 건수는 `sources.myhome.carried`). 확인한 지역의 공고와, 이번 응답에 나온 공고(정정으로 바뀐 앞 공고, 취소공고 포함)는 되살리지 않는다.
+- 주변 전세(`jeonse.js`): 보증금만 내는 공고(유형에 전세)에서 자치구·면적·보증금을 아는 주택형만 비교한다. 마이홈(LH) 공고는 비교하지 않는다.
+  공고 단지는 새 아파트라 준공 15년 이내(가장 최근 달의 연도 - 15년 이후 준공) 단지의 거래만 쓴다. 준공연도가 없는 거래는 쓰지 않는다. 오래된 단지와 섞으면 새 단지의 보증금이 비싸 보인다.
+  최근 완결 6개월, 월세 0, 갱신 제외(구분이 비면 남김), 전용면적 ±10%. 같은 법정동에 2개 단지 10건 이상이면 동, 아니면 구 전체 3개 단지 20건 이상의 중간값. 그보다 적으면 비교하지 않는다.
+  공고 단지 자신의 거래는 비교 거래의 절반을 넘을 때만 뺀다(이름이 같은 단지). 층과 정확한 준공연도는 맞추지 않은 단순 중간값이고, 공공임대 전세 계약이 섞일 수 있다.
+  `diffRate = 1 - 보증금 / 중간값`(양수면 공고가 낮음), `maxAge: 15`. 부족하거나 실패하면 `jeonse: null`과 이유(`jeonseReason`).
+  원인을 찾을 수 있게 계산마다 `p25`·`p75`(비교 거래 전체의 사분위)와 `byComplex: [{ name, dong, buildYear, trades, median }]`(신고된 단지 이름·법정동·준공연도별 거래 수와 중간값, 거래가 많은 순서로 12곳까지)을 남긴다. 화면에는 쓰지 않는다.
+  구는 차례로, 한 구의 달은 3개까지 함께 받는다. 전체 90초를 넘기지 않고, 남은 시간은 남은 구끼리 고르게 나눠 앞의 구가 느려도 마지막 구까지 차례가 온다. 한 달이라도 못 받은 구는 비교하지 않는다(그 구만).
+  요청은 본문을 다 받을 때까지를 하나로 보고, 멈추거나(10초) 끊기거나 429·5xx면 한 번 다시 받는다. 마지막 성공 뒤로 실패만 두 구 이상에서 6번 이상, 10초 넘게 이어지면 서비스가 멈춘 것으로 보고 그만둔다. 모든 구를 돈 뒤 15초 이상 남으면 못 받은 구를 한 번만 더 받는다(받아 둔 달은 그대로 쓴다). 실패만 이어지는 중이거나 다시 받아도 같을 오류(결과 코드, 쪽 수 상한)면 하지 않는다. 다시 받아 채운 구의 오류는 로그에 남지 않는다. `calls`는 다시 받은 것까지 센 요청 수다.
+  2026-12-29 공고 기준 5개 구 × 6개월이라 30~60번(구·달마다 한두 쪽)이고, 한 번에 1.2초면 12~25초다.
+  이번에 조회하지 못한 구(키 없음 포함)는 이전 배포의 비교를 이어 쓴다: 공고 id·단지·동·면적·보증금이 같고, 규칙의 판(`rule`, `RULE_VERSION`)이 같고, 처음 계산한 날(`asOf`)부터 31일까지. `carried: true`를 붙이고 `asOf`는 바꾸지 않는다. 화면은 계산한 날을 밝힌다. 이번에 거래가 부족하다고 나온 비교는 이어 쓰지 않는다.
+  이어 쓴 단지 수는 `sources.jeonse.carried`와 로그의 `jeonse_carried=<n>`이고 `jeonse=<비교>/<대상>`에는 들지 않는다. 싣지 않았던 계산(`jeonseHeld`)도 이어 쓰고, 그때마다 지금의 공식 발표와 다시 견준다. 기간·면적·준공·건수 기준, 계산, 남기는 값을 바꾸면 `RULE_VERSION`을 올린다.
+  화면에 싣는 기준(`placeJeonse` 한 곳): `rentals.yaml`에 출처를 확인한 `depositCap`(예: 미리내집 9차 "주변 전세 시세의 80% 이하", 서울시)이 있고 중간값이 `보증금 / share` 이상일 때만 `jeonse`에 싣는다. 실제 자료로 대조해 보니 어긋나는 주택형이 더 많아(2026-12-29, 6개 중 4개) 발표로 확인하지 못한 비율은 보여 주지 않는다.
+  나머지 계산은 `jeonse: null`에 `jeonseHeld: { …, check }`로 남긴다. `check`는 `contradict`(발표와 어긋남) 또는 `unconfirmed`(발표가 없음). 화면은 이유 한 줄만 적고, 발표가 있으면 발표 문구와 출처를 보여 준다.
+  로그에 맞은 주택형과 어긋난 주택형 수를 `official_agree=<n> official_contradict=<n>`으로 남기고(`sources.jeonse.official`), 어긋난 것도 `jeonse=<비교>/<대상>`의 비교에는 센다. 대조할 비교가 없으면 두 값은 나오지 않는다.
+  건수(`totalCount`)가 없으면 덜 찬 쪽이 나올 때까지 받는다. 응답 태그 이름은 `map rentals aptrent tags=…` 한 줄로 남긴다.
+- 하남 임대 블록(`hanamBlocks`): 하남시 지구의 블록별 현황 중 임대 줄을 그대로 옮긴다.
+- 지하철역 거리(`station`)는 늘 null이다. 새 단지는 공동주택 목록에 없을 가능성이 크고 거리 값의 단위도 확인하지 못해 v1에서 뺐다.
+
+### 분류 (`classify.js`)
+
+- `main`: 장기전세, 장기전세2(미리내집), 국민임대, 통합공공임대, 행복주택, 10년·분양전환 공공임대. 아는 면적이 모두 전용 49㎡보다 작으면 `folded`로 내린다. `sizeOk`는 49㎡ 이상이 있으면 true, 모두 작으면 false, 면적을 모르면 null.
+- `folded`: 매입임대(일반주택형 미리내집, 든든전세 포함), 청년안심주택, 청년 매입임대, 사회주택, 유형을 알 수 없는 임대(`기타 임대`).
+- 싣지 않고 `sources.excluded`로 세기만 함: 전세임대, 영구임대, 50년임대, 기숙사·희망하우징, 상가·매각, 분양(분양전환·미분양 매입임대는 임대로 본다)·토지임대부·사전예약·지식산업센터·창업 공간, 우선공급·지원 대상 한정(자립준비청년, 의료안심주택 등), SH 게시판의 발표·결과·안내·경쟁률·당첨 글과 모집이 아닌 글.
+- 발표·안내·결과는 괄호를 뺀 제목에서만 본다. '모집 안내'와 '선착순 … 안내'는 모집 글이다.
+
+### `data/rentals.yaml` 편집
+
+큰 SH 공고의 단지·면적·보증금을 보도로 확인해 적는다. 공고 번호 `seq`(공고 주소의 `seq=`)로 잇고, 접수가 끝나면 화면에서 저절로 빠진다. 정정공고는 `seq`가 새로 생기지만 이름으로 이어지면 원래 `seq`의 상세가 붙는다. 이어지지 않거나 내용이 바뀌었으면 고쳐 적는다.
+
+```yaml
+asOf: "2026-12-29"
+notices:
+  - seq: "315160"
+    summary: 한 줄 요약
+    audienceText: 신혼부부·예비신혼부부   # 비우면 RSS의 신청자격 첫 문장
+    facts: [{ label: 보증금, value: 주변 전세 시세의 80% 이하 }]
+    conditions: 신청 조건 문장
+    # 선택: 기관이 발표한 '보증금은 주변 전세의 몇 % 이하'. 출처를 직접 읽은 공고에만. share는 0~1
+    depositCap: { share: 0.8, by: 서울시, source: { title: 서울시 내 손안에 서울, url: "https://…", date: "2026-12-21" } }
+    complexes:
+      - name: 단지 이름
+        district: 강서구                 # 전세 비교에 필요. dong을 적으려면 district도 적는다
+        dong: 마곡동
+        households: 240
+        units: [{ area: 59, deposit: 48360 }, { area: 73, deposit: null }]   # 전용㎡, 만원. 모르면 null
+        sources: []                      # 단지만의 출처(선택)
+    sources: [{ title: 이투데이, url: "https://…", date: "2026-12-21" }]     # 하나 이상. 날짜를 모르면 null
+```
+
+오류 종류: `rentals_yaml`(YAML 문법), `rentals_shape`(목록·객체 꼴), `rentals_field`(값, 모르는 키, 중복), `rentals_source`(출처 없음). 파일이 없으면 상세 없이 계속한다.
+
+### 출력
+
+`rentals: { asOf, sources: { sh, myhome, jeonse, excluded }, notices, hanamBlocks }`. 접수가 끝난 공고는 싣지 않는다.
+`notices[]`: `id`(`sh-<seq>`·`myhome-<pblancId>`), `agency`, `name`(짧은 이름), `title`, `type`, `tier`, `sizeOk`, `region`(서울·하남), `district`, `audience`(신혼부부·청년·일반, 모르면 빈 배열), `audienceText`, `households`, `householdsText`, `noticeDate`,
+`periods: [{ label, start, end, startTime?, endTime? }]`, `start`, `end`, `winnerDate`, `summary`, `facts`, `conditions`, `complexes: [{ name, district, dong, households, units: [{ area, deposit, rent, jeonse, jeonseReason, jeonseHeld? }], station }]`, `url`(공고 원문), `sources`(그 밖의 출처). 해당할 때만 `carried`·`lastSeen`, `correction`, `clearedLabels`, `updates`, `replaces`, `depositCap: { share, by, source }`.
+
 ## 로컬 실행
 
 ```sh
@@ -480,11 +570,13 @@ npm run build-map                     # 서울 자료를 내려받아 site/proje
 node src/pipeline/build-map.js --out site/projects.json --seoul-file ./seoul.xlsx   # 내려받은 파일로
 node src/pipeline/build-map.js --newtowns ./other.yaml                              # 다른 지구 파일로
 node src/pipeline/build-map.js --news ./other-news.yaml --previous ./old-projects.json # 다른 기사 파일, 이전 배포 대신 로컬 파일과 비교
+node src/pipeline/build-map.js --sh-file ./sh.xml                                   # SH RSS를 받지 않고 받아 둔 파일로(--no-sh면 SH 공고 없이)
+node src/pipeline/build-map.js --rentals ./other-rentals.yaml                       # 다른 임대 상세 파일로
 npx serve site                        # 또는 아무 정적 서버로 site/ 열기
 # 주소 뒤에 ?sample=1 을 붙이면 projects.json 대신 site/sample-projects.json(예시 자료, 예시 안내 표시)을 읽는다
 ```
 
-`DATA_GO_KR_KEY`가 없으면 공고 연결과 분양 성과의 청약홈·국토부 조회를 건너뛴다(공고·접수 소식과 달력도 비고, 보도된 경쟁률만 붙음). 이전 배포 비교는 기본으로 배포된 주소를 받는다(`MAP_PREVIOUS_URL`로 바꿈).
+`DATA_GO_KR_KEY`가 없으면 공고 연결과 분양 성과의 청약홈·국토부 조회를 건너뛴다(공고·접수 소식과 달력도 비고, 보도된 경쟁률만 붙음). 임대의 LH 공고와 전세 비교도 건너뛴다. 이전 배포 비교는 기본으로 배포된 주소를 받는다(`MAP_PREVIOUS_URL`로 바꿈).
 `NAVER_CLIENT_ID`·`NAVER_CLIENT_SECRET`이 없으면 관련 소식을 건너뛴다(`map news skipped=no_key`, 새 소식에는 손으로 고른 기사만). developers.naver.com 키면 `NAVER_NEWS_ENDPOINT=legacy`도 넣는다(Actions에서는 Secrets가 아니라 Variables).
 분양 성과의 경쟁률은 data.go.kr 15098905에 따로 활용신청해야 한다(같은 키). 승인 전이면 `competition_http_401/403` 하나만 남기고 보도 값으로 넘어간다.
 

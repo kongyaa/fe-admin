@@ -1,7 +1,7 @@
 // 분양 예정 지도 — 정적 사이트 스크립트 (프레임워크·빌드 단계 없음)
 // projects.json 하나만 읽어 화면을 그린다. JSON 문자열은 모두 textContent 로 넣고 innerHTML 은 쓰지 않는다.
 // 위쪽의 순수 함수는 export 해 두어 node --test 로 검사할 수 있다(DOM 이 없으면 화면 코드는 실행하지 않음).
-// 화면: 첫 화면(요약판·새 소식·신도시·서울 요약·전체 사업), 지구 화면(#t=, 블록별 현황과 블록별 소식), 사업 화면(#p=).
+// 화면: 첫 화면(요약판·새 소식·신도시·서울 요약·전체 사업), 지구 화면(#t=, 블록별 현황과 블록별 소식), 사업 화면(#p=), 임대 화면(#rent, #rent=<공고 id>).
 
 export const PAGE_SIZE = 50;
 export const FEED_PAGE = 30;
@@ -798,12 +798,14 @@ export function tileCount(stat) {
  * 주소 해시에서 화면 상태를 꺼낸다: '#p=<id>'(사업 화면), '#gu=<구>'(구 선택), '#t=<지구 id>&b=<블록>'(지구 화면과 블록 거르기).
  * 함께 쓸 수 있다('#gu=<구>&p=<id>'). 값은 decodeURIComponent 로 풀고, 깨졌거나 빈 값은 null. 모르는 해시('#sources' 등)면 모두 null.
  * 같은 키가 두 번 나오면 뒤의 값을 쓴다('#p=a&p=b' → 'b'). 블록(b)은 지구(t)가 있을 때만 뜻이 있다.
+ * 임대 화면('#rent', '#rent=<공고 id>')이면 rent 가 붙는다: 공고 id, 고른 공고가 없으면(깨진 값 포함) ''.
  */
 export function parseHash(hash) {
   const out = { id: null, district: null, town: null, block: null };
   const keys = { p: 'id', gu: 'district', t: 'town', b: 'block' };
   for (const part of String(hash ?? '').replace(/^#/, '').split('&')) {
     const eq = part.indexOf('=');
+    if (part === 'rent' || part.startsWith('rent=')) out.rent = '';
     if (eq < 1) continue;
     let value;
     try {
@@ -811,6 +813,7 @@ export function parseHash(hash) {
     } catch {
       continue;
     }
+    if (part.slice(0, eq) === 'rent') out.rent = value;
     const key = keys[part.slice(0, eq)];
     if (value && key) out[key] = value;
   }
@@ -818,22 +821,23 @@ export function parseHash(hash) {
   return out;
 }
 
-/** parseHash 의 반대: { id, district, town, block } → '#gu=…&p=…&t=…&b=…'. 아무것도 없으면 '' */
-export function hashFor({ id = null, district = null, town = null, block = null } = {}) {
+/** parseHash 의 반대: { id, district, town, block, rent } → '#gu=…&p=…&t=…&b=…'. rent 는 '' 면 '#rent', 있으면 '#rent=…'. 아무것도 없으면 '' */
+export function hashFor({ id = null, district = null, town = null, block = null, rent = null } = {}) {
   const parts = [];
   if (district) parts.push(`gu=${encodeURIComponent(district)}`);
   if (id) parts.push(`p=${encodeURIComponent(id)}`);
   if (town) parts.push(`t=${encodeURIComponent(town)}`);
   if (town && block) parts.push(`b=${encodeURIComponent(block)}`);
+  if (rent !== null) parts.push(rent ? `rent=${encodeURIComponent(rent)}` : 'rent');
   return parts.length ? `#${parts.join('&')}` : '';
 }
 
-/** 화면 상태를 담은 해시인지('#p=…'·'#gu=…'·'#t=…'). 빈 해시도 상태(첫 화면)로 본다. '#sources' 같은 문서 안 이동은 false */
+/** 화면 상태를 담은 해시인지('#p=…'·'#gu=…'·'#t=…'·'#rent'). 빈 해시도 상태(첫 화면)로 본다. '#sources' 같은 문서 안 이동은 false */
 export function isStateHash(hash) {
   const h = String(hash ?? '');
   if (h === '' || h === '#') return true;
-  const { id, district, town } = parseHash(h);
-  return Boolean(id || district || town);
+  const { id, district, town, rent } = parseHash(h);
+  return Boolean(id || district || town) || rent !== undefined;
 }
 
 /** '#p=<id>' 에서 id 를 꺼낸다 */
@@ -1500,13 +1504,14 @@ export function linkFor(project, { block = null, district = null } = {}) {
 }
 
 /**
- * 해시 → 화면 { kind: 'main' } | { kind: 'town', id, block } | { kind: 'project', id }.
+ * 해시 → 화면 { kind: 'main' } | { kind: 'town', id, block } | { kind: 'project', id } | { kind: 'rent', id(고른 공고, 없으면 null) }.
  * isTown(id) 가 참인 사업은 '#p=' 로 와도 지구 화면, 지구 화면으로 보지 않는 사업(isTownView 가 거짓)의 '#t=' 는 사업 화면.
  */
 export function routeOf(parsed, isTown = () => false) {
   const p = parsed ?? {};
   if (p.town) return isTown(p.town) ? { kind: 'town', id: p.town, block: p.block ?? null } : { kind: 'project', id: p.town };
   if (p.id) return isTown(p.id) ? { kind: 'town', id: p.id, block: null } : { kind: 'project', id: p.id };
+  if (p.rent !== undefined) return { kind: 'rent', id: p.rent || null };
   return { kind: 'main' };
 }
 
@@ -1684,6 +1689,477 @@ export function searchAll(index, query, max = SEARCH_MAX) {
   return groups.flatMap((g) => g.hits.slice(0, g.take));
 }
 
+// --- 임대(#rent) ----------------------------------------------------------------
+// projects.json 의 rentals(파이프라인 src/pipeline/rentals/)를 화면용으로 정리하고, 접수 상태·D-day·달력은 여는 날(KST) 기준으로 계산한다.
+// 내 소득·자격에 맞는지는 판단하지 않는다(공개 사이트).
+
+export const RENT_TITLE = '오래 살 수 있는 서울·하남 임대';
+export const RENT_EMPTY = '임대 자료가 아직 없습니다';
+export const RENT_AREAS = Object.freeze([['전체', '전체'], ['서울', '서울'], ['하남', '하남']]);
+export const RENT_WHOS = Object.freeze([['전체', '모든 대상'], ['신혼부부', '신혼부부'], ['일반', '일반 무주택']]);
+/** 장기 거주로 보는 전용면적(㎡) 하한(파이프라인 분류 기준과 같다) */
+export const RENT_MIN_AREA = 49;
+/** 단지 표에 먼저 보일 줄 수 */
+export const RENT_ROWS = 12;
+
+/** 달력에 있는 날짜인지('2027-02-30' 은 아니다) */
+export const isRealYmd = (value) => isYmd(value) && value.slice(5, 7) >= '01' && value.slice(5, 7) <= '12' && addDays(value, 0) === value;
+const realYmd = (value) => (isRealYmd(value) ? value : null);
+
+/** a 에서 b 까지 며칠인지(b - a) */
+export function daysBetween(a, b) {
+  return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
+}
+
+const clockOrNull = (v) => (typeof v === 'string' && /^([01]\d|2[0-4]):[0-5]\d$/.test(v) ? v : null);
+
+/** 접수 기간: 시작일과 마감일이 모두 있는 것만(마감을 모르면 하루짜리로 짐작하지 않는다). 시각은 알 때만 붙는다. 시작 순 */
+function rentPeriods(n) {
+  const clean = (p) => {
+    const start = realYmd(p.start);
+    const end = realYmd(p.end);
+    if (!start || !end || start > end) return [];
+    const startTime = clockOrNull(p.startTime);
+    const endTime = clockOrNull(p.endTime);
+    return [{ label: textOrNull(p.label), start, end, ...(startTime ? { startTime } : {}), ...(endTime ? { endTime } : {}) }];
+  };
+  const list = entriesOf(n.periods).flatMap(clean);
+  // 기간 목록 없이 start·end 만 있는 공고
+  if (!list.length) list.push(...clean({ start: n.start, end: n.end }));
+  return list.sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end));
+}
+
+/** 주변 전세 비교. 비율은 자료의 diffRate 가 아니라 화면에 보이는 두 금액으로 계산한다(부호를 헷갈리지 않게) */
+function rentJeonse(j, deposit, rent) {
+  if (!j || typeof j !== 'object' || !positive(j.median) || !positive(deposit) || positive(rent)) return null;
+  return {
+    median: j.median,
+    rate: (j.median - deposit) / j.median,
+    scope: textOrNull(j.scopeLabel) ?? textOrNull(j.scope),
+    samples: countOrNull(j.samples),
+    period: textOrNull(j.period),
+    complexes: (Array.isArray(j.complexes) ? j.complexes : []).map(textOrNull).filter(Boolean).slice(0, 5),
+    maxAge: positive(j.maxAge) ? j.maxAge : null,
+    // 이번에 조회하지 못해 지난번 계산을 보여 주는 비교의 계산일
+    keptFrom: j.carried === true ? realYmd(j.asOf) : null,
+  };
+}
+
+/** 기관이 발표한 보증금 상한(주변 전세의 몇 % 이하). 출처 주소가 없으면 쓰지 않는다 */
+function rentCap(cap) {
+  const [source] = cleanLinks([cap?.source]);
+  return source && positive(cap.share) && cap.share <= 1 && textOrNull(cap.by) ? { share: cap.share, by: textOrNull(cap.by), source } : null;
+}
+
+const moneyOrNull = (v) => (finite(v) && v >= 0 ? v : null);
+
+function rentComplex(c) {
+  const units = entriesOf(c.units).map((u) => {
+    const deposit = moneyOrNull(u.deposit);
+    const rent = moneyOrNull(u.rent);
+    const jeonse = rentJeonse(u.jeonse, deposit, rent);
+    return { area: positive(u.area) ? u.area : null, deposit, rent, jeonse, reason: jeonse ? null : textOrNull(u.jeonse?.reason) ?? textOrNull(u.jeonseReason) };
+  })
+    // 마이홈(LH) 자료에는 면적이 없다. 면적도 금액도 없는 줄만 뺀다
+    .filter((u) => u.area !== null || u.deposit !== null || u.rent !== null)
+    .sort((a, b) => (a.area ?? Infinity) - (b.area ?? Infinity) || (a.deposit ?? 0) - (b.deposit ?? 0));
+  return { name: textOrNull(c.name), district: textOrNull(c.district), dong: textOrNull(c.dong), households: countOrNull(c.households), units };
+}
+
+/** 공고 지역: 하남이 들어 있으면 '하남', 나머지는 '서울' */
+export function rentArea(n) {
+  return /하남/.test(`${n?.region ?? ''} ${n?.district ?? ''}`) ? '하남' : '서울';
+}
+
+/**
+ * projects.json 의 rentals 를 화면용으로. 자료가 없거나 모양이 다르면 null, 틀린 공고·기간·단지는 그 항목만 뺀다.
+ * { asOf, carried(지난 수집분이 있는 기관: 'SH'·'LH'), sources: { sh, myhome }, lhFailed, notices, hanam }. sources 값은 'ok' | 'skipped' | 'unknown',
+ * lhFailed 는 LH 공고를 다 확인하지 못한 지역(지역별 기록이 없는 예전 자료면 실패했을 때 둘 다)
+ */
+export function cleanRentals(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const seen = new Set();
+  const notices = entriesOf(raw.notices).flatMap((n) => {
+    const id = textOrNull(n.id);
+    const name = textOrNull(n.name) ?? textOrNull(n.title);
+    if (!id || !name || seen.has(id)) return [];
+    seen.add(id);
+    const url = safeHttpUrl(n.url);
+    return [{
+      id, name, url,
+      agency: textOrNull(n.agency),
+      title: textOrNull(n.title),
+      type: textOrNull(n.type),
+      folded: n.tier === 'folded',
+      sizeOk: typeof n.sizeOk === 'boolean' ? n.sizeOk : null,
+      area: rentArea(n),
+      audience: stringIds(n.audience),
+      audienceText: textOrNull(n.audienceText),
+      households: positive(n.households) ? n.households : null,
+      householdsText: textOrNull(n.householdsText),
+      noticeDate: realYmd(n.noticeDate),
+      winnerDate: realYmd(n.winnerDate),
+      periods: rentPeriods(n),
+      // 이번 수집에서는 못 보고 지난 자료에서 이어 온 공고, 정정·변경 글이 올라온 공고
+      carried: n.carried === true,
+      lastSeen: n.carried === true ? realYmd(n.lastSeen) : null,
+      // 접수일은 그대로인 추가 안내(발표일·서류·일부 단지 변경 등)
+      updates: cleanLinks(n.updates).filter((s) => textOrNull(s.title) && s.url !== url),
+      correction: textOrNull(n.correction?.title) ? { title: textOrNull(n.correction.title), date: realYmd(n.correction.date) } : null,
+      summary: textOrNull(n.summary),
+      facts: entriesOf(n.facts).filter((f) => textOrNull(f.label) && textOrNull(f.value)).map((f) => ({ label: f.label.trim(), value: f.value.trim() })),
+      conditions: textOrNull(n.conditions),
+      depositCap: rentCap(n.depositCap),
+      complexes: entriesOf(n.complexes).map(rentComplex).filter((c) => c.name),
+      sources: cleanLinks(n.sources).filter((s) => s.url !== url),
+    }];
+  });
+  const source = (s) => (!s || typeof s !== 'object' ? 'unknown' : s.skipped ? 'skipped' : 'ok');
+  const lh = raw.sources?.myhome;
+  return {
+    asOf: realYmd(raw.asOf),
+    carried: [['SH', raw.sources?.sh], ['LH', lh]].filter(([, s]) => positive(s?.carried)).map(([name]) => name),
+    sources: { sh: source(raw.sources?.sh), myhome: source(lh) },
+    lhFailed: source(lh) === 'ok' ? [] : Array.isArray(lh?.failed) && lh.failed.length ? stringIds(lh.failed) : ['서울', '하남'],
+    notices,
+    hanam: entriesOf(raw.hanamBlocks).filter((b) => textOrNull(b.block)),
+  };
+}
+
+/** 자료 기준일 줄: 'SH·LH 공고 12-29 기준'. 받지 못한 곳은 뒤에 밝힌다 */
+export function rentStampText(rentals) {
+  const names = [['SH', rentals?.sources?.sh], ['LH', rentals?.sources?.myhome]];
+  const ok = names.filter(([, s]) => s === 'ok').map(([n]) => n);
+  const bad = names.filter(([, s]) => s !== 'ok').map(([n]) => n);
+  const head = ok.length && rentals?.asOf ? `${ok.join('·')} 공고 ${rentals.asOf.slice(5)} 기준` : null;
+  const kept = bad.some((n) => (rentals?.carried ?? []).includes(n)) ? '(지난 수집분을 보여 줍니다)' : '';
+  // LH 는 서울과 하남을 따로 확인한다. 한쪽만 실패했으면 그 지역만 밝힌다
+  const part = rentals?.lhFailed?.length === 1 ? ` ${rentals.lhFailed[0]}` : '';
+  const labels = bad.map((n) => (n === 'LH' ? `LH${part}` : n));
+  return [head, bad.length ? `${labels.join('·')} 공고는 이번에 확인하지 못했습니다${kept}` : null].filter(Boolean).join(', ');
+}
+
+/** 오늘 접수 상태 { state: 'open' | 'soon' | 'unknown' | 'closed', period }. 기간 사이에 낀 날은 다음 기간을 기다리는 'soon' */
+export function rentPhase(n, today) {
+  const periods = n?.periods ?? [];
+  if (!periods.length) return { state: 'unknown', period: null };
+  const now = periods.filter((p) => p.start <= today && today <= p.end).sort((a, b) => b.end.localeCompare(a.end))[0];
+  if (now) return { state: 'open', period: now };
+  const next = periods.find((p) => p.start > today);
+  return next ? { state: 'soon', period: next } : { state: 'closed', period: periods.at(-1) };
+}
+
+/** '17:00' → '17시', '17:30' → '17시 30분' */
+export function rentClock(time) {
+  const [hour, minute] = time.split(':').map(Number);
+  return minute ? `${hour}시 ${minute}분` : `${hour}시`;
+}
+
+/**
+ * 목록의 D-day: 접수 전 'D-6', 접수 중 '마감 D-2', 마지막 날 '오늘 17시 마감'(시각을 모르거나 방법마다 다르면 '오늘 마감, 시각은 공고문 확인'),
+ * 일정을 모르면 '공고문 확인'. short 는 좁은 칸(요약판)용으로 시각 안내를 뺀다
+ */
+export function rentDday(n, today, { short = false } = {}) {
+  const { state: s, period } = rentPhase(n, today);
+  if (s === 'soon') return `D-${daysBetween(today, period.start)}`;
+  if (s === 'open' && period.end === today) {
+    const times = [...new Set(n.periods.filter((p) => p.end === today && p.start <= today).map((p) => p.endTime ?? null))];
+    if (times.length === 1 && times[0]) return `오늘 ${rentClock(times[0])} 마감`;
+    return short ? '오늘 마감' : '오늘 마감, 시각은 공고문 확인';
+  }
+  if (s === 'open') return `마감 D-${daysBetween(today, period.end)}`;
+  return s === 'closed' ? '접수 끝남' : '공고문 확인';
+}
+
+/** 지역·대상 필터. 일반 무주택 공고에는 신혼부부도 신청하므로 신혼부부 필터에 함께 보이고, 대상을 모르는 공고는 빼지 않는다 */
+export function rentMatches(n, { area = '전체', who = '전체' } = {}) {
+  if (area !== '전체' && n.area !== area) return false;
+  if (who === '전체' || !n.audience.length) return true;
+  return n.audience.includes(who) || (who === '신혼부부' && n.audience.includes('일반'));
+}
+
+/** 접수가 끝나지 않은 공고를 묶는다 { open, soon, unknown, folded }. 접수 중은 마감 빠른 순, 곧 접수는 시작 빠른 순, 나머지는 최근 공고 순 */
+export function rentGroups(notices, today, filter = {}) {
+  const out = { open: [], soon: [], unknown: [], folded: [] };
+  const rows = (Array.isArray(notices) ? notices : []).filter((n) => rentMatches(n, filter))
+    .map((n) => ({ n, ...rentPhase(n, today) })).filter((r) => r.state !== 'closed');
+  const rank = { open: 0, soon: 1, unknown: 2 };
+  const date = (r) => (r.state === 'open' ? r.period.end : r.period?.start ?? '');
+  rows.sort((a, b) => rank[a.state] - rank[b.state]
+    || (a.state === 'unknown' ? String(b.n.noticeDate ?? '').localeCompare(String(a.n.noticeDate ?? '')) : date(a).localeCompare(date(b)))
+    || a.n.name.localeCompare(b.n.name, 'ko'));
+  for (const r of rows) out[r.n.folded ? 'folded' : r.state].push(r.n);
+  return out;
+}
+
+/** 접어 둔 공고의 종류: '매입임대, 청년 전용' */
+export function rentFoldKinds(list) {
+  const kinds = (Array.isArray(list) ? list : []).map((n) => {
+    if (/청년/.test(`${n.type ?? ''} ${n.name}`) || (n.audience.length === 1 && n.audience[0] === '청년')) return '청년 전용';
+    if (/사회주택/.test(`${n.type ?? ''} ${n.name}`)) return '사회주택';
+    if (n.sizeOk === false) return `${RENT_MIN_AREA}㎡ 미만`;
+    return '매입임대';
+  });
+  return [...new Set(kinds)].join(', ');
+}
+
+/** 고른 공고: 주소의 id 가 지금 보이는 공고면 그것, id 가 없거나 필터에 가려졌으면 첫 공고, 자료에 없는 id 면 missing */
+export function rentPick(groups, notices, id, today) {
+  const main = [...groups.open, ...groups.soon, ...groups.unknown];
+  if (!id) return { notice: main[0] ?? null, missing: false };
+  const shown = [...main, ...groups.folded].find((n) => n.id === id);
+  if (shown) return { notice: shown, missing: false };
+  const known = (Array.isArray(notices) ? notices : []).some((n) => n.id === id && rentPhase(n, today).state !== 'closed');
+  return known ? { notice: main[0] ?? null, missing: false } : { notice: null, missing: true };
+}
+
+const md = (ymd) => `${Number(ymd.slice(5, 7))}/${Number(ymd.slice(8, 10))}`;
+const mdw = (ymd) => `${md(ymd)}(${DOW_LABEL[weekdayOf(ymd)]})`;
+
+/** 기간 '1/4~1/6', 하루면 '1/18'. dow 면 요일까지 '1/4(월)~1/6(수)' */
+export function rentRange(period, dow = false) {
+  const f = dow ? mdw : md;
+  return period.start === period.end ? f(period.start) : `${f(period.start)}~${f(period.end)}`;
+}
+
+/** 상세의 접수 기간: 시각을 알면 함께 '1/4(월) 10시~1/6(수) 17시', 하루면 '1/18(월) 10시~17시' */
+export function rentPeriodText(p) {
+  const from = p.startTime ? ` ${rentClock(p.startTime)}` : '';
+  const to = p.endTime ? ` ${rentClock(p.endTime)}` : '';
+  if (p.start !== p.end) return `${mdw(p.start)}${from}~${mdw(p.end)}${to}`;
+  if (from && to) return `${mdw(p.start)}${from}~${to.trim()}`;
+  return `${mdw(p.start)}${from ? `${from}부터` : to ? `${to}까지` : ''}`;
+}
+
+/** 지난 자료에서 이어 온 공고의 표시. SH 는 최신 글 목록에서 밀려난 것이고, LH 는 이번에 조회하지 못한 것이다 */
+export function rentCarriedText(n) {
+  return n.agency && n.agency !== 'SH' ? `${n.agency} 목록을 이번에 확인하지 못함` : '최근 SH 목록에서는 확인되지 않음';
+}
+
+/** 공고를 그대로 믿기 전에 볼 안내 [문장]: 정정·변경 글이 올라온 공고, 이번 SH 목록에 없는 공고 */
+export function rentWarnings(n) {
+  const out = [];
+  if (n.correction) {
+    const at = n.correction.date ? `(${md(n.correction.date)})` : '';
+    out.push(n.periods.length ? `정정·변경 공고${at}의 접수일입니다. 원문을 확인하세요.` : `정정·변경 공고${at}가 올라왔습니다. 바뀐 접수일은 원문을 확인하세요.`);
+  }
+  if (n.carried) out.push(`${rentCarriedText(n)}${n.lastSeen ? `(마지막 확인 ${md(n.lastSeen)})` : ''}, 원문 확인`);
+  return out;
+}
+
+const isRank = (p) => /순위/.test(p?.label ?? '');
+
+/** 목록 줄의 접수일: 지금(또는 다음) 기간. 순위별이면 순위까지 '1순위 1/14~1/15'. 일정을 모르면 공고일 '공고 12/18' */
+export function rentWhen(n, today) {
+  const { period } = rentPhase(n, today);
+  if (!period) return n.noticeDate ? `공고 ${md(n.noticeDate)}` : '접수일 모름';
+  return `${isRank(period) ? `${period.label} ` : ''}${rentRange(period)}`;
+}
+
+/** 달력 막대 옆 글: 전체 기간 '1/4~1/6', 순위별로 나뉘면 '1/14~1/19 순위별' */
+export function rentCalText(n) {
+  const start = n.periods[0].start;
+  const end = n.periods.map((p) => p.end).sort().at(-1);
+  return `${rentRange({ start, end })}${n.periods.filter(isRank).length > 1 ? ' 순위별' : ''}`;
+}
+
+/** 물량 '823세대'. 원문이 호로 세면 '486호' */
+export function rentHouseholds(n) {
+  if (!n.households) return null;
+  const num = n.households.toLocaleString('ko-KR');
+  return `${num}${new RegExp(`(${n.households}|${num})\\s*호`).test(n.householdsText ?? '') ? '호' : '세대'}`;
+}
+
+/** 달력에 보일 달 'YYYY-MM' 목록: 끝나지 않은 접수 기간이 걸친 달(지난달은 뺀다). 첫 달이 먼저 보인다 */
+export function rentMonths(notices, today) {
+  const months = new Set();
+  for (const p of (Array.isArray(notices) ? notices : []).flatMap((n) => n.periods)) {
+    if (p.end < today) continue;
+    // 터무니없이 긴 기간이 와도 1년까지만
+    let ym = (p.start < today ? today : p.start).slice(0, 7);
+    for (let i = 0; ym <= p.end.slice(0, 7) && i < 12; i += 1) {
+      months.add(ym);
+      ym = addDays(`${ym}-28`, 5).slice(0, 7);
+    }
+  }
+  return [...months].sort();
+}
+
+/** 그 달의 날 [{ n, weekend, isToday }] */
+export function rentDays(ym, today) {
+  const n = Number(addDays(`${addDays(`${ym}-28`, 5).slice(0, 7)}-01`, -1).slice(8));
+  return Array.from({ length: n }, (_, i) => {
+    const date = `${ym}-${String(i + 1).padStart(2, '0')}`;
+    return { n: i + 1, weekend: [0, 6].includes(weekdayOf(date)), isToday: date === today };
+  });
+}
+
+/**
+ * 한 공고의 그 달 막대 { from, to, segs: [{ from, to }], cutStart, cutEnd, label }. 그 달에 접수가 없으면 null.
+ * 달을 넘는 기간은 그 달 안으로 자르고(cutStart·cutEnd), 겹치는 기간(인터넷·방문)은 한 막대로 합친다. 순위별 기간은 따로 둔다.
+ * label 은 이름을 놓을 자리: 막대 뒤 'after', 뒤가 좁으면 앞 'before', 둘 다 좁으면 아랫줄 'below'
+ */
+export function rentBar(n, ym, room = 10) {
+  const days = rentDays(ym, '').length;
+  const first = `${ym}-01`;
+  const last = `${ym}-${days}`;
+  const segs = [];
+  let cutStart = false;
+  let cutEnd = false;
+  for (const p of n.periods) {
+    if (p.end < first || p.start > last) continue;
+    if (p.start < first) cutStart = true;
+    if (p.end > last) cutEnd = true;
+    const from = p.start < first ? 1 : Number(p.start.slice(8));
+    const to = p.end > last ? days : Number(p.end.slice(8));
+    const prev = segs.at(-1);
+    if (prev && from <= prev.to) prev.to = Math.max(prev.to, to);
+    else segs.push({ from, to });
+  }
+  if (!segs.length) return null;
+  const from = segs[0].from;
+  const to = segs.at(-1).to;
+  return { from, to, segs, cutStart, cutEnd, label: days - to >= room ? 'after' : from - 1 >= room ? 'before' : 'below' };
+}
+
+/** 상세의 일정·금액 칸 [{ label, value }]: 접수 기간, 공고에서 옮긴 항목, 당첨자 발표 */
+export function rentFacts(n) {
+  const many = n.periods.length > 1;
+  const out = n.periods.length
+    ? n.periods.map((p) => ({ label: many && p.label ? `${p.label} 접수` : '접수', value: rentPeriodText(p) }))
+    : [{ label: '접수', value: '공고문 확인' }];
+  out.push(...n.facts);
+  if (n.winnerDate && !n.facts.some((f) => f.label.includes(WINNER_LABEL))) out.push({ label: WINNER_LABEL, value: n.winnerDate });
+  return out;
+}
+
+/** 만원 → '4억 8,360만', 월세처럼 1만 원 아래가 있으면 '25.3만'. 0은 '없음' */
+export function rentMoney(value) {
+  if (value === 0) return '없음';
+  if (value < 1000) return `${Number(value.toFixed(1)).toLocaleString('ko-KR')}만`;
+  return fmtManwon(value).replace(/ 원$/, '');
+}
+
+/**
+ * 단지 한 줄의 면적·보증금 글 [{ text, muted, diff }]: '59㎡ 4억 8,360만', 월세가 있으면 '36㎡ 보증금 5,000만, 월세 25만'.
+ * 금액을 모르는 면적은 한 줄로 묶어 '44·73㎡ 공고문 확인'(표 전체에 금액이 없으면 면적만). diff 는 주변 전세 대비
+ */
+export function rentUnitLines(units, anyPrice = true) {
+  const known = units.filter((u) => u.deposit !== null || u.rent !== null);
+  const rows = known.map((u) => ({
+    text: [u.area !== null ? areaLabel(u.area) : null, positive(u.rent)
+      ? [u.deposit !== null ? `보증금 ${rentMoney(u.deposit)}` : null, `월세 ${rentMoney(u.rent)}`].filter(Boolean).join(', ')
+      : u.deposit !== null ? `${u.area === null ? '보증금 ' : ''}${rentMoney(u.deposit)}` : '공고문 확인'].filter(Boolean).join(' '),
+    muted: false,
+    diff: u.jeonse ? `주변 전세보다 ${discountLabel(u.jeonse.rate)}`.replace('보다 비슷함', '와 비슷함') : null,
+  }));
+  // 면적 없는 줄은 금액이 같으면 한 번만
+  const lines = rows.filter((l, i) => rows.findIndex((x) => x.text === l.text) === i);
+  const areas = [...new Set(units.filter((u) => !known.includes(u)).map((u) => Number(u.area.toFixed(2))))];
+  if (areas.length) lines.push({ text: `${areas.join('·')}㎡${anyPrice ? ' 공고문 확인' : ''}`, muted: anyPrice, diff: null });
+  if (!lines.length) lines.push({ text: '공고문 확인', muted: true, diff: null });
+  return lines;
+}
+
+/** 단지 이름 아래 글: '강서구 마곡동'. 확인한 면적이 모두 49㎡ 아래면 '· 49㎡보다 작음' */
+export function rentPlace(c) {
+  const small = c.units.length > 0 && c.units.every((u) => u.area !== null && u.area < RENT_MIN_AREA);
+  return [[c.district, c.dong].filter(Boolean).join(' '), small ? `${RENT_MIN_AREA}㎡보다 작음` : null].filter(Boolean).join(' · ');
+}
+
+/**
+ * 주변 전세와 비교 { lines: [{ head, text, basis }], official: { text, source } | null, reason }.
+ * official 은 기관의 발표('공고 보증금은 주변 전세의 80% 이하(서울시 발표)'). 비교를 싣지 못한 주택형이 있을 때만 보인다.
+ * '공고 보증금이 주변 전세 중간값 6억 1,000만보다 21% 낮음', 근거는 '강서구 마곡동, 거래 12건, 2026-06~2026-11, 비교 단지 A·B'(없는 값은 뺀다).
+ * 비교하지 못한 주택형이 있으면 reason 에 사유(일부만 못 했으면 어느 주택형인지도), 없으면 null
+ */
+export function rentCompare(n) {
+  const units = n.complexes.flatMap((c) => c.units.map((u) => ({ c, u })));
+  const lines = units.filter(({ u }) => u.jeonse).map(({ c, u }) => {
+    const j = u.jeonse;
+    const diff = discountLabel(j.rate);
+    return {
+      head: `${c.name} ${areaLabel(u.area)} ${rentMoney(u.deposit)}`,
+      text: diff === '비슷함' ? `공고 보증금이 주변 전세 중간값 ${rentMoney(j.median)}과 비슷함` : `공고 보증금이 주변 전세 중간값 ${rentMoney(j.median)}보다 ${diff}`,
+      basis: [
+        [j.scope, j.maxAge ? `준공 ${j.maxAge}년 이내` : null].filter(Boolean).join(' ') || null, j.samples !== null ? `거래 ${j.samples.toLocaleString('ko-KR')}건` : null, j.period,
+        j.complexes.length ? `비교 단지 ${j.complexes.join('·')}` : null,
+        j.keptFrom ? `${j.keptFrom}에 계산한 값(이번에는 실거래를 조회하지 못함)` : null,
+      ].filter(Boolean).join(', '),
+    };
+  });
+  const missed = units.filter(({ u }) => !u.jeonse && u.reason);
+  const reasons = [...new Set(missed.map(({ u }) => u.reason))];
+  if (!reasons.length && !lines.length && /전세/.test(n.type ?? '') && units.length && units.every(({ u }) => u.deposit === null)) {
+    reasons.push('단지별 보증금을 확인하지 못해 비교하지 않았습니다');
+  }
+  // 일부만 비교했으면 어느 주택형을 왜 못 했는지 함께 밝힌다
+  const names = missed.map(({ c, u }) => `${c.name}${u.area !== null ? ` ${areaLabel(u.area)}` : ''}`);
+  const which = lines.length && names.length ? `${names.slice(0, 3).join(', ')}${names.length > 3 ? ` 외 ${names.length - 3}개` : ''}: ` : '';
+  const cap = n.depositCap;
+  const official = cap && units.some(({ u }) => !u.jeonse)
+    ? { text: `공고 보증금은 주변 전세의 ${Math.round(cap.share * 100)}% 이하(${cap.by} 발표)`, source: cap.source } : null;
+  return { lines, official, reason: reasons.length ? `${which}${reasons.join(', ')}` : null };
+}
+
+/** 비교 아래 붙는 단서. 준공연도 제한은 자료에 있을 때만 적는다(예전 자료) */
+export function rentCaveat(n) {
+  const age = n.complexes.flatMap((c) => c.units).find((u) => u.jeonse?.maxAge)?.jeonse.maxAge;
+  const [pool, unmatched] = age ? [` 중 준공 ${age}년 이내 단지만 골라`, '층과 정확한 준공연도는'] : ['으로', '층·준공연도는'];
+  return `전월세 신고 자료의 전세 계약${pool} 계산했습니다. ${unmatched} 맞추지 않았고 공공임대 전세 계약이 섞일 수 있습니다.`;
+}
+
+/** 하남 블록 줄 [{ block, type, households, progress, plan(예정이면 강조) }]: 예정 먼저, 나머지는 날짜가 늦은 순, 세대 많은 순 */
+export function rentHanamRows(blocks, today) {
+  const towns = new Set(blocks.map((b) => textOrNull(b.town)).filter(Boolean));
+  return blocks.map((b) => {
+    const { status, date } = blockStatusNow({ ...b, rental: true }, today);
+    const expected = (textOrNull(b.plan?.expected) ?? '').replace(/^(\d{4})-(?:(\d{1,2})$)?/, (_, y, m) => (m ? `${y}년 ${Number(m)}월` : `${y}년 `));
+    const plan = status === BLOCK_PLANNED || status === BLOCK_PLAN_PASSED;
+    // 날짜가 출처 날짜와 같으면 승인일이 아니라 보도일이다
+    const reported = Boolean(date) && entriesOf(b.sources).some((s) => s.date === date);
+    let progress = date && status !== '미정' ? (reported ? `${status}(${date.slice(0, 7)} 보도)` : `${status} ${date.slice(0, 7)}`) : status;
+    if (status === BLOCK_LIVE) progress = blockDateLabel({ status, date }) ? `접수 중, ${blockDateLabel({ status, date })}` : status;
+    if (plan) progress = [expected, status].filter(Boolean).join(' ').replace(/ 다음 예정/, ' 예정');
+    return {
+      block: towns.size > 1 && textOrNull(b.town) ? `${b.town.trim()} ${b.block.trim()}` : b.block.trim(),
+      type: blockTypeLabel(b), households: countOrNull(b.households), progress, plan, date: date ?? '',
+      rank: status === BLOCK_LIVE ? 0 : status === BLOCK_PLANNED ? 1 : status === BLOCK_PLAN_PASSED ? 2 : 3,
+    };
+  }).sort((a, b) => a.rank - b.rank || (a.plan ? 0 : b.date.localeCompare(a.date)) || (a.plan ? 0 : (b.households ?? 0) - (a.households ?? 0)) || naturalBlock(a.block, b.block));
+}
+
+/** 하남 구역의 첫 문장. LH 공고를 확인하지 못했으면 '없다'고 하지 않는다. shown 은 지금 필터로 보이는 하남 공고 수, total 은 전체 */
+export function rentHanamText({ total, shown, checked, towns = [] }) {
+  let head;
+  if (total > 0) {
+    head = shown > 0 ? `하남 공고 ${shown}건은 위 목록에 있습니다.` : `고른 대상에 맞는 하남 공고가 없습니다(전체 ${total}건).`;
+    if (!checked) head += ' LH 공고를 이번에 확인하지 못해 빠진 공고가 있을 수 있습니다.';
+  } else head = checked ? 'LH 공고 기준으로 지금 접수하는 하남 공고는 찾지 못했습니다.' : 'LH 공고를 이번에 확인하지 못해 지금 접수하는 하남 공고가 있는지 알 수 없습니다.';
+  return towns.length ? `${head} ${towns.join('·')}에 임대로 계획된 블록입니다.` : head;
+}
+
+/** 공고 출처 이름: '이투데이 12-21'. 임대 자료의 출처 제목은 매체 이름이다. 긴 기사 제목이 오면 낸 곳만 */
+export function rentSourceLabel(s) {
+  const title = textOrNull(s.outlet) ?? textOrNull(s.title);
+  return [title && title.length <= 20 ? title : sourceOutlet(s), isYmd(s.date) ? s.date.slice(5) : null].filter(Boolean).join(' ');
+}
+
+/** 추가 안내 글의 이름: 공고 이름을 뺀 제목과 날짜. '당첨자 발표일 변경 안내 12-28' */
+export function rentUpdateLabel(s) {
+  const title = s.title.replace(/^.*모집\s*공고(?:문)?\s*(?:\([^)]*\))?\s*(?:(?:중|관련)\s+)?(?=\S)/, '');
+  return [title, isYmd(s.date) ? s.date.slice(5) : null].filter(Boolean).join(' ');
+}
+
+/** 요약판 칸: 장기 거주형 중 접수 중·곧 접수 { open, soon, total, items: ['미리내집 9차 D-6', …], more } */
+export function rentTile(rentals, today) {
+  if (!rentals) return null;
+  const { open, soon } = rentGroups(rentals.notices, today);
+  const list = [...open, ...soon];
+  if (!list.length) return null;
+  return { open: open.length, soon: soon.length, total: list.length, items: list.slice(0, 3).map((n) => `${n.name} ${rentDday(n, today, { short: true })}`), more: Math.max(0, list.length - 3) };
+}
+
 // ---------------------------------------------------------------------------
 // 화면
 // ---------------------------------------------------------------------------
@@ -1728,6 +2204,8 @@ const state = {
   composing: false, // 검색창 한글 조합 중
   route: null,
   townBlock: null,
+  rentals: null, // cleanRentals 결과(자료에 없으면 null)
+  rent: { area: '전체', who: '전체', id: null, month: null, allRows: null }, // 임대 화면의 필터, 고른 공고, 달력의 달, 단지를 모두 펼친 공고
   quietPop: false, // toggleDistrict 가 부른 history.back() 의 popstate 인지
   refreshing: false,
 };
@@ -1959,6 +2437,7 @@ function start(data, { refreshed = false } = {}) {
   state.feed = visibleFeed(cleanFeed(data.feed), state.today);
   state.calendar = cleanCalendar(data.calendar);
   state.watch = cleanWatchlist(data.watchlist);
+  state.rentals = cleanRentals(data.rentals);
   state.searchIndex = buildSearchIndex(state.projects, state.feed, { today: state.today, todayYm: state.todayYm });
   if (!refreshed) state.baseline = loadBaseline();
   // 이번에 보여 준 소식은 다음 방문 때 NEW 가 아니다
@@ -2043,6 +2522,14 @@ function renderSources() {
     h('span', { class: 'muted' }, n?.skipped
       ? ` · 이번 생성에서는 공고 연결을 건너뜀(${n.skipped})`
       : n ? ` · 최근 공고 ${Number(n.checked ?? 0).toLocaleString('ko-KR')}건 확인, ${Number(n.linked ?? 0).toLocaleString('ko-KR')}곳 연결` : '')));
+  if (state.rentals) {
+    items.push(h('li', {},
+      h('span', {}, '임대 공고: 서울주택도시개발공사(SH) 공고 목록, '),
+      extLink('https://www.data.go.kr/data/15108420/openapi.do', '마이홈 공공주택 모집공고'),
+      ', ',
+      extLink('https://www.data.go.kr/data/15126474/openapi.do', '아파트 전월세 실거래가'),
+      h('span', { class: 'muted' }, state.rentals.asOf ? ` · ${state.rentals.asOf} 확인` : '')));
+  }
   $('source-list').replaceChildren(...items);
 }
 
@@ -2095,8 +2582,18 @@ function renderTiles() {
       detail: soon.byDistrict.length
         ? `서울 재개발·재건축. ${soon.byDistrict.slice(0, 3).map(([d, n]) => `${shortDistrict(d)} ${n}`).join(', ')} 순`
         : '서울 재개발·재건축 중 1년 안 예상이 없습니다',
+      go: '서울 목록 보기',
     },
   ];
+  // 접수 중이거나 곧 접수하는 장기 임대가 있을 때만
+  const rent = rentTile(state.rentals, state.today);
+  if (rent) {
+    tiles.push({
+      key: 'rent', label: rent.soon ? (rent.open ? '접수 중·곧 접수 임대' : '곧 접수하는 임대') : '접수 중인 임대', num: rent.total, unit: '건', on: null, go: '임대 보기',
+      // 'D-13'이 줄 끝에서 갈라지지 않게 공고마다 한 덩어리로
+      detail: [rent.items.map((t, i) => [i ? ', ' : null, h('span', { class: 'nowrap' }, t)]), rent.more ? ` 외 ${rent.more}건` : null],
+    });
+  }
   $('dash-tiles').replaceChildren(...tiles.map((t) => h('button', {
     type: 'button', class: `dtile t-${t.key}`, 'data-tile': t.key, 'data-key': `tile:${t.key}`,
     'aria-pressed': t.on === null ? null : String(t.on),
@@ -2104,11 +2601,15 @@ function renderTiles() {
   h('span', { class: 'dtile-label' }, t.label),
   h('span', { class: 'dtile-num' }, h('b', {}, t.num.toLocaleString('ko-KR')), h('span', {}, t.unit)),
   h('span', { class: 'dtile-detail' }, t.detail),
-  t.on === null ? h('span', { class: 'dtile-go' }, '서울 목록 보기') : null)));
+  t.on === null ? h('span', { class: 'dtile-go' }, t.go) : null)));
 }
 
 function pickTile(key) {
   const f = state.feedFilter;
+  if (key === 'rent') {
+    openRent('tile:rent');
+    return;
+  }
   if (key === 'soon') {
     state.soonGu = null;
     keepFocus($('seoul-sec'), renderSeoul);
@@ -2611,7 +3112,7 @@ function openLink(href, { key = null, back = null, replace = false } = {}) {
   // 첫 화면에서 펼친 구는 돌아올 때 그대로 펼쳐 두도록 주소에 함께 담는다
   const parsed = { ...parseHash(href), district: state.filters.district };
   const url = hashFor(parsed) || `${location.pathname}${location.search}`;
-  const entry = { pushed: 'view', back: back ?? '첫 화면으로' };
+  const entry = { pushed: 'view', back: back ?? '첫 화면으로', fromMain: state.route?.kind === 'main' };
   if (replace) history.replaceState(entry, '', url);
   else {
     if (state.route?.kind === 'main') history.replaceState({ ...(history.state ?? {}), returnKey: key }, '');
@@ -2637,6 +3138,10 @@ function route({ fresh = false, rerender = false } = {}) {
   const prev = state.route;
   state.route = r;
   const view = $('view');
+  for (const a of document.querySelectorAll('.top-nav a[href="#rent"], .sheet-nav a[href="#rent"]')) {
+    if (r.kind === 'rent') a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
   if (r.kind === 'main') {
     view.hidden = true;
     view.replaceChildren();
@@ -2645,6 +3150,7 @@ function route({ fresh = false, rerender = false } = {}) {
     if (prev && prev.kind !== 'main') restoreReturn();
     return;
   }
+  markNav(null);
   const same = prev && prev.kind === r.kind && prev.id === r.id && !rerender;
   $('main-view').hidden = true;
   view.hidden = false;
@@ -2656,10 +3162,18 @@ function route({ fresh = false, rerender = false } = {}) {
     return;
   }
   if (same) return;
+  // 임대 화면 안에서 공고만 바뀐 경우(주소를 고쳤거나 뒤로·앞으로)
+  if (r.kind === 'rent' && prev?.kind === 'rent' && !rerender && state.rentals) {
+    state.rent.id = r.id;
+    revealRent(r.id);
+    keepFocus(view, renderRentBody);
+    return;
+  }
   if (r.kind === 'town') renderTownView(r.id, r.block);
+  else if (r.kind === 'rent') renderRentView(r.id);
   else renderProjectView(r.id);
-  const p = state.byId.get(r.id);
-  document.title = p ? `${p.name} · 분양 예정 지도` : '분양 예정 지도';
+  const name = r.kind === 'rent' ? '서울·하남 임대' : state.byId.get(r.id)?.name;
+  document.title = name ? `${name} · 분양 예정 지도` : '분양 예정 지도';
   if (rerender) return;
   window.scrollTo(0, 0);
   // 새 화면의 제목으로 포커스를 옮긴다(화면 읽기 프로그램이 새 화면을 읽게). 링크로 처음 들어왔을 때는 그대로 둔다
@@ -2695,7 +3209,7 @@ function syncFromHash() {
     state.filters = nextFilters(state.filters, 'district', gu);
     applyFilters();
     // 첫 화면에서 구 선택만 바뀌었으면(휴대폰 뒤로 가기) 지역 현황으로
-    if (wasMain && !quiet && parseHash(location.hash).id === null && !parseHash(location.hash).town) {
+    if (wasMain && !quiet && routeOf(parseHash(location.hash)).kind === 'main') {
       $('region-box').scrollIntoView({ block: 'start' });
     }
   }
@@ -3091,6 +3605,257 @@ function renderProjectView(id) {
 
 let stepsObserver = null;
 
+// --- 임대 화면(#rent) --------------------------------------------------------------
+
+const RENT_HASH = '#rent';
+
+const rentGroupsNow = () => rentGroups(state.rentals?.notices, state.today, state.rent);
+
+function renderRentView(id) {
+  const r = state.rentals;
+  state.rent.id = id;
+  revealRent(id);
+  const seg = (label, key, options) => h('div', { class: 'seg', role: 'group', 'aria-label': label }, options.map(([value, text]) => h('button', {
+    type: 'button', [`data-rent-${key}`]: value, 'data-key': `rent-${key}:${value}`, 'aria-pressed': String(state.rent[key] === value),
+  }, text)));
+  setView(
+    backLink(),
+    h('header', { class: 'vhead rent-head' },
+      h('div', { class: 'vhead-main' },
+        h('h2', { class: 'vtitle', tabindex: '-1', id: 'view-title' }, RENT_TITLE),
+        h('p', { class: 'rent-intro' }, `전용 ${RENT_MIN_AREA}㎡ 이상 아파트가 있는 장기 거주형 공고를 먼저 보여 줍니다. 원룸형, 매입임대, 청년 전용은 아래에 접어 둡니다.`),
+        r ? h('p', { class: 'note' }, rentStampText(r)) : null),
+      r ? h('div', { class: 'rent-filters' }, seg('지역', 'area', RENT_AREAS), seg('신청 대상', 'who', RENT_WHOS)) : null),
+    r ? h('div', { class: 'rent-body', id: 'rent-body' }) : h('p', { class: 'status' }, RENT_EMPTY),
+    h('p', { class: 'note rent-foot' }, '공개 사이트라 내 소득이나 자격에 맞는지는 판단하지 않습니다. 신청 전에 공고문을 꼭 확인하세요.'),
+  );
+  if (r) renderRentBody();
+}
+
+/** 필터·고른 공고·달이 바뀔 때마다 다시 그리는 부분: 달력, 목록과 상세, 하남 블록 */
+function renderRentBody() {
+  const body = $('rent-body');
+  if (!body) return;
+  for (const btn of $('view').querySelectorAll('[data-rent-area], [data-rent-who]')) {
+    btn.setAttribute('aria-pressed', String(state.rent.area === btn.dataset.rentArea || state.rent.who === btn.dataset.rentWho));
+  }
+  const groups = rentGroupsNow();
+  const main = [...groups.open, ...groups.soon, ...groups.unknown];
+  const { notice, missing } = rentPick(groups, state.rentals.notices, state.rent.id, state.today);
+  // 하남만 볼 때 하남 공고가 없으면 블록 표만 보인다
+  const showList = state.rent.area !== '하남' || main.length > 0 || groups.folded.length > 0 || missing;
+  const foldWas = $('rent-folded')?.open ?? false;
+  const calScroll = $('rent-cal-scroll')?.scrollLeft ?? null;
+  body.replaceChildren(...[
+    showList ? rentCalendar(main, notice) : null,
+    showList ? h('div', { class: 'rent-cols' },
+      rentList(groups, main, notice, foldWas || groups.folded.includes(notice)),
+      rentDetail(notice, missing)) : null,
+    state.rent.area === '서울' ? null : rentHanam(),
+  ].filter(Boolean));
+  const scroller = $('rent-cal-scroll');
+  if (!scroller) return;
+  // 고른 막대가 가로로 가려져 있으면 보이게. 같은 달을 다시 그린 것이면 보던 자리를 지킨다
+  if (calScroll !== null) scroller.scrollLeft = calScroll;
+  const bar = scroller.querySelector('.rcal-bar[aria-pressed="true"]') ?? scroller.querySelector('.rcal-bar');
+  if (bar && (bar.offsetLeft < scroller.scrollLeft || bar.offsetLeft + bar.offsetWidth > scroller.scrollLeft + scroller.clientWidth)) {
+    scroller.scrollLeft = Math.max(0, bar.offsetLeft - 16);
+  }
+}
+
+/** 고른 공고가 보이게 맞춘다: 필터에 가려져 있으면(주소로 바로 온 경우) 필터를 풀고, 접수가 지금 보는 달에 없으면 그 공고의 달로 */
+function revealRent(id) {
+  const n = state.rentals?.notices.find((x) => x.id === id);
+  if (n && !rentMatches(n, state.rent)) Object.assign(state.rent, { area: '전체', who: '전체' });
+  const period = n ? rentPhase(n, state.today).period : null;
+  if (period && !(state.rent.month && rentBar(n, state.rent.month))) state.rent.month = (period.start < state.today ? state.today : period.start).slice(0, 7);
+}
+
+function rentCalendar(list, current) {
+  const months = rentMonths(list, state.today);
+  if (!months.length) return null;
+  if (!months.includes(state.rent.month)) state.rent.month = months[0];
+  const ym = state.rent.month;
+  const at = months.indexOf(ym);
+  const days = rentDays(ym, state.today);
+  const cols = { gridTemplateColumns: `repeat(${days.length}, minmax(0, 1fr))` };
+  const bars = list.map((n) => ({ n, bar: rentBar(n, ym) })).filter((x) => x.bar);
+  const step = (to, label, path) => h('button', {
+    type: 'button', class: 'icon-btn', 'data-rent-month': months[to] ?? '', 'data-key': `rent-month:${label}`, 'aria-disabled': months[to] ? null : 'true',
+    'aria-label': months[to] ? `${label}, ${monthLabel(months[to])}` : label,
+  }, icon([path]));
+  const name = `${monthLabel(ym)} 접수 일정`;
+  return h('section', { class: 'box rcal', 'aria-labelledby': 'rent-cal-title' },
+    h('div', { class: 'box-head' },
+      h('h3', { id: 'rent-cal-title' }, name),
+      h('span', { class: 'note' }, '누르면 아래에 조건이 열립니다'),
+      months.length > 1 ? h('span', { class: 'rcal-nav' }, step(at - 1, '이전 달', 'M10 3 5 8l5 5'), step(at + 1, '다음 달', 'm6 3 5 5-5 5')) : null),
+    h('div', { class: 'rcal-scroll', id: 'rent-cal-scroll', tabindex: '0', role: 'region', 'aria-label': `${name} 표` },
+      h('div', { class: 'rcal-in' },
+        h('div', { class: 'rcal-days', style: cols, 'aria-hidden': 'true' }, days.map((d) => h('span', {
+          class: [d.weekend ? 'weekend' : '', d.isToday ? 'today' : ''].filter(Boolean).join(' ') || null,
+        }, String(d.n)))),
+        bars.map(({ n, bar }) => {
+          const place = { after: `${bar.to + 1} / -1`, before: `1 / ${bar.from}`, below: '1 / -1' }[bar.label];
+          return h('div', { class: `rcal-row at-${bar.label}`, style: cols },
+            h('button', {
+              type: 'button', class: ['rcal-bar', bar.cutStart ? 'cut-start' : '', bar.cutEnd ? 'cut-end' : ''].filter(Boolean).join(' '),
+              style: { gridColumn: `${bar.from} / ${bar.to + 1}`, gridTemplateColumns: `repeat(${bar.to - bar.from + 1}, minmax(0, 1fr))` },
+              'data-rent': n.id, 'data-key': `rent-bar:${n.id}`, 'aria-pressed': String(n === current),
+              'aria-label': `${n.name} ${n.periods.map((p) => [n.periods.length > 1 ? p.label : null, rentRange(p)].filter(Boolean).join(' ')).join(', ')} 조건 보기`,
+            }, bar.segs.map((s) => h('span', { style: { gridColumn: `${s.from - bar.from + 1} / ${s.to - bar.from + 2}` } }))),
+            h('span', { class: 'rcal-label', style: { gridColumn: place }, 'aria-hidden': 'true' }, h('b', {}, n.name), ' ', h('span', { class: 'muted' }, rentCalText(n))));
+        }))));
+}
+
+function rentList(groups, main, current, foldOpen) {
+  const item = (n) => h('li', {}, h('button', { type: 'button', class: 'ritem', 'data-rent': n.id, 'data-key': `rent:${n.id}`, 'aria-pressed': String(n === current) },
+    h('span', { class: 'ritem-top' }, h('b', { class: 'ritem-name' }, n.name), h('b', { class: `ritem-dday${groups.open.includes(n) ? ' is-open' : ''}` }, rentDday(n, state.today))),
+    h('span', {}, [rentWhen(n, state.today), rentHouseholds(n)].filter(Boolean).join(' · ')),
+    n.audienceText || n.audience.length ? h('span', { class: 'ritem-who' }, n.audienceText ?? n.audience.join('·')) : null,
+    n.sizeOk === null ? h('span', { class: 'ritem-size' }, '면적 확인 안 됨') : null,
+    n.correction ? h('span', { class: 'ritem-size' }, '정정·변경 공고 있음') : null,
+    n.carried ? h('span', { class: 'ritem-size' }, rentCarriedText(n)) : null));
+  const block = (title, list) => (list.length ? [h('h3', {}, title), h('ul', { class: 'rlist' }, list.map(item))] : []);
+  return h('section', { class: 'rent-list', 'aria-label': '임대 공고 목록' },
+    block('접수 중', groups.open), block('곧 접수', groups.soon), block('일정 확인 필요', groups.unknown),
+    main.length ? null : h('p', { class: 'rent-none' }, '이 조건으로 곧 접수하는 장기 거주형 공고가 없습니다.'),
+    groups.folded.length ? h('details', { class: 'rfold', id: 'rent-folded', open: foldOpen },
+      h('summary', {}, `접어 둔 공고 ${groups.folded.length}건 (${rentFoldKinds(groups.folded)})`),
+      h('ul', {}, groups.folded.map((n) => h('li', {}, h('button', { type: 'button', 'data-rent': n.id, 'data-key': `rent:${n.id}`, 'aria-pressed': String(n === current) },
+        h('b', {}, n.name),
+        h('span', {}, [rentPhase(n, state.today).state === 'open' ? '접수 중' : null, rentWhen(n, state.today), rentHouseholds(n), n.audience.join('·') || n.type].filter(Boolean).join(' · ')))))))
+      : null);
+}
+
+function rentDetail(n, missing) {
+  const panel = (...children) => h('section', { class: 'box rdetail', id: 'rent-detail', 'aria-labelledby': 'rent-title' }, children);
+  const title = (text) => h('h3', { class: 'rdetail-title', id: 'rent-title', tabindex: '-1' }, text);
+  if (missing) return panel(title('공고를 찾지 못했습니다'), h('p', {}, '링크의 공고가 이번 자료에 없습니다. 접수가 끝나 빠졌을 수 있습니다. 목록에서 다른 공고를 골라 보세요.'));
+  if (!n) return null;
+  const sub = n.summary ?? [n.agency, n.type, n.householdsText ?? rentHouseholds(n)].filter(Boolean).join(' · ');
+  const anyPrice = n.complexes.some((c) => c.units.some((u) => u.deposit !== null || u.rent !== null));
+  const anyArea = n.complexes.some((c) => c.units.some((u) => u.area !== null));
+  const anyRent = n.complexes.some((c) => c.units.some((u) => positive(u.rent)));
+  const priceHead = `보증금${anyRent ? '·월세' : ''}`;
+  const unitHead = !anyPrice ? '전용면적' : anyArea ? `전용면적과 ${priceHead}` : priceHead;
+  const rows = state.rent.allRows === n.id ? n.complexes : n.complexes.slice(0, RENT_ROWS);
+  const table = n.complexes.length ? h('div', { class: 'rpart' },
+    h('h4', {}, anyPrice ? '단지별 보증금' : anyArea ? '단지별 면적' : '단지'),
+    h('div', { class: 'rtable-wrap', tabindex: '0', role: 'region', 'aria-label': `${n.name} 단지 표` },
+      h('table', { class: 'rtable' },
+        h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, '단지'), h('th', { scope: 'col' }, unitHead), h('th', { scope: 'col', class: 'num' }, '물량'))),
+        h('tbody', {}, rows.map((c) => h('tr', {},
+          h('th', { scope: 'row' }, c.name, rentPlace(c) ? h('span', { class: 'rplace' }, rentPlace(c)) : null),
+          h('td', {}, rentUnitLines(c.units, anyPrice).map((l) => h('span', { class: `runit${l.muted ? ' muted' : ''}` }, l.text, l.diff ? h('span', { class: 'rdiff' }, l.diff) : null))),
+          h('td', { class: 'num' }, c.households !== null ? c.households.toLocaleString('ko-KR') : '-')))))),
+    rows.length < n.complexes.length ? h('button', { type: 'button', class: 'linkish', 'data-rent-all': n.id, 'data-key': 'rent-all' }, `단지 ${n.complexes.length}곳 모두 보기`) : null) : null;
+  const cmp = rentCompare(n);
+  const conditions = n.conditions ?? n.audienceText;
+  const links = [n.url ? extLink(n.url, `${n.agency ?? ''} 공고 원문`.trim(), { title: n.title }) : null, ...n.sources.map((s) => extLink(s.url, rentSourceLabel(s)))].filter(Boolean);
+  return panel(
+    h('div', { class: 'rdetail-head' }, title(n.name), sub ? h('p', { class: 'muted' }, sub) : null),
+    rentWarnings(n).map((text) => h('p', { class: 'rwarn' }, text)),
+    h('dl', { class: 'rfacts' }, rentFacts(n).map((f) => h('div', {}, h('dt', {}, f.label), h('dd', {}, f.value)))),
+    table,
+    cmp.lines.length || cmp.official || cmp.reason ? h('div', { class: 'rcompare' },
+      h('h4', {}, '주변 전세와 비교'),
+      cmp.lines.map((l) => h('p', {}, h('b', {}, l.head), h('span', {}, l.text), l.basis ? h('small', {}, l.basis) : null)),
+      cmp.official ? h('p', {}, h('b', {}, cmp.official.text), h('small', {}, '출처: ', extLink(cmp.official.source.url, rentSourceLabel(cmp.official.source)))) : null,
+      cmp.reason ? h('p', {}, cmp.reason) : null,
+      cmp.lines.length ? h('p', { class: 'rcaveat' }, rentCaveat(n)) : null) : null,
+    h('div', { class: 'rpart' }, h('h4', {}, '신청 조건'), h('p', { class: 'rcond' }, conditions ?? '신청 조건은 공고문을 확인하세요.')),
+    n.sizeOk === null && !n.folded ? h('p', { class: 'rwarn' }, `단지별 면적을 아직 넣지 않아 ${RENT_MIN_AREA}㎡ 이상이 있는지 확인되지 않은 공고입니다.`) : null,
+    links.length ? h('p', { class: 'rsrc' }, links.flatMap((a, i) => (i ? [' · ', a] : [a]))) : null,
+    n.updates.length ? h('p', { class: 'rsrc' }, '추가 안내: ', n.updates.flatMap((s, i) => [i ? ' · ' : null, extLink(s.url, rentUpdateLabel(s), { title: s.title })])) : null);
+}
+
+function rentHanam() {
+  const r = state.rentals;
+  const inArea = (filter) => {
+    const g = rentGroups(r.notices, state.today, filter);
+    return g.open.length + g.soon.length + g.unknown.length + g.folded.length;
+  };
+  const rows = rentHanamRows(r.hanam, state.today);
+  const towns = [...new Set(r.hanam.map((b) => textOrNull(b.town)).filter(Boolean))];
+  const sources = [...new Map(r.hanam.flatMap((b) => cleanLinks([...entriesOf(b.sources), b.plan?.source])).map((s) => [s.url, s])).values()];
+  return h('section', { class: 'rent-hanam', 'aria-labelledby': 'rent-hanam-title' },
+    h('div', {},
+      h('h3', { id: 'rent-hanam-title' }, '하남'),
+      h('p', { class: 'muted' }, rentHanamText({
+        total: inArea({ area: '하남' }), shown: inArea({ area: '하남', who: state.rent.who }), checked: !r.lhFailed.includes('하남'), towns,
+      }))),
+    rows.length ? h('div', { class: 'box rtable-wrap', tabindex: '0', role: 'region', 'aria-label': `${towns.join('·') || '하남'} 임대 블록 표` },
+      h('table', { class: 'rtable rblocks' },
+        h('thead', {}, h('tr', {}, ['블록', '유형', '세대', '진행'].map((t) => h('th', { scope: 'col', class: t === '세대' ? 'num' : null }, t)))),
+        h('tbody', {}, rows.map((b) => h('tr', {},
+          h('th', { scope: 'row' }, b.block), h('td', {}, b.type),
+          h('td', { class: 'num' }, b.households !== null ? b.households.toLocaleString('ko-KR') : '-'),
+          h('td', {}, b.plan ? h('b', { class: 'rplan' }, b.progress) : b.progress)))))) : null,
+    h('p', { class: 'note' }, sources.length ? ['출처: ', sources.flatMap((s, i) => (i ? [', ', extLink(s.url, sourceOutlet(s), { title: s.title })] : [extLink(s.url, sourceOutlet(s), { title: s.title })])), '. '] : null,
+      '감일·미사처럼 이미 입주한 단지의 예비입주자 모집은 LH 공고로 확인되면 위 목록에 보입니다. GH 등 다른 기관의 공고는 확인하지 않습니다.'));
+}
+
+/** 고른 공고를 주소에 바꿔 쓴다(기록을 늘리지 않아 뒤로 가기는 임대 화면에 오기 전으로) */
+function setRentId(id) {
+  state.rent.id = id;
+  state.route = { kind: 'rent', id };
+  history.replaceState(history.state, '', hashFor({ district: state.filters.district, rent: id ?? '' }));
+}
+
+/** 막대·목록의 공고를 고른다. 상세가 화면 밖이면(휴대폰, 긴 목록) 그 자리로 옮긴다 */
+function pickRent(id) {
+  if (state.route?.kind !== 'rent') return;
+  setRentId(id);
+  revealRent(id);
+  keepFocus($('view'), renderRentBody);
+  const detail = $('rent-detail');
+  announce(`${$('rent-title').textContent} 조건을 열었습니다`);
+  const top = detail.getBoundingClientRect().top;
+  // 넓은 화면에서는 제목이 보이면 그대로 둔다(막대를 차례로 눌러 견줄 때 달력이 밀려나지 않게)
+  if (top >= 0 && top < (narrow.matches ? window.innerHeight * 0.6 : window.innerHeight - 160)) return;
+  detail.scrollIntoView({ block: 'start', behavior: reduceMotion() ? 'auto' : 'smooth' });
+  if (narrow.matches) $('rent-title').focus({ preventScroll: true });
+}
+
+function setRentFilter(key, value) {
+  state.rent[key] = value;
+  // 고른 공고가 필터에 가려지면 첫 공고로
+  const g = rentGroupsNow();
+  if (state.rent.id && ![...g.open, ...g.soon, ...g.unknown, ...g.folded].some((n) => n.id === state.rent.id)) setRentId(null);
+  keepFocus($('view'), renderRentBody);
+  const main = g.open.length + g.soon.length + g.unknown.length;
+  announce(`장기 거주형 공고 ${main}건${g.folded.length ? `, 접어 둔 공고 ${g.folded.length}건` : ''}`);
+}
+
+function setRentMonth(ym) {
+  if (!ym) return;
+  state.rent.month = ym;
+  keepFocus($('view'), renderRentBody);
+  announce(`${monthLabel(ym)} 접수 일정`);
+}
+
+/** 단지 표를 모두 펼치고 새로 보인 첫 줄로 포커스 */
+function showAllRentRows(id) {
+  state.rent.allRows = id;
+  renderRentBody();
+  const row = $('rent-detail')?.querySelectorAll('tbody th')[RENT_ROWS];
+  if (!row) return;
+  row.setAttribute('tabindex', '-1');
+  row.focus();
+}
+
+/** 메뉴의 '임대'와 요약판 칸. 이미 임대 화면이면 맨 위로만 */
+function openRent(key = null) {
+  closeSearch();
+  if (state.route?.kind === 'rent') {
+    window.scrollTo({ top: 0, behavior: reduceMotion() ? 'auto' : 'smooth' });
+    $('view-title')?.focus({ preventScroll: true });
+    return;
+  }
+  openLink(RENT_HASH, { key, back: state.route?.kind === 'main' ? '첫 화면으로' : '이전 화면으로' });
+}
+
 // --- 화면 테마 ---------------------------------------------------------------
 
 function themeDom() {
@@ -3474,7 +4239,11 @@ function initHeader() {
     const go = () => {
       if (jump) jumpSection(jump.dataset.jump);
       else {
-        if (state.route && state.route.kind !== 'main') leaveView();
+        // 바로 앞이 첫 화면이 아니면(지구 화면 → 임대) 뒤로 가기 대신 첫 화면을 새로 연다
+        if (history.state?.pushed === 'view' && history.state.fromMain === false) {
+          history.pushState(null, '', hashFor({ district: state.filters.district }) || `${location.pathname}${location.search}`);
+          route();
+        } else if (state.route && state.route.kind !== 'main') leaveView();
         window.scrollTo({ top: 0, behavior: reduceMotion() ? 'auto' : 'smooth' });
       }
     };
@@ -3511,6 +4280,10 @@ function onClick(e) {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
     if (link.hasAttribute('data-leave')) leaveView();
+    else if (link.getAttribute('href') === RENT_HASH) {
+      if (link.closest('#menu-sheet')) exitSheet(() => openRent());
+      else openRent();
+    }
     else openLink(link.getAttribute('href'), { key: link.getAttribute('data-key'), back: link.getAttribute('data-back') });
     return;
   }
@@ -3527,6 +4300,11 @@ function onClick(e) {
   }
   else if (btn.hasAttribute('data-show-list')) jumpTo('list-title');
   else if (btn.hasAttribute('data-tile')) pickTile(d.tile);
+  else if (btn.hasAttribute('data-rent')) pickRent(d.rent);
+  else if (btn.hasAttribute('data-rent-area')) setRentFilter('area', d.rentArea);
+  else if (btn.hasAttribute('data-rent-who')) setRentFilter('who', d.rentWho);
+  else if (btn.hasAttribute('data-rent-month')) setRentMonth(d.rentMonth);
+  else if (btn.hasAttribute('data-rent-all')) showAllRentRows(d.rentAll);
   else if (btn.hasAttribute('data-kind')) {
     state.feedFilter = { kind: d.kind, onlyNew: false };
     state.feedShown = FEED_PAGE;
