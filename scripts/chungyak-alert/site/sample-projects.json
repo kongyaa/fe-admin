@@ -3472,6 +3472,56 @@
    }
   ],
   "priceSkipped": 5,
+  "priceLeft": [
+   {
+    "kind": "분양",
+    "noticeId": "sample-2026000002",
+    "name": "예시 비교 없는 아파트",
+    "reason": "low_confidence",
+    "audience": [
+     "신혼부부",
+     "청년",
+     "일반"
+    ]
+   },
+   {
+    "kind": "임대",
+    "noticeId": "sample-rent-4",
+    "name": "예시 청년 매입임대",
+    "reason": "monthly",
+    "audience": [
+     "청년"
+    ]
+   },
+   {
+    "kind": "임대",
+    "noticeId": "sample-rent-5",
+    "name": "예시 청년안심주택",
+    "reason": "no_price",
+    "audience": [
+     "청년",
+     "신혼부부"
+    ]
+   },
+   {
+    "kind": "임대",
+    "noticeId": "sample-rent-6",
+    "name": "예시 신혼 매입임대",
+    "reason": "no_price",
+    "audience": [
+     "신혼부부"
+    ]
+   },
+   {
+    "kind": "임대",
+    "noticeId": "sample-rent-2",
+    "name": "예시 장기전세",
+    "reason": "no_price",
+    "audience": [
+     "일반"
+    ]
+   }
+  ],
   "rates": [
    {
     "noticeId": null,

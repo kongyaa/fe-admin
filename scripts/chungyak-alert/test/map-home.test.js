@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { buildMap, summaryLines } from '../src/pipeline/build-map.js';
 import {
-  buildHomeMarket, calendarRange, deadlineFetch, memoFetch, homeLine, rateNotices, rentalEntries, saleEntry, saleHeld, saleNotices,
+  buildHomeMarket, calendarRange, deadlineFetch, memoFetch, homeLine, rateNotices, rentalEntries, rentalLeft, saleEntry, saleHeld, saleNotices,
 } from '../src/pipeline/home-price.js';
 import { REASONS } from '../src/pipeline/block-performance.js';
+import { REASONS as RENT_REASONS } from '../src/pipeline/rentals/jeonse.js';
 import { seoulFixture } from './map-fixtures.js';
 
 const today = '2026-12-29'; // 화요일
@@ -84,6 +85,18 @@ test('rentalEntries: a shown comparison near 84㎡ first, else the official stat
   // 단지 목록이 거래를 다 덮지 못하면 단지 수를 말하지 않는다
   const [many] = rentalEntries(rental([{ name: '단지', units: [{ ...unit, jeonse: jeonse(50000, 0.2, { samples: 174 }) }] }]));
   assert.equal(many.basis.complexes, null);
+});
+
+test('rentalLeft: why a rental notice has no comparison', () => {
+  const why = (...units) => rentalLeft(rental([{ name: '단지', units }], { depositCap: null }));
+  const unit = { area: 59, deposit: 40000, rent: null, jeonse: null };
+  assert.equal(rentalLeft({ id: 'x' }), 'no_price');
+  assert.equal(why({ ...unit, deposit: null }), 'no_price');
+  assert.equal(why({ ...unit, rent: 13.6 }), 'monthly');
+  assert.deepEqual(['failed', 'few', 'unconfirmed', 'unmapped', 'noKey'].map((key) => why({ ...unit, jeonseReason: RENT_REASONS[key] })), ['trades_failed', 'few', 'unconfirmed', 'unmapped', 'no_key']);
+  assert.equal(why({ ...unit, jeonseReason: null }), 'other');
+  // 까닭이 면적마다 다르면 84㎡에 가까운 면적의 것
+  assert.equal(why({ ...unit, jeonseReason: RENT_REASONS.few }, { ...unit, area: 84, jeonseReason: RENT_REASONS.failed }), 'trades_failed');
 });
 
 const full = (key, extra = {}) => ({
@@ -189,8 +202,13 @@ test('buildHomeMarket: sale and rental together, cheapest first, the rest only c
   assert.equal(sale.diffRate, Math.round((1 - 64000 / sale.compare) * 1000) / 1000);
   // s2(분양가 없음)와 sh-2(비교 없음). 기간을 모르거나 달력 밖인 임대, 사회주택은 세지 않는다
   assert.equal(result.priceSkipped, 2);
+  assert.deepEqual(result.priceLeft, [
+    { kind: '분양', noticeId: 's2', name: '가상 s2', reason: 'no_price', audience: ['신혼부부', '청년', '일반'] },
+    { kind: '임대', noticeId: 'sh-2', name: '미리내집 9차', reason: 'no_price', audience: ['신혼부부'] },
+  ]);
+  assert.deepEqual(result.stats.rentalsHeld, { no_price: 1 });
   assert.deepEqual(result.stats.salesHeld, { no_price: 1 });
-  assert.match(homeLine({ ...result, news: [] }, result.stats), / sales=1\/2 rentals=1\/2 skipped_notices=2 rates=0\/0 calls=14\+0 .* errors=0 sales_held=no_price:1$/);
+  assert.match(homeLine({ ...result, news: [] }, result.stats), / sales=1\/2 rentals=1\/2 skipped_notices=2 rates=0\/0 calls=14\+0 .* errors=0 sales_held=no_price:1 rentals_held=no_price:1$/);
   // 매매 6달, 분양권 6달, 주택형 2번. 공고일 기준 추정은 하지 않는다
   assert.equal(log.length, 14);
   assert.deepEqual([result.stats.priceCalls, result.stats.ratesCalls, result.stats.errors], [14, 0, []]);
@@ -226,14 +244,19 @@ test('buildHomeMarket keeps the rentals when everything else fails, and says why
   const failed = await market(apiFetch({ models: { s1: [mdl('084.9A', 64000)] }, status: { molit: 500, competition: 403 } }), input);
   assert.deepEqual(failed.price.map((entry) => entry.kind), ['임대']);
   assert.equal(failed.priceSkipped, 1);
+  assert.deepEqual(failed.priceLeft.map((entry) => entry.reason), ['trades_failed']);
   assert.deepEqual(failed.rates, []);
   assert.deepEqual(failed.stats.errors, ['molit_http_500', 'competition_http_403']);
   const thrown = await market(async () => { throw new TypeError('down'); }, input);
   assert.deepEqual([thrown.price.length, thrown.rates.length], [1, 0]);
+  // 주택형 조회 실패와 '분양가 없음'은 다르다. 원래 공고를 못 찾은 것도 실패다
+  assert.deepEqual(thrown.priceLeft.map((entry) => entry.reason), ['failed']);
+  assert.deepEqual((await market(apiFetch(), { ...input, notices: [] })).priceLeft.map((entry) => entry.reason), ['failed']);
   // 키가 없거나 경쟁률 API가 이미 막혔으면 부르지 않는다
   const log = [];
   const noKey = await market(apiFetch({ log }), { ...input, key: null });
   assert.deepEqual([noKey.price.length, noKey.stats.skipped, log.length], [1, 'no_key', 0]);
+  assert.deepEqual([noKey.priceSkipped, noKey.priceLeft.map((entry) => entry.reason)], [1, ['no_key']]);
   await market(apiFetch({ log }), { ...input, projects: [], competitionBlocked: true });
   assert.equal(log.length, 0);
   // 자료 꼴이 이상해도 던지지 않는다
@@ -260,7 +283,7 @@ test('buildMap: plan, storyId, home and log lines', async () => {
   const project = data.projects.find((p) => p.id === 'seoul-1441');
   assert.deepEqual([project.plan.label, project.windowRule, project.bucket, 'expected' in project], ['2027년 5월', 'reported', 'soon', false]);
   assert.deepEqual(data.sources.plans, { asOf: '2026-12-29', plans: 2, shown: 1, late: 0, sold: 0, unmatched: 1, skipped: null });
-  assert.deepEqual(data.home, { news: [], price: [], priceSkipped: 0, rates: [] });
+  assert.deepEqual(data.home, { news: [], price: [], priceSkipped: 0, priceLeft: [], rates: [] });
   assert.ok(data.feed.every((entry) => entry.storyId));
   assert.equal(data.chances, null);
   assert.deepEqual(summaryLines(data).slice(-3), [

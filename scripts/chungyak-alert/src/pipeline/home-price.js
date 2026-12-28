@@ -5,6 +5,7 @@ import {
 import { createCompetitionClient } from './applyhome-competition.js';
 import { NOTICE_PRE_SUBSCRIPTION, isRentalNotice } from './expected-window.js';
 import { noticeBlock } from './feed.js';
+import { REASONS as RENT_REASONS } from './rentals/jeonse.js';
 import { createModelLookup } from '../sources/applyhome.js';
 import { createMolitClient, createPresaleClient } from '../sources/molit.js';
 
@@ -12,7 +13,7 @@ import { createMolitClient, createPresaleClient } from '../sources/molit.js';
 // - 분양: 달력 기간 안에 접수하는 공고의 대표 주택형 최고 분양가와 주변 시세 추정(block-performance.js와 같은 계산). 신뢰도 중 이상만.
 // - 임대: 임대 메뉴가 이미 계산한 전세 비교 중 화면에 싣기로 한 것(jeonse)만. 없고 기관 발표가 있으면 발표를 그대로 적는다.
 // - 경쟁률: 청약홈 1순위 집계만. 보도된 수치, 1·2순위를 더한 값은 쓰지 않는다.
-// 비교할 근거가 없는 공고는 싣지 않고 수(priceSkipped)만 센다. 어떤 실패도 지도 빌드를 멈추지 않는다.
+// 비교할 근거가 없는 공고는 이름과 까닭(priceLeft), 수(priceSkipped)만 남긴다. 어떤 실패도 지도 빌드를 멈추지 않는다.
 
 export const CALENDAR_WEEKS = 5;
 export const PRICE_MAX_NOTICES = 6; // 국토부 조회를 새로 할 수 있는 분양 공고 수
@@ -89,12 +90,13 @@ export function saleNotices(projects, today) {
 }
 
 /**
- * 분양 비교를 싣지 않는 까닭(로그의 종류). 실을 수 있으면 null.
+ * 분양 비교를 싣지 않는 까닭(priceLeft의 reason, 로그의 종류). 실을 수 있으면 null.
+ * failed: 청약홈 주택형을 조회하지 못해 분양가를 모른다. no_price: 조회했지만 분양가가 없다. restricted: 시세 차익을 나누는 유형이라 견주지 않는다.
  * wide_scope: 서울인데 같은 동 비교 단지가 없어 구 전체로 잰 값. 분양 성과가 신도시 블록에 구·시 전체 비교를 허용하는 것은
  * 새로 짓는 지구라 같은 동 거래가 없기 때문이고, 구 안에서도 동마다 값이 크게 다른 서울에는 맞지 않는다.
  */
 export function saleHeld({ project }, performance) {
-  if (!performance?.representative) return 'no_price';
+  if (!performance?.representative) return performance?.pricesReason === REASONS.modelsFailed ? 'failed' : 'no_price';
   const now = performance.market?.now;
   if (!now) return performance.marketReason === REASONS.unmapped ? 'unmapped' : 'restricted';
   if (!(now.estimate > 0)) return { [REASONS.lowConfidence]: 'low_confidence', [REASONS.tradesFailed]: 'trades_failed' }[now.reason] ?? 'no_estimate';
@@ -173,6 +175,27 @@ export function rentalEntries(notice) {
   });
 }
 
+const RENT_LEFT = {
+  [RENT_REASONS.noKey]: 'no_key',
+  [RENT_REASONS.unmapped]: 'unmapped',
+  [RENT_REASONS.failed]: 'trades_failed',
+  [RENT_REASONS.few]: 'few',
+  [RENT_REASONS.unconfirmed]: 'unconfirmed',
+};
+
+/**
+ * 임대 공고에 비교 줄이 하나도 없는 까닭. no_price: 보증금을 모른다, monthly: 월세가 붙어 전세와 견줄 수 없다,
+ * 나머지는 84㎡에 가장 가까운 면적의 까닭(jeonseReason).
+ */
+export function rentalLeft(notice) {
+  const priced = (notice.complexes ?? []).flatMap((complex) => complex.units ?? []).filter((unit) => unit.deposit > 0);
+  if (!priced.length) return 'no_price';
+  const plain = priced.filter((unit) => !(unit.rent > 0));
+  if (!plain.length) return 'monthly';
+  const main = plain.filter((unit) => unit.area > 0).sort(byMainArea)[0];
+  return RENT_LEFT[main?.jeonseReason] ?? 'other';
+}
+
 // 많이 싼 순서. 비교 값이 없고 발표만 있는 곳은 뒤
 const byDiff = (a, b) => (b.diffRate ?? -Infinity) - (a.diffRate ?? -Infinity) || a.name.localeCompare(b.name, 'ko') || a.area - b.area;
 
@@ -190,6 +213,7 @@ async function salePrices(found, {
     competition: null,
   };
   const entries = [];
+  // 조회를 못 끝낸 공고(예외, 한도 초과)는 held에 없고, 부르는 쪽이 failed로 센다
   for (const item of found.slice(0, PRICE_MAX_NOTICES)) {
     const full = fullByKey.get(item.notice.key);
     if (!full) continue;
@@ -203,7 +227,7 @@ async function salePrices(found, {
       });
       const entry = saleEntry(item, performance);
       if (entry) entries.push(entry);
-      else held.push(saleHeld(item, performance));
+      else held.set(item.notice.key, saleHeld(item, performance));
     } catch (error) {
       errors.push(safeError(error));
     }
@@ -290,7 +314,7 @@ async function recentRates(found, {
 }
 
 /**
- * 반환 { price, priceSkipped, rates, stats }. fetch는 분양 성과와 함께 쓰는 memoFetch.
+ * 반환 { price, priceSkipped, priceLeft, rates, stats }. priceLeft는 비교를 못 실은 공고(분양 먼저, 접수 마감이 빠른 순)이고 priceSkipped는 그 수다. fetch는 분양 성과와 함께 쓰는 memoFetch.
  * projects: 분양 성과까지 붙은 내부 사업, notices: 수집한 원래 공고, rentals: 임대 메뉴의 공고.
  * competitionBlocked: 이번 빌드에서 경쟁률 API가 이미 막혔으면(401·403) 다시 부르지 않는다.
  * 키가 없으면 분양 비교와 경쟁률은 비우고 임대 비교만 낸다. 시간은 합쳐서 105초를 넘지 않는다.
@@ -299,7 +323,7 @@ export async function buildHomeMarket({
   fetch, key = null, today, sleep, projects, notices, rentals = [], config = null, now = Date.now, competitionBlocked = false,
 }) {
   const errors = [];
-  const salesHeld = [];
+  const salesHeld = new Map();
   const ratesHeld = [];
   const startedAt = now();
   const sentBefore = fetch?.network?.() ?? 0;
@@ -319,21 +343,37 @@ export async function buildHomeMarket({
     fetch: deadlineFetch(fetch, PRICE_BUDGET_MS, now), key, today, sleep, config: config ?? loadConfig(), fullByKey, errors, held: salesHeld,
   }), []) : [];
   const priceCalls = (fetch?.network?.() ?? 0) - sentBefore;
-  const rentalPriced = await attempt(() => rentalFound.flatMap(rentalEntries), []);
+  const rentalPriced = [];
+  const rentalsHeld = new Map();
+  for (const notice of rentalFound) {
+    const rows = await attempt(() => rentalEntries(notice), null);
+    if (rows?.length) rentalPriced.push(...rows);
+    else rentalsHeld.set(notice.id, rows ? rentalLeft(notice) : 'failed');
+  }
   const price = [...salesPriced, ...rentalPriced].sort(byDiff);
-  const listed = new Set(price.map((entry) => entry.noticeId)).size;
+  const priced = new Set(salesPriced.map((entry) => entry.noticeId));
+  const priceLeft = [
+    ...sales.filter(({ notice }) => !priced.has(notice.key)).map(({ notice }) => ({
+      kind: '분양', noticeId: notice.key, name: notice.name, reason: key ? salesHeld.get(notice.key) ?? 'failed' : 'no_key', audience: EVERYONE,
+    })),
+    ...rentalFound.filter((notice) => rentalsHeld.has(notice.id)).sort((a, b) => a.end.localeCompare(b.end)).map((notice) => ({
+      kind: '임대', noticeId: notice.id, name: notice.name, reason: rentalsHeld.get(notice.id), audience: notice.audience ?? [],
+    })),
+  ];
+  const left = (kind) => tally(priceLeft.filter((entry) => entry.kind === kind).map((entry) => entry.reason));
   const candidates = key ? await attempt(() => rateNotices(notices ?? [], projects, today), []) : [];
   const rates = candidates.length && !competitionBlocked ? await attempt(() => recentRates(candidates, {
     fetch: deadlineFetch(fetch, RATES_BUDGET_MS, now), key, sleep, errors, held: ratesHeld,
   }), []) : [];
   return {
     price,
-    priceSkipped: sales.length + rentalFound.length - listed,
+    priceSkipped: priceLeft.length,
+    priceLeft,
     rates,
     stats: {
       sales: salesPriced.length, salesFound: sales.length, rentals: new Set(rentalPriced.map((entry) => entry.noticeId)).size, rentalsFound: rentalFound.length,
       rates: rates.length, ratesFound: candidates.length, priceCalls, ratesCalls: (fetch?.network?.() ?? 0) - sentBefore - priceCalls,
-      seconds: Math.round((now() - startedAt) / 1000), salesHeld: tally(salesHeld), ratesHeld: tally(ratesHeld), skipped: key ? null : 'no_key', errors: unique(errors),
+      seconds: Math.round((now() - startedAt) / 1000), salesHeld: left('분양'), rentalsHeld: left('임대'), ratesHeld: tally(ratesHeld), skipped: key ? null : 'no_key', errors: unique(errors),
     },
   };
 }
@@ -343,5 +383,5 @@ export function homeLine(home, stats) {
   const kinds = stats.errors ?? [];
   const held = (label, counts) => (Object.keys(counts ?? {}).length ? ` ${label}=${Object.entries(counts).map(([kind, count]) => `${kind}:${count}`).join(',')}` : '');
   return `map home news=${home.news.length} price=${home.price.length} sales=${stats.sales}/${stats.salesFound} rentals=${stats.rentals}/${stats.rentalsFound} skipped_notices=${home.priceSkipped}`
-    + ` rates=${stats.rates}/${stats.ratesFound} calls=${stats.priceCalls}+${stats.ratesCalls} sec=${stats.seconds} errors=${kinds.length}${kinds.length ? ` kinds=${kinds.join(',')}` : ''}${held('sales_held', stats.salesHeld)}${held('rates_held', stats.ratesHeld)}${stats.skipped ? ` skipped=${stats.skipped}` : ''}`;
+    + ` rates=${stats.rates}/${stats.ratesFound} calls=${stats.priceCalls}+${stats.ratesCalls} sec=${stats.seconds} errors=${kinds.length}${kinds.length ? ` kinds=${kinds.join(',')}` : ''}${held('sales_held', stats.salesHeld)}${held('rentals_held', stats.rentalsHeld)}${held('rates_held', stats.ratesHeld)}${stats.skipped ? ` skipped=${stats.skipped}` : ''}`;
 }

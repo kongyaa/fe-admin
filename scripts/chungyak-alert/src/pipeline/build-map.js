@@ -418,7 +418,7 @@ export async function buildMap({
   });
   const latest = homeNews(feed, internal, today, seoul.asOf);
   const home = {
-    news: latest.items, price: market.price, priceSkipped: market.priceSkipped, rates: market.rates,
+    news: latest.items, price: market.price, priceSkipped: market.priceSkipped, priceLeft: market.priceLeft, rates: market.rates,
   };
   const homeStats = { ...market.stats, errors: [...market.stats.errors, ...(latest.error ? [latest.error] : [])] };
 

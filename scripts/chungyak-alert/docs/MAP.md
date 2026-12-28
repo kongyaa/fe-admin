@@ -44,7 +44,7 @@
 보도된 계획 `map plans plans=12 shown=12 late=0 sold=3 unmatched=0`(`shown`은 지금 화면에 나가는 계획, `late`는 그중 계획한 때가 지난 것, `unmatched`는 서울 자료에서 id와 이름이 맞는 사업을 못 찾은 줄),
 단계별 공고 비율 `map chances 착공=12/16 이주=8/58 …`(낼 수 없으면 `map chances skipped`),
 새 홈 `map home news=8 price=9 sales=2/3 rentals=3/9 skipped_notices=7 rates=30/34 calls=14+40 sec=12 errors=0`(`sales`·`rentals`는 비교를 실은 공고/기간 안 공고, `rates`는 경쟁률을 실은 곳/대상 공고, `calls`는 시세 비교와 경쟁률이 새로 부른 수). 못 실은 것이 있으면 끝에 `sales_held=low_confidence:1`, `rates_held=missing:2`처럼 까닭을 붙인다.
-  분양: `low_confidence`(신뢰도 하), `no_estimate`(비교 단지 부족), `wide_scope`(서울인데 구 전체로 잰 값), `restricted`(신혼희망타운 등), `no_price`, `unmapped`, `trades_failed`. 경쟁률: `missing`(자료에 없음), `partial`(일부 주택형 누락), `mismatch`(공급세대수 불일치), `unreadable`, `no_models`.
+  분양: `low_confidence`(신뢰도 하), `no_estimate`(비교 단지 부족), `wide_scope`(서울인데 구 전체로 잰 값), `restricted`(신혼희망타운 등), `no_price`(분양가 없음), `unmapped`, `trades_failed`(국토부 조회 실패), `failed`(청약홈 조회 실패나 시간 초과), `no_key`. 임대는 `rentals_held`. 경쟁률: `missing`(자료에 없음), `partial`(일부 주택형 누락), `mismatch`(공급세대수 불일치), `unreadable`, `no_models`.
 이전 배포를 못 받으면 `changes=skipped:<종류>`, `news.yaml`이 없으면 `curated=skipped:news_missing`. 서울 자료에서 빠진 사업의 손으로 고른 기사는 `curated unmatched=<n>` 줄로 센다. 끝에 연결 실패의 원인 코드와 건수를 `map network_causes <호출 종류>:<코드>:<건수>,…` 한 줄로 남긴다(없으면 `none`, 빌드가 실패해도 남긴다). 로그에는 건수와 오류 종류만 남는다.
 
 ## `projects.json`의 소식·달력·지역 현황
@@ -493,7 +493,7 @@ watchlist:
 
 ## 새 홈 (`home`)
 
-`{ news, price, priceSkipped, rates }`. 금액은 만원. `sources.home`에 건수·호출 수·걸린 초·오류 종류를 남긴다. 사이트에서 숫자를 만들지 않는다.
+`{ news, price, priceSkipped, priceLeft, rates }`. 금액은 만원. `sources.home`에 건수·호출 수·걸린 초·오류 종류를 남긴다. 사이트에서 숫자를 만들지 않는다.
 
 ### 같은 이야기 묶기 (`feed[].storyId`, `src/pipeline/stories.js`)
 
@@ -514,7 +514,12 @@ watchlist:
 
 ### 얼마나 싼가 (`home.price`, `src/pipeline/home-price.js`)
 
-이번 주 월요일부터 5주 안에 접수하는(이미 마감한 것은 뺀) 공고를 많이 싼 순으로. 비교를 못 실은 공고 수는 `priceSkipped`(사회주택은 홈 달력에 없어 세지 않는다). 못 실은 까닭은 `sources.home.salesHeld`·`ratesHeld`와 로그에 종류와 건수로 남긴다.
+이번 주 월요일부터 5주 안에 접수하는(이미 마감한 것은 뺀) 공고를 많이 싼 순으로. 비교를 못 실은 공고 수는 `priceSkipped`(사회주택은 홈 달력에 없어 세지 않는다). 못 실은 까닭은 `sources.home.salesHeld`·`rentalsHeld`·`ratesHeld`와 로그에 종류와 건수로 남긴다.
+화면은 신청 중인 곳이 있는지 보고 제목을 고른다(`신청을 앞둔 곳` / `신청 중이거나 앞둔 곳`). 기관 발표만 있는 줄에는 막대와 비율이 없다.
+
+- `priceLeft`: 비교를 못 실은 공고 `[{ kind: 분양|임대, noticeId, name, reason, audience }]`. 수는 `priceSkipped`와 같다. 분양 먼저, 접수 마감이 빠른 순.
+  분양의 `reason`은 로그의 종류(위 로그 예)와 같다. `restricted`는 자료가 없는 것이 아니라 시세 차익을 나누는 유형(신혼희망타운, 나눔형, 토지임대부, 지분적립형)이라 견주지 않는 것이다.
+  임대는 `no_price`(보증금을 모름), `monthly`(월세가 붙어 전세와 견줄 수 없음), `trades_failed`(전월세 실거래를 조회하지 못함), `few`(비슷한 신축 전세 거래 부족), `unconfirmed`(견줄 공식 발표가 없음), `unmapped`, `no_key`, `failed`, `other`.
 
 - 분양: 분양 성과와 같은 계산(`blockPerformance`, `market-estimate.js`)을 접수 중·예정 공고에 쓴다. 대표 주택형(전용 84㎡ ±3 중 가장 가까운 것, 없으면 가장 넓은 것)의 최고 분양가와 오늘 기준 추정(같은 조건의 신축으로 환산한 값)이다. 신뢰도 중 이상만 싣는다. 서울은 같은 동 비교 단지가 없어 구 전체로 잰 값도 싣지 않는다(지구 블록은 받는다). 신혼희망타운처럼 분양 성과에서 비교하지 않는 유형은 여기서도 하지 않는다. 공고 6건까지만 조회한다.
 - 임대: 임대 메뉴가 화면에 싣기로 한 전세 비교(`jeonse`)만 쓴다. 확인하지 못해 접어 둔 값(`jeonseHeld`)은 쓰지 않는다. 비교가 없고 기관 발표(`depositCap`)가 있으면 `official: { text: "주변 전세의 80% 이하", by, url }`로 적고 `compare`·`diffRate`·`basis`는 null이다. 단지마다 84㎡에 가장 가까운 면적 한 줄. 월세가 붙는 곳은 전세와 견줄 수 없어 뺀다.
