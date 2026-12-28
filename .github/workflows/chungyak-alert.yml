@@ -26,6 +26,9 @@ concurrency:
 
 env:
   TZ: Asia/Seoul
+  # 2026-12-18 러너 이미지(20261207) 이후 국토부·LH·카카오 연결이 실행의 절반 가까이에서 한꺼번에 실패했다.
+  # IPv4를 먼저 쓰고, IPv6·IPv4를 짧은 시간(기본 250ms)씩 번갈아 시도하는 주소 자동 선택을 끈다(한국 서버까지 지연이 길다).
+  NODE_OPTIONS: --dns-result-order=ipv4first --no-network-family-autoselection
 
 jobs:
   run:

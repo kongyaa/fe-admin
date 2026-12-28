@@ -100,6 +100,21 @@ export function safeError(error) {
 
 export const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// 연결 실패의 실제 원인 코드(ENETUNREACH, EAI_AGAIN, UND_ERR_CONNECT_TIMEOUT 등)를 호출 종류별로 센다. 재시도한 시도도 센다.
+// 로그에는 종류와 코드, 건수만 남긴다(주소·키 없음). fetch는 원인을 error.cause(여러 주소를 시도했으면 cause.errors)에 담는다.
+const networkCauses = new Map();
+export function networkCauseCode(error) {
+  const cause = error?.cause;
+  const nested = Array.isArray(cause?.errors) ? cause.errors.map((item) => item?.code).filter(Boolean) : [];
+  const code = cause?.code ?? (nested.length > 0 ? [...new Set(nested)].join('+') : null) ?? error?.code ?? null;
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_+]{1,60}$/.test(code) ? code : 'UNKNOWN';
+}
+function recordNetworkCause(kind, code) {
+  const key = `${kind}:${code}`;
+  networkCauses.set(key, (networkCauses.get(key) ?? 0) + 1);
+}
+export const networkCauseSummary = () => [...networkCauses].map(([key, count]) => `${key}:${count}`).join(',') || 'none';
+
 // idempotent=false면 중복 실행을 막기 위해 429만 재시도한다.
 // retryNetwork=true면 idempotent=false여도 연결 실패(network)는 재시도한다. 시간 초과는 요청이 처리됐을 수 있어 재시도하지 않는다.
 export async function fetchWithRetry(fetchFn, url, init = {}, options = {}) {
@@ -118,6 +133,7 @@ export async function fetchWithRetry(fetchFn, url, init = {}, options = {}) {
       response = await fetchFn(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     } catch (error) {
       const timedOut = error?.name === 'TimeoutError';
+      recordNetworkCause(kind, timedOut ? 'TIMEOUT' : networkCauseCode(error));
       if (attempt >= retries || !(idempotent || (retryNetwork && !timedOut))) {
         throw new AppError(`${kind}_${timedOut ? 'timeout' : 'network'}`);
       }

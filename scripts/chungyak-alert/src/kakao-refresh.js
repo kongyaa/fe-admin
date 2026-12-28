@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { AppError, fetchWithRetry, maskValue, safeError } from './util.js';
+import { AppError, fetchWithRetry, maskValue, networkCauseSummary, safeError } from './util.js';
 
 const TOKEN_URL = 'https://kauth.kakao.com/oauth/token';
 
@@ -55,7 +55,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   runRefresh().then(
     ({ rotated }) => console.log(`kakao refresh ok, rotated=${rotated}`),
     (error) => {
-      console.log(`kakao refresh failed: ${safeError(error)}`);
+      console.log(`kakao refresh failed: ${safeError(error)} network_causes=${networkCauseSummary()}`);
       process.exitCode = 1;
     },
   );

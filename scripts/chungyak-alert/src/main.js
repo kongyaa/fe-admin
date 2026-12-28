@@ -28,6 +28,7 @@ import {
   maskServiceKey,
   maskLines,
   maskValue,
+  networkCauseSummary,
   safeError,
   safeHttpUrl,
   weekRange,
@@ -280,6 +281,16 @@ function carriedStatus(notice, previous, config) {
   if (excludedType(notice, config.market)) return STATUS.OUT_OF_SCOPE;
   if (storedWeakAlert(previous, config.lotto)) return STATUS.CHECK;
   return previous?.lotto ?? null;
+}
+
+// 조회 실패(실거래·주택형 조회가 네트워크 장애 등으로 실패)로 이번에 시세를 내지 못한 공고인데 저장된 등급이 있으면 저장 값을 둔다.
+// 이번 판정은 "모름"이라 보류로 덮으면 다음 정상 실행까지 표와 알림 후보가 틀어진다. 저장된 로또·근거 약함 알림 유지(keepPreviousLotto)는 그쪽이 맡는다.
+// 시세를 냈으면(일부 조회만 실패) 이번 판정을 쓴다. 제한 유형은 저장 값과 관계없이 대상 외라 둘 것이 없다.
+export function keepStoredOnLookupFailure(evaluation, stored) {
+  if (!evaluation || evaluation.lookupFailed !== true || evaluation.keptPrevious === true) return false;
+  if (Number.isFinite(evaluation.margin)) return false;
+  if (evaluation.status === STATUS.OUT_OF_SCOPE) return false;
+  return Boolean(stored?.grade);
 }
 
 // 이번 실행에서 판정하지 않은 공고가 근거 약함·큰 마진 알림 대상인지. 로또처럼 저장된 값으로 고르되 지금 설정의 기준을 따른다.
@@ -699,7 +710,7 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
   collectEmptyCounts.collect_empty_suspect = applyhomeResult.suspectEmptyKinds.length;
   // 그 종류의 저장 행 중 저장된 값으로 기록에 더한 행 수(carriedRecords). 긴급 알림만 보고 다시 판정하거나 저장하지 않는다.
   collectEmptyCounts.collect_empty_carried = 0;
-  const counts = { evaluated: 0, created: 0, updated: 0, skipped: 0, urgent: 0, weak_evidence_alert: 0, interest: 0, urgentMailFallback: 0, weekly: 0, archived: 0, lotto_demoted: 0, check_needed: 0, ...Object.fromEntries(Object.values(GRADE_COUNT_NAMES).map((name) => [name, 0])), ...Object.fromEntries(HOLD_COUNT_NAMES.map((name) => [name, 0])), ...Object.fromEntries([...SIGNAL_COUNT_NAMES, ...DISTRICT_COUNT_NAMES].map((name) => [name, 0])), ...collectEmptyCounts, rental_skipped: rentalSkipped, rental_archived: 0, rental_archived_interest: 0, unapplicable_skipped: 0, unapplicable_region: 0, unapplicable_ended: 0, unapplicable_archived: 0, unapplicable_kept_interest: 0, unapplicable_kept_alert: 0, ...lhScope.counts, ...lhDetailCounts, lh_evaluated: 0, lh_recommended: 0, shared_gain_applied: 0, status_updated: 0, status_deferred: 0, ...emptyScopeCounts(), ...tableScope.counts, excluded_type_deferred: excludedDeferred, ...duplicateScope.counts };
+  const counts = { evaluated: 0, created: 0, updated: 0, skipped: 0, urgent: 0, weak_evidence_alert: 0, interest: 0, urgentMailFallback: 0, weekly: 0, archived: 0, lotto_demoted: 0, check_needed: 0, ...Object.fromEntries(Object.values(GRADE_COUNT_NAMES).map((name) => [name, 0])), ...Object.fromEntries(HOLD_COUNT_NAMES.map((name) => [name, 0])), ...Object.fromEntries([...SIGNAL_COUNT_NAMES, ...DISTRICT_COUNT_NAMES].map((name) => [name, 0])), ...collectEmptyCounts, rental_skipped: rentalSkipped, rental_archived: 0, rental_archived_interest: 0, unapplicable_skipped: 0, unapplicable_region: 0, unapplicable_ended: 0, unapplicable_archived: 0, unapplicable_kept_interest: 0, unapplicable_kept_alert: 0, ...lhScope.counts, ...lhDetailCounts, lh_evaluated: 0, lh_recommended: 0, shared_gain_applied: 0, status_updated: 0, status_deferred: 0, ...emptyScopeCounts(), ...tableScope.counts, excluded_type_deferred: excludedDeferred, ...duplicateScope.counts, kept_on_lookup_failure: 0 };
   const records = [];
   // 신청할 수 없는 공고의 저장된 행. 알림 뒤에 휴지통으로 옮긴다. dry-run은 건수만 센다.
   const unapplicableRows = [];
@@ -825,6 +836,11 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
       // 청약 등급은 내부 판정에서 파생한 값이다. 알림과 이전 로또 유지는 위의 판정(status)만 본다.
       const graded = gradeNotice({ evaluation, notice, config });
       evaluation = { ...evaluation, grade: graded.grade, gradeDetail: graded.detail, gradeReason: graded.gradeReason, gradeSignals: graded.signals, holdCode: graded.holdCode ?? null, holdSub: graded.holdSub ?? null, reason: appendGradeLine(evaluation.reason, graded.line) };
+      // 조회 실패(네트워크 장애 등)로 이번에 시세를 못 낸 공고는 저장된 등급·시세를 덮지 않는다. 아래에서 저장을 건너뛰고 저장된 값으로 기록한다.
+      if (keepStoredOnLookupFailure(evaluation, before)) {
+        evaluation = { ...evaluation, keptStored: true };
+        counts.kept_on_lookup_failure += 1;
+      }
       counts.evaluated += 1;
       const { evidence } = evaluation;
       if (evidence?.path === 'same') {
@@ -870,6 +886,13 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
         counts.unapplicable_kept_alert += 1;
         alertOnly = true;
       }
+    }
+    if (evaluation?.keptStored) {
+      // 저장된 값 그대로 기록만 한다(접수 기간이 끝난 행과 같은 방식). 긴급 알림은 저장된 로또·근거 약함 표시로 고른다.
+      const stored = previous ?? dryRunRows?.get(notice.key);
+      upsertedKeys.add(notice.key);
+      records.push({ notice, status: carriedStatus(notice, stored, config), grade: carriedGrade(notice, stored, config), weakEvidenceAlert: carriedWeakAlert(notice, stored, config), urgentDate: stored?.urgentDate ?? null, pageId: stored?.id ?? null });
+      continue;
     }
     const record = {
       notice,
@@ -1134,6 +1157,8 @@ export async function run({ argv = [], env = process.env, deps = {} } = {}) {
   // 시세 추정 경로와 같은 단지 창 확대, 근거 약함 게이트, 시세 상향 가능성 건수. window_calls는 추가 조회(달 단위) 수다.
   log(`valuation ${Object.entries(valuationCounts).map(([name, value]) => `${name}=${value}`).join(' ')} window_calls=${windowReader?.stats().calls ?? 0} window_stopped=${windowReader?.stats().stopped ?? 'none'}`);
   log(`trade_tags ${tagCounts(molit.stats())}`);
+  // 연결 실패의 원인 코드(호출 종류:코드:건수). 네트워크 장애의 성격(주소 해석, 연결 시간 초과, IPv6 경로 없음)을 가리는 데 쓴다.
+  log(`network_causes ${networkCauseSummary()}`);
   log(`presale_tags ${tagCounts(presale.stats())}`);
   log(`sale_tag_names=${molit.tagNames()}`);
   log(`presale_tag_names=${presale.tagNames()}`);

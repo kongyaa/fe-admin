@@ -3074,3 +3074,26 @@ test('a 신도시 notice dropped as unapplicable spends no district history or c
   const kept = await districtCalls({});
   assert.ok(kept.asked.length > 0);
 });
+
+test('a network failure on the trade lookup keeps the stored grade: no Notion write, and the cause code is logged', async () => {
+  const down = (inner) => async (url, init) => {
+    const text = String(url);
+    if (text.includes('RTMSDataSvcAptTrade') || text.includes('RTMSDataSvcSilvTrade')) {
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect'), { code: 'ENETUNREACH' }) });
+    }
+    return inner(url, init);
+  };
+  const stored = new Map([['7-7', { id: 'x', key: '7-7', lotto: '아님', grade: '패스', urgentDate: null, end: THU }]]);
+  const h = harness({ store: fakeStore(stored), fetch: down(worldFetch({ rows: [checkRow()], trades: confidentTrades('115,000') }).fetch) });
+  assert.equal(await run({ env: h.env, deps: h.deps }), 0);
+  assert.deepEqual(h.store.state.upserts, []);
+  assert.ok(summaryLine(h).includes(' kept_on_lookup_failure=1'), summaryLine(h));
+  const causes = h.logs.find((line) => line.startsWith('network_causes '));
+  assert.ok(causes && causes.includes(':ENETUNREACH:'), causes);
+
+  // 저장된 행이 없는 새 공고는 둘 값이 없어 이번 판정(보류)으로 저장한다.
+  const fresh = harness({ store: fakeStore(), fetch: down(worldFetch({ rows: [checkRow()], trades: confidentTrades('115,000') }).fetch) });
+  assert.equal(await run({ env: fresh.env, deps: fresh.deps }), 0);
+  assert.equal(fresh.store.state.upserts.length, 1);
+  assert.ok(summaryLine(fresh).includes(' kept_on_lookup_failure=0'), summaryLine(fresh));
+});
