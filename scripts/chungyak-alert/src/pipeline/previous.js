@@ -14,6 +14,8 @@ export function checkPrevious(data) {
     generatedAt: GENERATED_AT.test(String(data.generatedAt ?? '')) ? String(data.generatedAt) : null,
     projects: data.projects.filter((project) => project && typeof project.id === 'string'),
     feed: Array.isArray(data.feed) ? data.feed : [],
+    // 관련 소식 검색이 중간에 멈췄으면 이어서 시작할 사업 id(news.js resumeFrom)
+    newsNext: typeof data.sources?.news?.next === 'string' ? data.sources.news.next : null,
   };
 }
 

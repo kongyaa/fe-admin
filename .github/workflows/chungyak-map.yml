@@ -59,21 +59,27 @@ jobs:
       # 단계 변경(changes)은 지금 배포된 projects.json과 비교한다(MAP_PREVIOUS_URL로 바꿀 수 있음). 못 받으면 건너뛴다.
       # 네이버 키가 없으면 관련 소식만 건너뛴다(skipped=no_key). 뉴스 단계는 8분 시간 한도가 있어 작업 시간을 넘기지 않는다.
       # NAVER_NEWS_ENDPOINT는 비밀이 아닌 설정이라 저장소 Variables에서 읽는다(선택, hub 기본 또는 legacy).
-      # PR 실행에서도 뉴스를 켠다: 실행당 약 120건이라 하루 두 번 예약 실행과 PR 실행을 더해도 하루 한도 25,000건에 비해 작고,
-      # 실제 자료로 확인할 수 있다.
+      # PR 실행에는 네이버 키를 넘기지 않는다(skipped=pull_request). 같은 키를 쓰는 PR 실행이 겹친 날 한도 초과(429)로 배포본의 기사가 모두 사라졌다.
+      # PR 실행과 검색에 실패한 사업은 배포된 projects.json의 14일 안 기사를 잇는다.
       - name: Build projects.json
         run: node src/pipeline/build-map.js --out site/projects.json
         env:
           DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
-          NAVER_CLIENT_ID: ${{ secrets.NAVER_CLIENT_ID }}
-          NAVER_CLIENT_SECRET: ${{ secrets.NAVER_CLIENT_SECRET }}
+          NAVER_CLIENT_ID: ${{ github.event_name != 'pull_request' && secrets.NAVER_CLIENT_ID || '' }}
+          NAVER_CLIENT_SECRET: ${{ github.event_name != 'pull_request' && secrets.NAVER_CLIENT_SECRET || '' }}
           NAVER_NEWS_ENDPOINT: ${{ vars.NAVER_NEWS_ENDPOINT }}
           CHUNGYAK_DB_URL: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.CHUNGYAK_DB_URL || '' }}
           CHUNGYAK_DB_URL_RO: ${{ (github.event_name == 'pull_request' || github.ref != 'refs/heads/main') && secrets.CHUNGYAK_DB_URL_RO || '' }}
+          # chungyak-alert.yml과 같은 설정: 러너에서 국토부 연결이 한꺼번에 실패하는 일을 줄인다(IPv4 먼저, 주소 자동 선택 끔)
+          NODE_OPTIONS: --dns-result-order=ipv4first --no-network-family-autoselection
+
+      # 스크립트와 스타일 주소에 커밋을 붙인 복사본을 올린다(배포 직후 옛 파일과 새 파일이 섞이지 않게). 빠뜨린 주소가 있으면 실패한다
+      - name: Stamp asset versions
+        run: node scripts/stamp-site.js --from site --out dist-site --version "${GITHUB_SHA::7}"
 
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: scripts/chungyak-alert/site
+          path: scripts/chungyak-alert/dist-site
 
   deploy:
     needs: build

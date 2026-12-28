@@ -155,6 +155,7 @@ export function receptionItem(notice, today) {
 export function noticeEvents(project) {
   return (project.notices ?? []).flatMap((notice) => {
     const base = {
+      noticeId: notice.key ?? null,
       projectId: project.id,
       block: noticeBlock(notice, project),
       title: notice.name ?? '',
@@ -175,9 +176,9 @@ export function noticeEvents(project) {
     }
     if (isDay(notice.winnerDate)) events.push({ date: notice.winnerDate, ...base, label: '당첨자 발표' });
     return events.map(({
-      date, projectId, block, label, title, rental, url,
+      date, noticeId, projectId, block, label, title, rental, url,
     }) => ({
-      date, projectId, block, label, title, rental, url,
+      date, noticeId, projectId, block, label, title, rental, url,
     }));
   });
 }
@@ -187,10 +188,10 @@ const byCalendar = (a, b) => a.date.localeCompare(b.date)
   || a.projectId.localeCompare(b.projectId)
   || a.title.localeCompare(b.title);
 
-// 오늘부터 days일(오늘 포함) 안의 일정, 날짜순
-export function buildCalendar(projects, today, { days = CALENDAR_DAYS } = {}) {
+// 오늘부터 days일(오늘 포함) 안의 일정, 날짜순. from을 주면 그날부터 싣는다(빌드는 이번 주 월요일부터 싣는다. 끝나는 날은 그대로)
+export function buildCalendar(projects, today, { days = CALENDAR_DAYS, from = today } = {}) {
   const last = addDays(today, days - 1);
-  return projects.flatMap(noticeEvents).filter((event) => event.date >= today && event.date <= last).sort(byCalendar);
+  return projects.flatMap(noticeEvents).filter((event) => event.date >= from && event.date <= last).sort(byCalendar);
 }
 
 function isLocalSource(source) {
@@ -338,9 +339,9 @@ export function naverBlock(title, project) {
 }
 
 /**
- * 네이버 관련 소식(이번 빌드의 project.news: 제목·언론사·날짜·링크) -> 뉴스 소식. 출처 제목은 언론사(모르면 빈 글자),
- * source.provider는 'naver'. 약관의 보관 한도를 늘리지 않도록 이번 빌드가 받은 기사 중 오늘 기준 maxAgeDays(14일) 안의 것만 쓰고,
- * 이전 배포의 소식에서 잇지 않는다(carriedStageItems는 단계 소식만 잇는다).
+ * 네이버 관련 소식(project.news: 제목·언론사·날짜·링크) -> 뉴스 소식. 출처 제목은 언론사(모르면 빈 글자),
+ * source.provider는 'naver'. 약관의 보관 한도를 늘리지 않도록 오늘 기준 maxAgeDays(14일) 안의 것만 쓴다.
+ * 이번에 검색하지 못한 사업의 기사는 project.news에 이미 이어져 있다(news.js carryNews). 이전 배포의 소식(feed)에서는 잇지 않는다.
  */
 export function naverItems(project, today, maxAgeDays = NEWS_PUBLISH_DAYS) {
   const entries = (Array.isArray(project?.news) ? project.news : []).filter((entry) => entry && isDay(entry.date));

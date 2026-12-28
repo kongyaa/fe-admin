@@ -4,29 +4,42 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { collectApplyhome } from '../sources/applyhome.js';
 import { openTradeStore } from '../store/trade-store.js';
 import {
-  AppError, decodeServiceKey, kstToday, maskServiceKey, maskValue, safeError, safeHttpUrl,
+  AppError, decodeServiceKey, kstToday, maskServiceKey, maskValue, networkCauseSummary, safeError, safeHttpUrl,
 } from '../util.js';
 import { attachPerformance, buildPerformance, performanceTargets } from './block-performance.js';
 import { blockSummary, publicBlockTotal, townBlocks } from './blocks.js';
 import { buildBriefs } from './briefs.js';
 import { buildCalendar, buildFeed, carriedStageItems, kstDateTime } from './feed.js';
 import {
-  BUCKETS, LIKELY_SOLD_STAGES, applyWindow, bucketOf, isBlockTown, onOrAfter,
+  BUCKETS, applyWindow, bucketOf, isBlockTown, onOrAfter,
 } from './expected-window.js';
+import { buildChances, chancesLine } from './chances.js';
+import { buildHomeNews } from './home-news.js';
+import {
+  buildHomeMarket, calendarRange, homeLine, memoFetch,
+} from './home-price.js';
 import { linkNotices } from './link-notices.js';
 import { loadNews, resolveNews } from './curated-news.js';
 import {
-  NEWS_PUBLISH_DAYS, collectNews, createNewsClient, newsTargets,
+  NEWS_PUBLISH_DAYS, carryNews, collectNews, createNewsClient, newsTargets, resumeFrom,
 } from './news.js';
 import { TOWN_STAGES, loadNewtowns } from './newtowns.js';
+import {
+  applyPlan, loadPlans, plansLine, resolvePlans,
+} from './plans.js';
 import { DEFAULT_PREVIOUS_URL, buildChanges, loadPrevious } from './previous.js';
+import { collectRentals, rentalsLine, tapPrevious } from './rentals/index.js';
+import { loadRentals } from './rentals/rentals-yaml.js';
 import { DATASET_URL, SEOUL_STAGES, collectSeoul, parseSeoulWorkbook } from './seoul-redevelop.js';
+import { withStories } from './stories.js';
 
 // 분양 예정 지도의 projects.json을 만든다. 서울 자료가 실패하면 멈추고(이전 배포 유지),
 // 공고 연결은 실패해도 건너뛴다.
 
 export const DEFAULT_NEWTOWNS = fileURLToPath(new URL('../../data/newtowns.yaml', import.meta.url));
 export const DEFAULT_NEWS = fileURLToPath(new URL('../../data/news.yaml', import.meta.url));
+export const DEFAULT_PLANS = fileURLToPath(new URL('../../data/plans.yaml', import.meta.url));
+export const DEFAULT_RENTALS = fileURLToPath(new URL('../../data/rentals.yaml', import.meta.url));
 // 공고 연결은 최근 3년. 공공주택지구는 블록 공고 간격이 1년을 넘기도 해서(하남교산 A2 2025-03) 1년으로는 빠진다.
 // 서울 사업에 이어진 오래된 공고는 현재 단계 날짜 뒤의 공고일 때만 announced로 본다(markAnnounced).
 // 사업시행인가 전 서울 사업에는 공고를 잇지 않는다(canLinkNotices).
@@ -116,11 +129,12 @@ async function collectPerformance(projects, {
 
 // 관련 소식(네이버 뉴스 검색). 구간(bucket)과 noticeMatch가 필요해 bucketOf 뒤, toPublic 전에 부른다.
 // 기사는 오늘 기준 14일(NEWS_PUBLISH_DAYS)까지만 싣는다. 지도는 하루 두 번 다시 만들지만 다음 빌드까지 남는 기간을
-// 넉넉히 7일(MAP_REBUILD_DAYS)로 잡아 14 + 7 = 21일, 약관의 서버 보관 한도(21일) 안에 든다. 새 소식(feed)의 네이버 기사도
-// 이번 빌드의 news에서만 만든다(이전 배포에서 잇지 않는다).
-// 키가 없으면 skipped=no_key. 어떤 실패도 지도 빌드를 멈추지 않는다(사업별 실패는 collectNews가, 남은 예외는 여기서 kind로 센다).
+// 넉넉히 7일(MAP_REBUILD_DAYS)로 잡아 14 + 7 = 21일, 약관의 서버 보관 한도(21일) 안에 든다.
+// 이번에 검색하지 못한 사업(PR 빌드, 429, 시간 한도, 네트워크 오류)의 기사는 이전 배포에서 잇는다(collectMapNews). 처음에는 보관 기간이
+// 늘지 않게 아예 잇지 않았는데, 한도 초과 한 번에 기사가 모두 사라졌다. 이은 기사도 기사 날짜로 같은 14일을 재므로 한도는 그대로다.
+// PR 빌드는 네이버를 부르지 않는다(skipped=pull_request, 같은 키의 한도를 배포 빌드가 쓰게). 키가 없으면 skipped=no_key. 어떤 실패도 지도 빌드를 멈추지 않는다(사업별 실패는 collectNews가, 남은 예외는 여기서 kind로 센다).
 // stats.projects는 검색 대상 사업 수(newsTargets), checked는 실제로 검색한 수(멈추면 더 적다), matched는 기사가 남은 수.
-async function collectMapNews(projects, {
+async function searchMapNews(targets, {
   fetch, env, today, sleep, news,
 }) {
   const empty = (extra) => ({
@@ -131,12 +145,12 @@ async function collectMapNews(projects, {
     },
   });
   try {
+    if (env.GITHUB_EVENT_NAME === 'pull_request') return empty({ skipped: 'pull_request' });
     const id = String(env.NAVER_CLIENT_ID ?? '').trim();
     const secret = String(env.NAVER_CLIENT_SECRET ?? '').trim();
     if (!id || !secret) return empty({ skipped: 'no_key' });
     maskValue(id, env);
     maskValue(secret, env);
-    const targets = newsTargets(projects);
     const result = await news({
       projects: targets,
       client: createNewsClient({ fetch, env, sleep }),
@@ -155,11 +169,26 @@ async function collectMapNews(projects, {
         skipped: null,
         errors: [...new Set(result.errors ?? [])],
         stopped: result.stopped ?? null,
+        next: result.next ?? null,
       },
     };
   } catch (error) {
     return empty({ errors: [error instanceof AppError ? error.kind : 'news_failed'] });
   }
+}
+
+// 검색하고, 검색하지 못한 사업의 기사는 이전 배포에서 잇는다. previous: loadPrevious의 data(없으면 null).
+// stats.carried는 기사를 이은 사업 수, next는 다음 실행이 검색을 시작할 사업 id(중간에 멈추지 않았으면 null, 검색을 안 했으면 이전 값).
+async function collectMapNews(projects, { previous, today, ...options }) {
+  const targets = newsTargets(projects);
+  const resume = targets.some((project) => project.id === previous?.newsNext) ? previous.newsNext : null;
+  const result = await searchMapNews(resumeFrom(targets, resume), { today, ...options });
+  const carried = carryNews(previous?.projects, targets, { searched: result.searched, today });
+  return {
+    ...result,
+    byId: { ...carried, ...result.byId },
+    stats: { next: resume, ...result.stats, carried: Object.keys(carried).length },
+  };
 }
 
 async function collectNotices({ fetch, env, today, sleep }) {
@@ -174,6 +203,9 @@ async function collectNotices({ fetch, env, today, sleep }) {
     return { notices: [], skipped: safeError(error), errors: [] };
   }
 }
+
+// 이 단계에서는 이어진 공고가 단계 날짜보다 이르더라도 그 사업의 공고로 본다(markAnnounced)
+const NOTICE_STAGES = ['이주', '착공', '일반분양'];
 
 // 단계·유형 값을 몰라 건너뛴 행이 이 비율을 넘으면 원자료 값이 바뀐 것으로 보고 멈춘다.
 export const MAX_VALUE_SKIP_RATIO = 0.05;
@@ -195,7 +227,7 @@ export function markAnnounced(project) {
   const notices = project.notices ?? [];
   if (project.region !== '서울' || project.live || notices.length === 0 || project.windowStatus === 'done') return project;
   const latest = notices.map((notice) => notice.announceDate).filter(Boolean).sort().at(-1);
-  const current = LIKELY_SOLD_STAGES.includes(project.stage)
+  const current = NOTICE_STAGES.includes(project.stage)
     || onOrAfter(latest, project.stageDates?.[project.stage]) === true;
   if (!current) return project;
   return {
@@ -242,6 +274,39 @@ function collectCuratedNews({ newsFile, loadNewsFile, towns, projects }) {
   };
 }
 
+// 보도된 분양 계획(data/plans.yaml)의 건수. shown은 지금 화면에 나가는 계획, unmatched는 서울 자료에서 못 찾은 줄
+function planStats(plans, resolved, projects) {
+  if (!plans) return { asOf: null, plans: 0, shown: 0, late: 0, sold: 0, unmatched: 0, skipped: 'plans_missing' };
+  const shown = projects.filter((project) => project.plan);
+  return {
+    asOf: plans.asOf,
+    plans: plans.plans.length,
+    shown: shown.length,
+    late: shown.filter((project) => project.plan.late).length,
+    sold: projects.filter((project) => project.sold).length,
+    unmatched: resolved.unmatched,
+    skipped: null,
+  };
+}
+
+// 새 홈의 소식. 실패하면 비운다(다른 자료는 그대로)
+function homeNews(feed, projects, today, seoulAsOf) {
+  try {
+    return { items: buildHomeNews(feed, projects, today, { seoulAsOf }), error: null };
+  } catch {
+    return { items: [], error: 'home_news_failed' };
+  }
+}
+
+// 같은 이야기 묶기. 실패하면 소식마다 따로 둔다
+function storied(feed, projects) {
+  try {
+    return withStories(feed, projects);
+  } catch {
+    return feed.map((entry) => ({ ...entry, storyId: entry.id }));
+  }
+}
+
 // 단계 소식의 출처: 서울 사업은 서울시 정비사업 자료, 공공주택지구는 날짜가 가장 늦은 지구 출처
 function stageSourceFor(seoul) {
   return (project) => {
@@ -254,6 +319,9 @@ function stageSourceFor(seoul) {
 /**
  * previous: 이전 배포 자료를 어디서 읽을지. { url } 또는 { file }, null이면 읽지 않는다(changes 없음, skipped no_previous).
  * CLI(run)는 기본으로 배포된 주소(MAP_PREVIOUS_URL로 바꿈)를 쓴다.
+ * rentals: 임대 자료를 어디서 모을지. { sh: {} (SH RSS) | { file } | null, api: 마이홈·전월세 API를 부를지 }. 기본은 아무것도 부르지 않는다.
+ * CLI(run)는 SH RSS와 API를 모두 켠다(--no-sh, --sh-file로 바꿈).
+ * onRentTags: 전월세 응답의 태그 이름을 받는 함수(로그용. projects.json에는 싣지 않는다).
  */
 export async function buildMap({
   fetch = globalThis.fetch,
@@ -264,23 +332,34 @@ export async function buildMap({
   newtownsFile = DEFAULT_NEWTOWNS,
   // 손으로 고른 기사 파일(data/news.yaml). news는 네이버 관련 소식 수집 함수(테스트에서 바꿔 끼운다)
   newsFile = DEFAULT_NEWS,
+  // 보도된 분양 계획(data/plans.yaml). 형식이 틀리면 멈춘다. 파일이 없으면 계획 없이 계속한다
+  plansFile = DEFAULT_PLANS,
+  rentalsFile = DEFAULT_RENTALS,
+  rentals = { sh: null, api: false },
+  onRentTags = () => {},
   previous = null,
   readFile = (path) => readFileSync(path),
   loadTowns = loadNewtowns,
   loadNewsFile = loadNews,
   sleep,
   performance = buildPerformance,
+  homeMarket = buildHomeMarket,
   news = collectNews,
   config = null,
   // 실거래 저장소(docs/DB.md). 접속 주소가 없으면 null을 돌려줘 DB 없이 돈다. onStoreLine은 로그 한 줄을 받는다(출력에는 싣지 않음)
   openStore = openTradeStore,
   onStoreLine = () => {},
 } = {}) {
+  // 분양 성과와 홈이 같은 실거래·경쟁률을 두 번 받지 않게 응답을 함께 쓴다
+  const shared = memoFetch(fetch);
   const seoul = seoulFile
     ? parseSeoulWorkbook(readFile(seoulFile), { fileName: basename(seoulFile) })
     : await collectSeoul({ fetch, sleep });
   checkSeoulValues(seoul);
   const towns = loadTowns(newtownsFile);
+  // 임대 상세(data/rentals.yaml)도 손으로 고치는 파일이라 형식 오류면 API 호출 전에 멈춘다. 파일이 없으면 상세 없이 계속한다
+  const rentalDetails = loadRentals(rentalsFile);
+  const plans = loadPlans(plansFile);
 
   const notices = await collectNotices({ fetch, env, today, sleep });
   const base = [...seoul.projects, ...(towns?.projects ?? [])].map((project) => applyWindow(project, today));
@@ -288,7 +367,10 @@ export async function buildMap({
     ? { projects: base, linked: 0, checked: 0 }
     : linkNotices(base, notices.notices, today);
   // 내부 사업(계획·이력 출처가 남아 있음). 소식은 이것으로 만들고, 출력은 toPublic으로 줄인다.
+  // 보도된 분양 계획은 공고 연결 뒤에 붙인다(공고가 나온 사업의 계획은 거둔다)
+  const planned = resolvePlans(plans, linkedResult.projects);
   const staged = linkedResult.projects.map((project) => markAnnounced(nextBlockAfterLink(project, today)))
+    .map((project) => applyPlan(project, planned.byId.get(project.id), today))
     .map((project) => ({ ...withBlocks(project, today), bucket: bucketOf(project, today) }));
 
   // 손으로 고른 기사(data/news.yaml)는 형식 오류면 멈추므로 API 호출(분양 성과·관련 소식) 전에 읽는다
@@ -296,37 +378,53 @@ export async function buildMap({
     newsFile, loadNewsFile, towns, projects: staged,
   });
   const perf = await collectPerformance(staged, {
-    fetch, env, today, sleep, fullNotices: notices.notices, performance, config, openStore, onStoreLine,
+    fetch: shared, env, today, sleep, fullNotices: notices.notices, performance, config, openStore, onStoreLine,
+  });
+  const tap = tapPrevious({ fetch, readFile });
+  const prev = await loadPrevious({
+    fetch: tap.fetch, ...(previous ?? {}), readFile: tap.readFile, sleep,
   });
   const newsResult = await collectMapNews(staged, {
-    fetch, env, today, sleep, news,
+    fetch, env, today, sleep, news, previous: prev.data,
   });
-  // 분양 성과(블록 줄)와 관련 소식(네이버, 이번 빌드에서 받은 것만)을 붙인 내부 사업
+  // 분양 성과(블록 줄)와 관련 소식(네이버)을 붙인 내부 사업
   const internal = staged.map((project) => {
     const withPerf = attachPerformance(project, perf.results);
     const items = newsResult.byId[project.id];
     return Array.isArray(items) && items.length ? { ...withPerf, news: items } : withPerf;
   });
 
-  const prev = await loadPrevious({
-    fetch, ...(previous ?? {}), readFile, sleep,
-  });
   // 이전 배포를 못 읽으면 changes는 since: null, items: [](buildChanges), 이어 오던 단계 소식도 없다
   const changes = buildChanges(prev.data, internal);
-  // 새 소식의 뉴스: news.yaml 기사(계속 둔다)와 네이버 관련 소식(internal의 news, 이번 빌드의 14일 안 기사만. 이전 배포에서 잇지 않는다)
-  const feed = buildFeed({
+  // 새 소식의 뉴스: news.yaml 기사(계속 둔다)와 네이버 관련 소식(internal의 news, 14일 안 기사만)
+  const feed = storied(buildFeed({
     projects: internal,
     news: curated.items,
     changes: changes.items,
     carried: carriedStageItems(prev.data?.feed, internal, today),
     today,
     sourceFor: stageSourceFor(seoul),
-  });
+  }), internal);
   // 지역 브리핑(서울 구·추적 중인 지구). 내부 사업(계획·이력 출처, 관련 소식)과 손으로 고른 기사로 만든다
   const briefs = buildBriefs({
     projects: internal, watchlist: towns?.watchlist ?? [], curated: curated.items, today, seoulAsOf: seoul.asOf, newsSearched: newsResult.searched,
   });
   const projects = internal.map(toPublic);
+  // 임대 메뉴(rentals). 이전 배포의 rentals는 SH RSS에서 밀려난 접수 전 공고를 이어 싣는 데 쓴다
+  const rental = await collectRentals({
+    fetch, env, today, sleep, readFile, ...rentals, details: rentalDetails, previous: prev.data ? tap.read() : null, projects,
+  });
+  if (rental.tagNames) onRentTags(rental.tagNames);
+  // 새 홈의 시세 비교와 경쟁률은 맨 나중에 조회한다(블록 분양 성과와 임대 전세 비교가 시간과 호출을 먼저 쓴다)
+  const market = await homeMarket({
+    fetch: shared, key: decodeServiceKey(env.DATA_GO_KR_KEY) || null, today, sleep, projects: internal, notices: notices.notices, rentals: rental.rentals.notices, config,
+    competitionBlocked: perf.stats.errors.some((kind) => /^competition_http_40[13]$/.test(kind)),
+  });
+  const latest = homeNews(feed, internal, today, seoul.asOf);
+  const home = {
+    news: latest.items, price: market.price, priceSkipped: market.priceSkipped, priceLeft: market.priceLeft, rates: market.rates,
+  };
+  const homeStats = { ...market.stats, errors: [...market.stats.errors, ...(latest.error ? [latest.error] : [])] };
 
   return {
     generatedAt: generatedAtFor(now, today),
@@ -351,13 +449,19 @@ export async function buildMap({
         asOf: curated.asOf, count: curated.items.length, skipped: curated.skipped, unmatched: curated.unmatched,
       },
       previous: { skipped: prev.skipped },
+      plans: planStats(plans, planned, internal),
+      home: homeStats,
     },
     stages: { seoul: [...SEOUL_STAGES], town: [...TOWN_STAGES] },
     watchlist: towns?.watchlist ?? [],
-    calendar: buildCalendar(internal, today),
+    // 이번 주 월요일부터 싣는다(홈 달력이 이번 주를 월요일부터 보여 준다)
+    calendar: buildCalendar(internal, today, { from: calendarRange(today).from }),
     feed,
     changes,
     briefs,
+    rentals: rental.rentals,
+    chances: buildChances(internal, today, notices),
+    home,
     projects,
   };
 }
@@ -369,11 +473,11 @@ export function performanceLine(stats) {
     + `competition=${stats.competition} calls=${stats.calls} errors=${errors}${stats.skipped ? ` skipped=${stats.skipped}` : ''}`;
 }
 
-// 관련 소식 한 줄(건수와 오류 종류만). 키가 없으면 skipped=no_key. 오류가 있으면 끝에 종류(kinds=…)를 붙인다.
+// 관련 소식 한 줄(건수와 오류 종류만). 키가 없으면 skipped=no_key, PR 빌드면 skipped=pull_request. carried는 이전 배포의 기사를 이은 사업 수. 오류가 있으면 끝에 종류(kinds=…)를 붙인다.
 export function newsLine(stats) {
-  if (stats.skipped) return `map news skipped=${stats.skipped}`;
+  if (stats.skipped) return `map news skipped=${stats.skipped} carried=${stats.carried}`;
   const errors = Array.isArray(stats.errors) ? stats.errors : [];
-  return `map news checked=${stats.checked} matched=${stats.matched} projects=${stats.projects} `
+  return `map news checked=${stats.checked} matched=${stats.matched} carried=${stats.carried} projects=${stats.projects} `
     + `errors=${errors.length} stopped=${stats.stopped ?? 'none'}${errors.length ? ` kinds=${errors.join(',')}` : ''}`;
 }
 
@@ -399,16 +503,24 @@ export function summaryLines(data) {
   const stages = tally(data.projects.map((project) => project.stage));
   lines.push(`map stages ${Object.entries(stages).map(([stage, count]) => `${stage}=${count}`).join(' ')}`);
   if (data.sources.news) lines.push(newsLine(data.sources.news));
+  if (data.rentals) lines.push(rentalsLine(data.rentals));
   if (data.sources.performance) lines.push(performanceLine(data.sources.performance));
+  if (data.sources.plans) lines.push(plansLine(data.sources.plans));
+  if (data.home) {
+    lines.push(chancesLine(data.chances));
+    lines.push(homeLine(data.home, data.sources.home));
+  }
   return lines;
 }
 
 export function parseArgs(argv) {
   const args = {
     out: 'site/projects.json', seoulFile: null, newtownsFile: DEFAULT_NEWTOWNS, newsFile: DEFAULT_NEWS, previousFile: null,
+    rentalsFile: DEFAULT_RENTALS, plansFile: DEFAULT_PLANS, shFile: null, noSh: false,
   };
   const keys = {
     '--out': 'out', '--seoul-file': 'seoulFile', '--newtowns': 'newtownsFile', '--news': 'newsFile', '--previous': 'previousFile',
+    '--rentals': 'rentalsFile', '--plans': 'plansFile', '--sh-file': 'shFile',
   };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
@@ -417,11 +529,20 @@ export function parseArgs(argv) {
       if (!value || value.startsWith('--')) throw new AppError('map_args');
       i += 1;
       args[keys[flag]] = value;
+    } else if (flag === '--no-sh') {
+      args.noSh = true;
     } else {
       throw new AppError('map_args');
     }
   }
+  if (args.noSh && args.shFile) throw new AppError('map_args');
   return args;
+}
+
+// SH 공고: --no-sh면 읽지 않고, --sh-file이면 받아 둔 RSS 파일, 아니면 RSS를 받는다
+export function shSource(args) {
+  if (args.noSh) return null;
+  return args.shFile ? { file: args.shFile } : {};
 }
 
 // 이전 배포 자료: --previous 파일, 없으면 MAP_PREVIOUS_URL, 없으면 배포된 주소
@@ -430,12 +551,16 @@ export function previousSource(args, env) {
   return { url: env.MAP_PREVIOUS_URL || DEFAULT_PREVIOUS_URL };
 }
 
+// 연결 실패의 원인 코드와 건수(주소·키 없음). 러너의 네트워크 문제인지 자료 쪽 문제인지 가린다
+const networkLine = () => `map network_causes ${networkCauseSummary()}`;
+
 export async function run({
   argv = [], env = process.env, fetch = globalThis.fetch, log = console.log, today, now,
 } = {}) {
   try {
     const args = parseArgs(argv);
     let storeLine = 'db=off';
+    let rentTags = null;
     const data = await buildMap({
       fetch,
       env,
@@ -444,6 +569,12 @@ export async function run({
       seoulFile: args.seoulFile,
       newtownsFile: args.newtownsFile,
       newsFile: args.newsFile,
+      rentalsFile: args.rentalsFile,
+      plansFile: args.plansFile,
+      rentals: { sh: shSource(args), api: true },
+      onRentTags: (names) => {
+        rentTags = names;
+      },
       previous: previousSource(args, env),
       onStoreLine: (line) => {
         storeLine = line;
@@ -453,9 +584,12 @@ export async function run({
     writeFileSync(args.out, `${JSON.stringify(data)}\n`);
     for (const line of summaryLines(data)) log(line);
     log(storeLine);
+    log(networkLine());
+    if (rentTags) log(`map rentals aptrent tags=${rentTags}`);
     return 0;
   } catch (error) {
     log(`map failed=${safeError(error)}`);
+    log(networkLine());
     return 1;
   }
 }

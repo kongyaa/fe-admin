@@ -1,0 +1,108 @@
+# 임대 메뉴의 큰 SH 공고 상세(직접 관리). SH RSS에는 단지·면적·보증금이 없어, 보도로 확인한 값만 공고 번호(seq)로 잇는다.
+# - 값마다 출처가 있어야 한다(보도, 서울시 보도자료). 공고문 PDF에서 옮겨 적지 않고, 확인하지 못한 값은 null로 둔다(화면은 '공고문 확인').
+# - 보증금(deposit)은 만원, 면적(area)은 전용㎡.
+# - depositCap(선택): 기관이 발표한 '보증금은 주변 전세의 몇 % 이하'(share, 0~1). 출처를 직접 읽고 확인한 공고에만 적는다. 우리 전세 비교는 이 값과 맞을 때만 보여 주고, 어긋나면 이 발표를 보여 준다.
+# - 형식이 틀리면 지도 빌드가 멈춘다(rentals_yaml, rentals_shape, rentals_field, rentals_source). 편집 방법은 docs/MAP.md '임대'.
+asOf: "2026-12-29"
+notices:
+  - seq: "315160" # 제9차 장기전세주택2(미리내집)
+    summary: 장기전세주택Ⅱ · 월세 없이 보증금만 · 87개 단지 823세대(신규 387, 재공급 436)
+    audienceText: 신혼부부·예비신혼부부
+    facts:
+      - { label: 보증금, value: 주변 전세 시세의 80% 이하(서울시 발표) }
+      - { label: 나눠 내기, value: "입주 때 70%, 나머지는 유예" }
+    conditions: >-
+      서울에 사는 무주택세대구성원 중 혼인신고 7년 이내 신혼부부 또는 예비신혼부부. 부부 모두 최근 5년간 집을 가진 적이 없어야 합니다.
+      소득·자산 기준은 공고문 14~19쪽을 확인하세요.
+    # 발표문: "이번 미리내집의 전세보증금은 주변 전세 시세의 80% 이하로 책정됐다"(회차 전체에 대한 말)
+    depositCap: { share: 0.8, by: 서울시, source: { title: 서울시 내 손안에 서울, url: "https://mediahub.seoul.go.kr/archives/2020433", date: "2026-12-21" } }
+    # 신규 공급 6개 단지(387세대)의 면적별 보증금은 서울시 발표의 표(전세금액, 천원)를 만원으로 옮긴 값. 재공급 81개 단지는 넣지 않았다
+    complexes:
+      - name: 마곡엠밸리 16단지
+        district: 강서구
+        dong: 마곡동
+        households: 240
+        units:
+          - { area: 51, deposit: 42666 }
+          - { area: 59, deposit: 48360 }
+          - { area: 84, deposit: 61932 }
+      - name: 힐스테이트 마포더퍼스트
+        district: 마포구
+        dong: 신수동
+        households: 78
+        units:
+          - { area: 44, deposit: 49686 }
+          - { area: 59, deposit: 64662 }
+          - { area: 73, deposit: 74022 }
+      - name: 오티에르 포레
+        district: 성동구
+        dong: 성수동1가
+        households: 9
+        units:
+          - { area: 49, deposit: 62258 }
+          - { area: 59, deposit: 73320 }
+      - name: 올림픽파크 서한포레스트
+        district: 강동구
+        dong: 둔촌동
+        households: 9
+        units:
+          - { area: 49, deposit: 41808 }
+      - name: 마포자이힐스테이트 라첼스
+        district: 마포구
+        dong: 공덕동
+        households: 8
+        units:
+          - { area: 59, deposit: 68094 }
+      - name: 아크로 리츠카운티
+        district: 서초구
+        dong: 방배동
+        households: 43
+        units:
+          - { area: 44, deposit: 60450 }
+    sources:
+      - { title: 서울시 내 손안에 서울, url: "https://mediahub.seoul.go.kr/archives/2020433", date: "2026-12-21" }
+      - { title: 이투데이, url: "https://www.etoday.co.kr/news/view/2663113", date: "2026-12-21" }
+      - { title: 파이낸셜뉴스, url: "https://www.fnnews.com/news/202612211002251409", date: "2026-12-21" }
+
+  - seq: "315155" # 제52차 장기전세주택
+    summary: 월세 없이 보증금만 · 최장 20년 · 1,582세대(신규 149, 재공급 1,433, 예비 포함)
+    audienceText: 서울 거주 무주택세대구성원
+    facts:
+      - { label: 보증금, value: 주변 시세의 80% 이하(신아일보 보도) }
+    conditions: >-
+      서울에 사는 성년 무주택세대구성원. 총자산 6억 6,200만 원 이하, 자동차 4,542만 원 이하. 소득 기준은 신청 면적과 맞벌이 여부에 따라 다릅니다.
+      순위마다 신청자가 모집 세대수의 500%를 넘으면 그다음 순위는 접수하지 않습니다(서울리츠3호 주택은 모집 세대수에 따라 300~500%).
+    # 보도에 나온 신규 5개 단지(149가구). 기사에는 구까지만 나온다. 이 공고의 단지별 보증금은 확인하지 못했다.
+    complexes:
+      - name: 힐스테이트 마포더퍼스트
+        district: 마포구
+        households: 80
+        units:
+          - { area: 44, deposit: null }
+          - { area: 59, deposit: null }
+          - { area: 73, deposit: null }
+      - name: 아크로 리츠카운티
+        district: 서초구
+        households: 43
+        units:
+          - { area: 44, deposit: null }
+      - name: 올림픽파크 서한포레스트
+        district: 강동구
+        households: 10
+        units:
+          - { area: 49, deposit: null }
+      - name: 오티에르 포레
+        district: 성동구
+        households: 9
+        units:
+          - { area: 49, deposit: null }
+          - { area: 59, deposit: null }
+      - name: 마포자이힐스테이트 라첼스
+        district: 마포구
+        households: 7
+        units:
+          - { area: 59, deposit: null }
+    sources:
+      # 신아일보 기사의 날짜는 확인하지 못해 비워 둔다
+      - { title: 신아일보, url: "https://www.shinailbo.co.kr/news/articleView.html?idxno=5097723", date: null }
+      - { title: 파이낸셜뉴스, url: "https://www.fnnews.com/news/202612211547168618", date: "2026-12-21" }
