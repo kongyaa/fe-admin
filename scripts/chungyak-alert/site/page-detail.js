@@ -109,7 +109,7 @@ function stepsSection(p, t) {
 
 /** 이 사업의 시세 비교와 경쟁률, 같은 구의 최근 분양. 자료가 하나도 없으면 구역을 두지 않는다 */
 function priceSection(p) {
-  const price = priceItems(state.data.home?.price, { byId: state.byId, rentals: state.rentals, today: state.today }).filter((x) => x.projectId === p.id);
+  const price = priceItems(state.data.home?.price, { byId: state.byId, rentals: state.rentals, today: state.today }).filter((x) => x.projectId === p.id && x.gap);
   const rates = cleanRates(state.data.home?.rates).filter((r) => r.projectId === p.id);
   const near = endedSales(state.projects, state.data.home?.rates, state.today).filter((e) => e.place && e.place === p.district && e.project?.id !== p.id && (e.rate || e.performance)).slice(0, 4);
   if (!price.length && !rates.length && !near.length) return null;

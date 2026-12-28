@@ -7,6 +7,7 @@ import {
   receptionStages, safeHttpUrl, textOrNull, toYm, weekdayOf,
 } from './core.js';
 import { SALE_AUDIENCE, shortNotice } from './calendar-core.js';
+import { uncheckedText } from './rent-core.js';
 
 /** '2026-12-29' → '12월 29일' */
 export const dayLabel = (ymd) => (isYmd(ymd) ? `${Number(ymd.slice(5, 7))}월 ${Number(ymd.slice(8))}일` : String(ymd ?? ''));
@@ -328,12 +329,6 @@ export function periodLabel(period) {
   return y1 === y2 ? `${y1}년 ${Number(a)}~${Number(b)}월` : `${y1}년 ${Number(a)}월~${y2}년 ${Number(b)}월`;
 }
 
-/** 발표된 상한만 있는 임대의 비율: '주변 전세의 80% 이하' → 0.2 */
-const officialRate = (text) => {
-  const m = /(\d{2})\s*%\s*이하/.exec(text ?? '');
-  return m ? (100 - Number(m[1])) / 100 : null;
-};
-
 // 지난번에 계산한 값이면 언제 계산했는지 밝힌다
 function basisText(b, today) {
   return [
@@ -346,7 +341,8 @@ function basisText(b, today) {
 /**
  * 홈의 가격 비교 줄. 근거(지역, 거래 수)가 없는 비교는 빼고, 접수가 끝난 공고(ended)도 뺀다.
  * 임대의 비율은 기관이 보증금 상한을 발표한 공고(depositCap)만 보인다(발표한 상한만 적는 줄도 마찬가지).
- * [{ saleKind, who, name, area, href, gap: '35% 낮음', width(막대에서 가격이 차지하는 비율 0~1), price, compare, basis, official, cap }] 싼 순, 발표만 있는 줄은 뒤에
+ * [{ saleKind, who, name, area, href, gap: '35% 낮음', width(막대에서 가격이 차지하는 비율 0~1), price, compare, basis, official, cap }] 싼 순.
+ * 발표만 있는 줄은 뒤에 두고 비율과 막대 없이(gap, width 는 null) 발표(official: { text, url })와 확인하지 못한 까닭(unchecked)만 적는다
  */
 export function priceItems(list, { byId = new Map(), rentals = null, ended = new Set(), today = '' } = {}) {
   const notices = new Map(entriesOf(rentals?.notices).map((n) => [n.id, n]));
@@ -372,14 +368,63 @@ export function priceItems(list, { byId = new Map(), rentals = null, ended = new
         compare: `${b.scopeLabel.trim()} ${rent ? '전세 중간값' : '주변 시세'} ${fmtManwon(x.compare)}`, basis: basisText(b, today),
       }];
     }
-    const rate = cap && official ? officialRate(official.text) : null;
-    return rate ? [{ ...base, rate, gap: `${Math.round(rate * 100)}% 이상 낮음`, width: 1 - rate, official, cap: null, compare: `${official.text}, ${official.by} 발표`, basis: null }] : [];
+    if (!cap || !official) return [];
+    const unit = notice.complexes.find((c) => c.name && name.startsWith(`${c.name}, `))?.units.find((u) => u.area === x.area);
+    return [{
+      ...base, rate: null, gap: null, width: null, official: { text: `${official.by} 발표: ${official.text}`, url: official.url }, unchecked: uncheckedText(unit), cap: null, compare: null, basis: null,
+    }];
   }).sort((a, b) => Number(Boolean(a.official)) - Number(Boolean(b.official)) || b.rate - a.rate);
 }
 
 // --- 얼마나 몰렸나 ---------------------------------------------------------------------------
 
 export const HOME_RATES_MAX = 8;
+
+/** 가격 비교의 제목. 이미 신청을 받는 공고가 하나라도 있는지로 가른다. ids: 제목 아래 줄들의 공고, events: 달력 일정 */
+export function priceHeading(ids, events, today) {
+  const open = events.some((e) => e.kind !== 'win' && ids.has(e.noticeId) && e.start <= today
+    && events.some((x) => x.kind !== 'win' && x.noticeId === e.noticeId && x.end >= today));
+  return `${open ? '신청 중이거나 앞둔 곳' : '신청을 앞둔 곳'}, 얼마나 싼가`;
+}
+
+/** 은·는을 붙인 이름: '디에이치 반포124' → '디에이치 반포124는' */
+export function withTopic(name) {
+  const last = name.replace(/\([^)]*\)\s*$/, '').trim().slice(-1);
+  const code = last.charCodeAt(0) - 0xac00;
+  const closed = code >= 0 && code <= 11171 ? code % 28 > 0 : /[013678LMNR]/i.test(last);
+  return `${name}${closed ? '은' : '는'}`;
+}
+
+// 분양 공고를 싣지 못한 까닭(home.priceLeft 의 reason). 조회에 실패했거나 추정이 흔들린 것을 거래가 없는 것처럼 적지 않는다. 모르는 값은 LEFT_OTHER
+const LEFT_SALE = {
+  no_estimate: '비교할 주변 거래가 부족해', wide_scope: '같은 동에 비교할 거래가 부족해', low_confidence: '주변 시세 추정이 확실하지 않아',
+  no_price: '분양가를 확인하지 못해', trades_failed: '실거래를 조회하지 못해', failed: '가격 자료를 조회하지 못해',
+  restricted: '시세 차익을 나누는 등 조건이 달라',
+};
+const LEFT_OTHER = '주변 시세와 비교하지 못해';
+
+/**
+ * 비교를 싣지 못한 공고 한 줄. 분양은 이름과 까닭을, 임대는 수를 적는다.
+ * left: 조건에 맞는 home.priceLeft, skipped: 이름이 없는 예전 자료의 수. 적을 것이 없으면 null
+ */
+export function leftNote(left, skipped = 0) {
+  if (!Array.isArray(left)) return skipped > 0 ? `주변 시세와 비교하지 못한 공고 ${skipped}곳은 여기에 없습니다.` : null;
+  const sales = new Map();
+  for (const x of entriesOf(left)) {
+    const name = textOrNull(x.name);
+    if (x.kind !== '분양' || !name) continue;
+    const why = LEFT_SALE[x.reason] ?? LEFT_OTHER;
+    sales.set(why, [...(sales.get(why) ?? []), shortNotice(name)]);
+  }
+  const out = [...sales].map(([why, names]) => `${names.length > 3 ? `${names.slice(0, 3).join(', ')} 외 ${names.length - 3}곳은` : withTopic(names.join(', '))} ${why} 싣지 않았습니다.`);
+  const rents = entriesOf(left).filter((x) => x.kind === '임대');
+  if (rents.length) {
+    const short = rents.every((x) => ['no_price', 'few'].includes(x.reason));
+    const who = `임대 ${rents.length}곳${out.length ? '도' : '은'}`;
+    out.push(!short ? `${who} 주변 전세와 비교하지 못해 싣지 않았습니다.` : `${who} 가격이나 거래가 ${out.length ? '부족합니다' : '부족해 싣지 않았습니다'}.`);
+  }
+  return out.join(' ') || null;
+}
 
 /** 경쟁률 값: 129.5 → '129.5 대 1' */
 export const rateLabel = (rate) => `${Number(rate.toFixed(2)).toLocaleString('ko-KR')} 대 1`;

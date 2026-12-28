@@ -734,6 +734,7 @@ a.cal-row:hover { text-decoration: underline; }
   .sched-body > a, .story-body > a.big, .cand-name > a, .gp-name > a, .ended-card > a, .far-grid a, .price-top a, .rate-name a, .plain-list a { display: inline-block; padding: 10px 0; }
   .town-grid a, .brief-foot a, .story-body .sub.block a, .price-foot a { display: inline-flex; align-items: center; min-height: 44px; }
   .skip, .rcal-bar { min-height: 44px; }
+  .rdiff { display: block; margin-left: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .spinning .spin-icon { animation: none; }

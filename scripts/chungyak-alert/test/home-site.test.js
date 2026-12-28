@@ -1,6 +1,6 @@
 // 홈, 청약 일정, 지역 화면의 순수 함수 검사(site/calendar-core.js, site/home-core.js). DOM 없이 import 되어야 한다.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 
 const app = await import('../site/app.js');
@@ -183,7 +183,10 @@ test('home news: 오늘의 소식 only with an item from today or yesterday; tit
 
 test('price rows: a basis is required, ended notices are left out, rentals need the published cap', () => {
   const cap = { share: 0.8, by: '서울시', source: { title: '서울시', url: 'https://e.com/cap', date: '2026-12-21' } };
-  const r = rentals({ id: 'with', depositCap: cap }, { id: 'without' });
+  const held = (area, over) => ({ area, deposit: 60450, jeonse: null, ...over });
+  const r = rentals({
+    id: 'with', depositCap: cap, name: '미리내집', complexes: [{ name: '아크로', units: [held(44, { jeonseHeld: { median: 69966, check: 'contradict' } }), held(59), held(73, { jeonseReason: '전월세 실거래를 조회하지 못해 비교하지 않았습니다' })] }],
+  }, { id: 'without' });
   const basis = { complexes: 6, samples: 41, period: '2026-05~2026-10', scopeLabel: '예시동', confidence: '중' };
   const sale = { kind: '분양', name: '단지', area: 84.9, noticeId: 's', projectId: 'seoul-1', price: 139000, compare: 185000, basis };
   const rent = { kind: '임대', name: '임대', noticeId: 'with', price: 61000, compare: 78000, basis: { ...basis, complexes: null, confidence: null, asOf: '2026-12-28' } };
@@ -193,11 +196,44 @@ test('price rows: a basis is required, ended notices are left out, rentals need 
   assert.deepEqual([b.gap, b.basis, b.cap.by], ['22% 낮음', '거래 41건, 2026년 5~10월, 12월 28일에 계산한 값', '서울시']);
   assert.deepEqual(run([{ ...rent, noticeId: 'without' }]), []);
   const official = { text: '주변 전세의 80% 이하', by: '서울시', url: 'https://e.com/cap' };
-  assert.equal(run([{ ...rent, compare: null, basis: null, official }])[0].gap, '20% 이상 낮음');
+  // 발표만 있는 줄: 비율과 막대가 없고, 확인한 줄 뒤에, 왜 확인하지 못했는지와 함께
+  const only = (area) => ({ ...rent, name: '아크로, 미리내집', area, compare: null, basis: null, official });
+  const mixed = run([only(44), only(59), only(73), { ...sale, price: 190000 }]);
+  assert.deepEqual(mixed.map((x) => [x.gap, x.width === null, x.official?.text ?? null, x.unchecked ?? null]), [
+    ['3% 높음', false, null, null],
+    [null, true, '서울시 발표: 주변 전세의 80% 이하', '이 사이트 계산으로는 확인하지 못했습니다'],
+    [null, true, '서울시 발표: 주변 전세의 80% 이하', '비교할 거래가 부족해 확인하지 못했습니다'],
+    [null, true, '서울시 발표: 주변 전세의 80% 이하', '실거래를 조회하지 못해 확인하지 못했습니다'],
+  ]);
+  assert.ok(!/20%|69966/.test(JSON.stringify(mixed)));
   assert.deepEqual(run([{ ...rent, noticeId: 'without', compare: null, basis: null, official }]), []);
   assert.deepEqual(run([{ ...sale, basis: { ...basis, samples: 0 } }]), []);
   assert.deepEqual(run([sale], { ended: new Set(['s']) }), []);
   assert.deepEqual(app.priceItems(undefined), []);
+});
+
+test('price heading follows the dates: nothing is called open before its first day', () => {
+  const events = [ev('a', '2027-01-04', '2027-01-06'), ev('b', '2026-12-20', '2026-12-30'), { ...ev('a', '2026-12-01'), kind: 'win' }, ev('c', '2026-12-28'), ev('c', '2026-12-31')];
+  const head = (...ids) => app.priceHeading(new Set(ids), events, TODAY);
+  assert.equal(head('a'), '신청을 앞둔 곳, 얼마나 싼가');
+  assert.equal(head('a', 'b'), '신청 중이거나 앞둔 곳, 얼마나 싼가');
+  assert.equal(head('c'), '신청 중이거나 앞둔 곳, 얼마나 싼가'); // 순위 사이의 쉬는 날
+  assert.equal(app.priceHeading(new Set(['a']), events, '2027-01-04'), '신청 중이거나 앞둔 곳, 얼마나 싼가');
+  assert.equal(head(), '신청을 앞둔 곳, 얼마나 싼가');
+  const site = readdirSync(new URL('../site/', import.meta.url)).filter((f) => /\.(js|html)$/.test(f));
+  for (const f of site) assert.equal(read(f).includes('지금 신청'), false, f);
+});
+
+test('left-out notices: 분양 by name with the true reason, 임대 as a count; old data has only the count', () => {
+  const sale = (name, reason) => ({ kind: '분양', name, reason });
+  const rent = (n, reason = 'no_price') => Array.from({ length: n }, () => ({ kind: '임대', name: 'x', reason }));
+  assert.equal(app.leftNote([sale('디에이치 반포124', 'no_estimate'), ...rent(7)]), '디에이치 반포124는 비교할 주변 거래가 부족해 싣지 않았습니다. 임대 7곳도 가격이나 거래가 부족합니다.');
+  assert.equal(app.leftNote([sale('디에이치 반포124', 'trades_failed'), ...rent(2, 'monthly')]), '디에이치 반포124는 실거래를 조회하지 못해 싣지 않았습니다. 임대 2곳도 주변 전세와 비교하지 못해 싣지 않았습니다.');
+  assert.equal(app.leftNote([sale('가', 'no_price'), sale('나', 'zzz'), sale('강', 'no_price')]), '가, 강은 분양가를 확인하지 못해 싣지 않았습니다. 나는 주변 시세와 비교하지 못해 싣지 않았습니다.');
+  assert.equal(app.leftNote([sale('가', 'low_confidence')]), '가는 주변 시세 추정이 확실하지 않아 싣지 않았습니다.');
+  assert.equal(app.leftNote(rent(3)), '임대 3곳은 가격이나 거래가 부족해 싣지 않았습니다.');
+  assert.deepEqual([app.leftNote([]), app.leftNote(null), app.leftNote(undefined, 8)], [null, null, '주변 시세와 비교하지 못한 공고 8곳은 여기에 없습니다.']);
+  assert.deepEqual(['반포124', '래미안', '아크로', 'A-10', '센텀(A3)', '포레 SK'].map(app.withTopic), ['반포124는', '래미안은', '아크로는', 'A-10은', '센텀(A3)은', '포레 SK는']);
 });
 
 test('rates: highest first, at most 8, under one applicant per home is 미달', () => {

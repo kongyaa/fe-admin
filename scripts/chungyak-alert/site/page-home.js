@@ -1,8 +1,8 @@
-// 분양 예정 지도: 홈. 오늘의 소식 한 줄, 5주 청약 일정, 지금 신청할 수 있는 곳의 가격, 최근 경쟁률만 보인다.
+// 분양 예정 지도: 홈. 오늘의 소식 한 줄, 5주 청약 일정, 신청을 앞둔 곳의 가격, 최근 경쟁률만 보인다.
 
-import { NEWS_CREDIT, linkFor } from './core.js';
+import { NEWS_CREDIT, entriesOf, linkFor } from './core.js';
 import { CAL_LANES, EVENT_LABEL, calendarWeeks, condMatches, eventDates, eventText, noticeCount } from './calendar-core.js';
-import { NEWS_STEP_MS, dayLabel, homeNews, homeRates, longDay, newsSource, priceItems, rateLabel } from './home-core.js';
+import { NEWS_STEP_MS, dayLabel, homeNews, homeRates, leftNote, longDay, newsSource, priceHeading, priceItems, rateLabel } from './home-core.js';
 import { capNote } from './rent-core.js';
 import { $, announce, condBar, extLink, h, keepFocus, navLink, pageTitle, reduceMotion, reduceQuery, section, setView, state, wideQuery } from './ui.js';
 
@@ -181,20 +181,23 @@ function renderCalendar() {
 function renderPrice() {
   const box = $('home-price');
   if (!box) return;
-  // 접수가 끝난 공고는 '지금 신청할 수 있는 곳'이 아니다
+  // 접수가 끝난 공고는 싣지 않는다
   const active = new Set(state.events.filter((e) => e.kind !== 'win' && e.end >= state.today).map((e) => e.noticeId));
   const ended = new Set(state.events.filter((e) => !active.has(e.noticeId)).map((e) => e.noticeId));
   const given = state.data.home?.price;
   const rows = priceItems(given, { byId: state.byId, rentals: state.rentals, ended, today: state.today }).filter(matches);
-  const skipped = Number(state.data.home?.priceSkipped) || 0;
-  let note = '가격과 주변 시세를 비교한 자료가 아직 없습니다. 가격은 공고문에서 확인하세요.';
-  if (rows.length) note = skipped ? `가격이나 주변 거래가 부족한 공고 ${skipped}곳은 여기에 없습니다.` : '가격이나 주변 거래가 부족한 공고는 여기에 없습니다.';
-  else if (Array.isArray(given)) note = '이 조건에서는 가격을 비교할 수 있는 공고가 없습니다.';
+  const { priceLeft, priceSkipped } = state.data.home ?? {};
+  const left = Array.isArray(priceLeft) ? entriesOf(priceLeft).filter((x) => !ended.has(x.noticeId)
+    && matches({ saleKind: x.kind, who: Array.isArray(x.audience) ? x.audience : [] })) : null;
+  const notes = [
+    rows.length ? null : Array.isArray(given) ? '이 조건에서는 가격을 비교할 수 있는 공고가 없습니다.' : '가격과 주변 시세를 비교한 자료가 아직 없습니다. 가격은 공고문에서 확인하세요.',
+    leftNote(left, Number(priceSkipped) || 0),
+  ].filter(Boolean);
   const caps = [...new Set(rows.map((r) => capNote(r.cap)).filter(Boolean))];
-  box.replaceChildren(section('price-h', '지금 신청할 수 있는 곳, 얼마나 싼가', rows.length ? '막대 전체가 주변 시세이고, 노란 칸이 싼 만큼입니다.' : null,
+  box.replaceChildren(section('price-h', priceHeading(new Set(rows.length ? rows.map((r) => r.noticeId) : state.events.filter((e) => active.has(e.noticeId) && matches(e)).map((e) => e.noticeId)), state.events, state.today), rows.some((r) => r.gap) ? '막대 전체가 주변 시세이고, 노란 칸이 싼 만큼입니다.' : null,
     caps.map((text) => h('p', { class: 'sub cap-note' }, `임대: ${text}`)),
     rows.length ? h('ul', { class: 'price-list' }, rows.map(priceRow)) : null,
-    h('p', { class: 'sub foot-note' }, note)));
+    notes.length ? h('p', { class: 'sub foot-note' }, notes.join(' ')) : null));
 }
 
 function priceRow(x) {
@@ -203,10 +206,11 @@ function priceRow(x) {
     h('div', { class: 'price-top' },
       h('span', {}, x.href ? navLink(x.href, x.name, name) : extLink(x.url, x.name, { class: 'strong' }),
         x.area ? [' ', h('span', { class: 'sub nowrap' }, `${Math.floor(x.area)}㎡`)] : null, ' ', h('span', { class: `tag k-${x.saleKind === '임대' ? 'rent' : 'sale'}` }, x.saleKind)),
-      h('b', { class: 'price-gap' }, x.gap)),
-    h('div', { class: 'price-bar', 'aria-hidden': 'true' },
-      h('span', { class: 'is-price', style: { width: `${Math.round(x.width * 1000) / 10}%` } }), x.width < 1 ? h('span', { class: 'is-gap' }) : null),
-    h('div', { class: 'price-foot' }, h('span', {}, x.price), h('span', { class: 'sub' }, x.official ? extLink(x.official.url, x.compare) : x.compare)),
+      x.gap ? h('b', { class: 'price-gap' }, x.gap) : null),
+    x.gap ? h('div', { class: 'price-bar', 'aria-hidden': 'true' },
+      h('span', { class: 'is-price', style: { width: `${Math.round(x.width * 1000) / 10}%` } }), x.width < 1 ? h('span', { class: 'is-gap' }) : null) : null,
+    h('div', { class: 'price-foot' }, h('span', {}, x.price), h('span', { class: 'sub' }, x.official ? extLink(x.official.url, x.official.text) : x.compare)),
+    x.official ? h('p', { class: 'price-basis' }, x.unchecked) : null,
     x.basis ? h('p', { class: 'price-basis' }, x.basis) : null);
 }
 

@@ -238,7 +238,8 @@ test('주변 전세 comparison: computed from the two amounts, no blank parts, r
   // 비율은 기관이 보증금 상한을 발표한 공고에만 싣는다
   const depositCap = { share: 0.8, by: '서울시', source: { title: '서울시', url: 'https://e.com/cap', date: '2026-12-21' } };
   const full = (...units) => app.rentCompare(one({ depositCap, complexes: [{ name: '마곡 16단지', units }] }));
-  const cmp = (...units) => ({ ...full(...units), official: null });
+  const cmp = (...units) => (({ lines, reason }) => ({ lines, official: null, reason }))(full(...units));
+  const bare = (...units) => app.rentCompare(one({ complexes: [{ name: '마곡 16단지', units }] }));
   assert.deepEqual(cmp({ area: 59, deposit: 48360, rent: null, jeonse: j }), {
     lines: [{
       head: '마곡 16단지 59㎡ 4억 8,360만', text: '공고 보증금이 주변 전세 중간값 6억 1,000만보다 21% 낮음',
@@ -261,11 +262,12 @@ test('주변 전세 comparison: computed from the two amounts, no blank parts, r
   assert.equal(caveat({ ...j, maxAge: 15 }), '전월세 신고 자료의 전세 계약 중 준공 15년 이내 단지만 골라 계산했습니다. 층과 정확한 준공연도는 맞추지 않았고 공공임대 전세 계약이 섞일 수 있습니다.');
   assert.equal(caveat(j), '전월세 신고 자료의 전세 계약으로 계산했습니다. 층·준공연도는 맞추지 않았고 공공임대 전세 계약이 섞일 수 있습니다.');
   // 일부 주택형만 비교했으면 못 한 것을 밝히고, 보증금을 모르는 전세 공고는 그 이유를 적는다
-  assert.equal(cmp({ area: 59, deposit: 48360, jeonse: j }, { area: 51, deposit: 42666, jeonse: null, jeonseReason: '거래 부족' }).reason, '마곡 16단지 51㎡: 거래 부족');
+  assert.deepEqual(full({ area: 59, deposit: 48360, jeonse: j }, { area: 51, deposit: 42666, jeonse: null, jeonseReason: '거래 부족' }).unchecked,
+    [{ names: '마곡 16단지 51㎡', text: '비교할 거래가 부족해 확인하지 못했습니다' }]);
   assert.equal(cmp({ area: 59, deposit: null }).reason, '단지별 보증금을 확인하지 못해 비교하지 않았습니다');
   assert.equal(app.rentCompare(one({ type: '행복주택', complexes: [{ name: 'x', units: [{ area: 59, deposit: null }] }] })).reason, null);
   for (const l of [text(66000), text(59900)]) assert.ok(!/\(\)|\[|null|undefined|NaN/.test(l.text + l.basis));
-  assert.deepEqual(cmp({ area: 59, deposit: 48360, jeonse: null, jeonseReason: '거래 부족' }, { area: 84, deposit: 1, jeonse: null, jeonseReason: '거래 부족' }), { lines: [], official: null, reason: '거래 부족' });
+  assert.deepEqual(bare({ area: 59, deposit: 48360, jeonse: null, jeonseReason: '거래 부족' }, { area: 84, deposit: 1, jeonse: null, jeonseReason: '거래 부족' }), { lines: [], official: null, unchecked: [], reason: '거래 부족' });
   assert.deepEqual(cmp({ area: 59, deposit: 48360, jeonse: null }), { lines: [], official: null, reason: null });
   assert.deepEqual(cmp({ area: 59, deposit: 48360, rent: 20, jeonse: j }).lines, []); // 월세가 있으면 전세와 견주지 않는다
   assert.deepEqual(cmp({ area: 59, deposit: 48360, jeonse: { median: 0 } }).lines, []);
@@ -286,16 +288,22 @@ test('official deposit share: shown with its source when a unit has no compariso
   const rejected = { area: 59, deposit: 48360, jeonse: null, jeonseReason: '공식 발표와 맞지 않음', jeonseHeld: { median: 49374, samples: 12, check: 'contradict' } };
   const cmp = (units, depositCap = { share: 0.8, by: '서울시', source }) => app.rentCompare(one({ depositCap, complexes: [{ name: '마곡', units }] }));
   const mixed = cmp([{ area: 84, deposit: 61932, jeonse }, rejected]);
-  assert.deepEqual([mixed.lines.map((l) => l.head), mixed.official.text, mixed.official.source.url, mixed.reason], [['마곡 84㎡ 6억 1,932만'], '공고 보증금은 주변 전세의 80% 이하(서울시 발표)', source.url, '마곡 59㎡: 공식 발표와 맞지 않음']);
+  assert.deepEqual([mixed.lines.map((l) => l.head), mixed.official.text, mixed.official.source.url, mixed.unchecked, mixed.reason],
+    [['마곡 84㎡ 6억 1,932만'], '서울시 발표: 주변 전세의 80% 이하', source.url, [{ names: '마곡 59㎡', text: '이 사이트 계산으로는 확인하지 못했습니다' }], null]);
+  // 까닭이 다르면 나눠 적고, 조회 실패를 거래 부족이라고 하지 않는다. 보증금을 모르거나 월세가 있으면 견주지 않는다
+  assert.deepEqual(cmp([rejected, { ...rejected, area: 51 }, { area: 73, deposit: 7, jeonseReason: '전월세 실거래를 조회하지 못해 비교하지 않았습니다' }, { area: 74, deposit: 7 }, { area: 75 }, { area: 76, deposit: 7, rent: 3 }]).unchecked, [
+    { names: '마곡 51·59㎡', text: '이 사이트 계산으로는 확인하지 못했습니다' }, { names: '마곡 73㎡', text: '실거래를 조회하지 못해 확인하지 못했습니다' },
+    { names: '마곡 74㎡', text: '비교할 거래가 부족해 확인하지 못했습니다' },
+  ]);
   assert.ok(!JSON.stringify(mixed).includes('49'));
   assert.equal(app.rentUnitLines(one({ complexes: [{ name: 'x', units: [rejected] }] }).complexes[0].units)[0].diff, null);
   // 공식 발표가 없어 확인하지 못한 비교: 비율과 금액 없이 한 줄만
   const plain = one({ complexes: [{ name: '마곡', units: [{ ...rejected, jeonseReason: '아직 비교하지 않습니다', jeonseHeld: { median: 60000, samples: 12, check: 'unconfirmed' } }] }] });
-  assert.deepEqual(app.rentCompare(plain), { lines: [], official: null, reason: '아직 비교하지 않습니다' });
+  assert.deepEqual(app.rentCompare(plain), { lines: [], official: null, unchecked: [], reason: '아직 비교하지 않습니다' });
   assert.ok(!JSON.stringify(plain).includes('60000'));
   // 모두 맞으면 우리 비교만, 하나도 없으면 발표만
   assert.equal(cmp([{ area: 84, deposit: 61932, jeonse }]).official, null);
-  assert.equal(cmp([{ area: 84, deposit: 61932 }]).official.text, '공고 보증금은 주변 전세의 80% 이하(서울시 발표)');
+  assert.equal(cmp([{ area: 84, deposit: 61932 }]).official.text, '서울시 발표: 주변 전세의 80% 이하');
   for (const bad of [null, 'x', { share: 0.8, by: '서울시' }, { share: 80, by: '서울시', source }, { share: 0.8, source }, { share: 0.8, by: '서울시', source: { title: 'x', url: 'javascript:alert(1)' } }]) assert.equal(cmp([rejected], bad).official, null);
 });
 

@@ -76,7 +76,8 @@ function rentComplex(c, capped) {
     const deposit = moneyOrNull(u.deposit);
     const rent = moneyOrNull(u.rent);
     const jeonse = capped ? rentJeonse(u.jeonse, deposit, rent) : null;
-    return { area: positive(u.area) ? u.area : null, deposit, rent, jeonse, reason: jeonse ? null : textOrNull(u.jeonse?.reason) ?? textOrNull(u.jeonseReason) };
+    const reason = jeonse ? null : textOrNull(u.jeonse?.reason) ?? textOrNull(u.jeonseReason);
+    return { area: positive(u.area) ? u.area : null, deposit, rent, jeonse, reason, contradicts: !jeonse && u.jeonseHeld?.check === 'contradict' };
   })
     // 마이홈(LH) 자료에는 면적이 없다. 면적도 금액도 없는 줄만 뺀다
     .filter((u) => u.area !== null || u.deposit !== null || u.rent !== null)
@@ -386,8 +387,9 @@ export function rentPlace(c) {
 }
 
 /**
- * 주변 전세와 비교 { lines: [{ head, text, basis }], official: { text, source } | null, reason }.
- * official 은 기관의 발표('공고 보증금은 주변 전세의 80% 이하(서울시 발표)'). 비교를 싣지 못한 주택형이 있을 때만 보인다.
+ * 주변 전세와 비교 { lines: [{ head, text, basis }], official: { text, source } | null, unchecked: [{ names, text }], reason }.
+ * official 은 기관의 발표('서울시 발표: 주변 전세의 80% 이하'). 비교를 싣지 못한 주택형이 있을 때만 보이고,
+ * 그 주택형은 unchecked 에 왜 확인하지 못했는지와 함께 모은다(홈의 가격 줄과 같은 말).
  * '공고 보증금이 주변 전세 중간값 6억 1,000만보다 21% 낮음', 근거는 '강서구 마곡동, 거래 12건, 2026-06~2026-11, 비교 단지 A·B'(없는 값은 뺀다).
  * 비교하지 못한 주택형이 있으면 reason 에 사유(일부만 못 했으면 어느 주택형인지도), 없으면 null
  */
@@ -406,7 +408,9 @@ export function rentCompare(n) {
       ].filter(Boolean).join(', '),
     };
   });
-  const missed = units.filter(({ u }) => !u.jeonse && u.reason);
+  const cap = n.depositCap;
+  const official = cap && units.some(({ u }) => !u.jeonse) ? { text: capText(cap), source: cap.source } : null;
+  const missed = units.filter(({ u }) => !official && !u.jeonse && u.reason);
   const reasons = [...new Set(missed.map(({ u }) => u.reason))];
   if (!reasons.length && !lines.length && /전세/.test(n.type ?? '') && units.length && units.every(({ u }) => u.deposit === null)) {
     reasons.push('단지별 보증금을 확인하지 못해 비교하지 않았습니다');
@@ -414,10 +418,35 @@ export function rentCompare(n) {
   // 일부만 비교했으면 어느 주택형을 왜 못 했는지 함께 밝힌다
   const names = missed.map(({ c, u }) => `${c.name}${u.area !== null ? ` ${areaLabel(u.area)}` : ''}`);
   const which = lines.length && names.length ? `${names.slice(0, 3).join(', ')}${names.length > 3 ? ` 외 ${names.length - 3}개` : ''}: ` : '';
-  const cap = n.depositCap;
-  const official = cap && units.some(({ u }) => !u.jeonse)
-    ? { text: `공고 보증금은 주변 전세의 ${Math.round(cap.share * 100)}% 이하(${cap.by} 발표)`, source: cap.source } : null;
-  return { lines, official, reason: reasons.length ? `${which}${reasons.join(', ')}` : null };
+  return { lines, official, unchecked: official ? uncheckedUnits(n.complexes) : [], reason: reasons.length ? `${which}${reasons.join(', ')}` : null };
+}
+
+/** 기관의 발표를 발표로 적는다: '서울시 발표: 주변 전세의 80% 이하' */
+const capText = (cap) => `${cap.by} 발표: 주변 전세의 ${Math.round(cap.share * 100)}% 이하`;
+
+/** 발표만 있고 이 사이트의 비교는 싣지 못한 주택형에 붙는 말. 계산이 발표와 어긋남, 실거래 조회 실패, 거래 부족을 가른다 */
+export function uncheckedText(unit) {
+  if (unit?.contradicts) return '이 사이트 계산으로는 확인하지 못했습니다';
+  if (/조회/.test(unit?.reason ?? '')) return '실거래를 조회하지 못해 확인하지 못했습니다';
+  return /찾지 못해/.test(unit?.reason ?? '') ? '비교할 지역을 찾지 못해 확인하지 못했습니다' : '비교할 거래가 부족해 확인하지 못했습니다';
+}
+
+// 확인하지 못한 주택형을 까닭별로 [{ names: '마곡엠밸리 16단지 51·59㎡, 오티에르 포레 59㎡', text }]. 보증금을 모르거나 월세가 있으면 견줄 수 없어 뺀다
+function uncheckedUnits(complexes) {
+  const groups = new Map();
+  for (const c of complexes) {
+    const byText = new Map();
+    for (const u of c.units) {
+      if (u.jeonse || !positive(u.deposit) || positive(u.rent)) continue;
+      const text = uncheckedText(u);
+      byText.set(text, [...(byText.get(text) ?? []), u.area]);
+    }
+    for (const [text, areas] of byText) {
+      const sizes = [...new Set(areas.filter((a) => a !== null).map((a) => Number(a.toFixed(2))))];
+      groups.set(text, [...(groups.get(text) ?? []), `${c.name}${sizes.length ? ` ${sizes.join('·')}㎡` : ''}`]);
+    }
+  }
+  return [...groups].map(([text, names]) => ({ names: `${names.slice(0, 6).join(', ')}${names.length > 6 ? ` 외 ${names.length - 6}곳` : ''}`, text }));
 }
 
 /** 임대 비율 옆의 한 문장: 확인된 것은 기관이 발표한 상한까지이고 비율은 계산한 값이라는 것 */

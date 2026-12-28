@@ -163,6 +163,7 @@ function rentDetail(n, missing) {
       h('h3', {}, '주변 전세와 비교'),
       cmp.lines.map((l) => h('p', {}, h('b', {}, l.head), h('span', {}, l.text), l.basis ? h('small', {}, l.basis) : null)),
       cmp.official ? h('p', {}, h('b', {}, cmp.official.text), h('small', {}, '출처: ', extLink(cmp.official.source.url, rentSourceLabel(cmp.official.source)))) : null,
+      cmp.unchecked.map((x) => h('p', {}, h('span', {}, x.names), h('small', {}, x.text))),
       cmp.reason ? h('p', {}, cmp.reason) : null,
       cmp.lines.length ? h('p', { class: 'rcaveat' }, capNote(n.depositCap), ' ', rentCaveat(n)) : null) : null,
     h('div', { class: 'rpart' }, h('h3', {}, '신청 조건'), h('p', { class: 'rcond' }, conditions ?? '신청 조건은 공고문을 확인하세요.')),
