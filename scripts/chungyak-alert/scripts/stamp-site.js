@@ -3,7 +3,7 @@
 // 저장소의 파일은 고치지 않고 --out 에 복사본을 만든다. 붙이지 못한 주소가 하나라도 남으면 실패한다(종료 코드 1).
 
 import { cpSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { basename, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const TAG = /<(?:script|link)\b[^>]*>/gi;
@@ -14,6 +14,9 @@ const IMPORT = /(\bfrom\s*|\bimport\s*\(?\s*)(['"])(\.{1,2}\/[^'"?#]+\.js)\2/g;
 // 따옴표 안의 .js 주소는 모두 붙인 import 여야 한다. 새 꼴의 import 를 놓치면 여기서 걸린다
 const QUOTED_JS = /(['"`])([^'"`\s]*\.js(?:\?[^'"`\s]*)?)\1/g;
 const COMMENTS = /\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm;
+
+// 따옴표 없는 주소: <script src=app.js>
+const BARE_REF = /\s(?:src|href)\s*=\s*([^"'\s>]+)/gi;
 
 /** index.html 의 스크립트·스타일 주소에 붙인다. 반환 { text, files: 가리킨 파일 이름 } */
 export function stampHtml(html, version) {
@@ -40,7 +43,7 @@ export function stampModule(code, version) {
 /** 붙이지 못한 주소 목록 */
 export function unstamped(name, text, version) {
   const found = name.endsWith('.html')
-    ? [...text.matchAll(/["']([^"'\s]+\.(?:js|css)(?:\?[^"'\s]*)?)["']/gi)].map((m) => m[1]).filter(isLocalFile)
+    ? [...text.matchAll(/["']([^"'\s]+\.(?:js|css)(?:\?[^"'\s]*)?)["']/gi), ...(text.match(TAG) ?? []).flatMap((tag) => [...tag.matchAll(BARE_REF)])].map((m) => m[1]).filter(isLocalFile)
     : [...text.replace(COMMENTS, '').matchAll(QUOTED_JS)].map((m) => m[2]);
   return found.filter((url) => !url.endsWith(`?v=${version}`));
 }
@@ -65,7 +68,13 @@ export function stampSite({ from, out, version }) {
   if (!page.files.some((f) => f.endsWith('.js')) || !page.files.some((f) => f.endsWith('.css'))) missed.push('index.html: 스크립트나 스타일 주소가 없음');
   writeFileSync(join(dest, 'index.html'), page.text);
 
-  const modules = readdirSync(dest).filter((name) => name.endsWith('.js'));
+  // 붙이는 것은 맨 위 폴더의 파일뿐이다. 아래 폴더에 스크립트나 스타일이 생기면 모르고 지나치지 않게 실패한다
+  const names = readdirSync(dest, { recursive: true }).map((name) => name.replaceAll(sep, '/'));
+  for (const name of names) if (name !== basename(name) && /\.(?:m?js|css|html)$/i.test(name)) missed.push(`${name}: 아래 폴더의 파일은 붙이지 못함`);
+  for (const name of names.filter((n) => n === basename(n) && /\.css$/i.test(n))) {
+    if (/@import\b/i.test(readFileSync(join(dest, name), 'utf8').replace(COMMENTS, ''))) missed.push(`${name}: @import 는 붙이지 못함`);
+  }
+  const modules = names.filter((name) => name === basename(name) && name.endsWith('.js'));
   let links = 0;
   for (const name of modules) {
     const { text, files } = stampModule(readFileSync(join(dest, name), 'utf8'), version);

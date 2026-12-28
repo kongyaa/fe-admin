@@ -1,4 +1,4 @@
-import { addDays } from '../util.js';
+import { addDays, safeHttpUrl } from '../util.js';
 import { reportedBy } from './plans.js';
 
 // 새 홈의 '오늘의 소식'(projects.json의 home.news). 새 소식(feed)에서 고르고, 같은 이야기(storyId)는 한 줄로 묶는다.
@@ -21,9 +21,13 @@ export function newsKind(entry) {
 }
 
 // 접수 중이거나 앞으로 접수할 공고의 접수 기간 { start, end }. 없으면 null.
-// 글로 굳히지 않고 날짜로 준다: 빌드가 며칠 멈춰도 화면이 마감 뒤에는 보이지 않게 한다
-export function receiptOf(project, today) {
-  return (project?.notices ?? []).filter((notice) => notice.end && notice.end >= today && notice.stages?.length)
+// 글로 굳히지 않고 날짜로 준다: 빌드가 며칠 멈춰도 화면이 마감 뒤에는 보이지 않게 한다.
+// 공고 소식(entry)에는 그 공고의 기간만 준다. 같은 지구의 다른 블록 접수일을 붙이지 않고, 어느 공고인지 모르면(지난 분양 이력) null
+export function receiptOf(project, today, entry = null) {
+  const own = entry && newsKind(entry) === '공고'
+    ? (notice) => entry.kind === '공고' && safeHttpUrl(notice.url) === entry.source?.url && notice.announceDate === entry.date && entry.title.endsWith(notice.name)
+    : () => true;
+  return (project?.notices ?? []).filter((notice) => notice.end && notice.end >= today && notice.stages?.length && own(notice))
     .map((notice) => ({ start: notice.stages.map((stage) => stage.start).sort()[0], end: notice.end }))
     .sort((a, b) => a.start.localeCompare(b.start))[0] ?? null;
 }
@@ -75,7 +79,7 @@ export function buildHomeNews(feed, projects, today, { seoulAsOf = null } = {}) 
         projectId: lead.projectId,
         projectName: project?.name ?? null,
         facts: projectFacts(project, { today, seoulAsOf }),
-        receipt: receiptOf(project, today),
+        receipt: receiptOf(project, today, lead),
         similar: entries.filter((entry) => entry !== lead && !urls.has(entry.source.url) && urls.add(entry.source.url)).map(article),
       },
     };

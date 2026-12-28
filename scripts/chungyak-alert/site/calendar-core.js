@@ -289,6 +289,17 @@ export function calendarWeeks(events, today, { weeks = CAL_WEEKS, maxLanes = CAL
 /** 조건에 맞는 공고 수(이 기간에 걸친 일정이 있는 공고) */
 export const noticeCount = (events, matches = () => true) => new Set(events.filter(matches).map((e) => e.noticeId)).size;
 
+/** 홈 달력 위의 글. 사회주택은 홈 달력에 넣지 않으므로, 청약 일정과 수가 다른 까닭을 같이 적는다. events 는 달력 기간의 일정 */
+export function homeCalendarNote(events, today, matches) {
+  const shown = events.filter((e) => !e.social);
+  const social = noticeCount(events.filter((e) => e.social && e.end >= today), matches);
+  return [
+    shown.length ? `공고 ${noticeCount(shown, matches)}곳.` : '이 기간에 날짜가 나온 공고가 없습니다.',
+    social ? `사회주택 ${social}곳은 청약 일정 메뉴에 있습니다.` : null,
+    shown.length ? '소득, 자산, 청약통장 조건은 공고문에서 확인하세요.' : null,
+  ].filter(Boolean).join(' ');
+}
+
 // --- 주별 목록(청약 일정) -------------------------------------------------------------
 
 /** 날짜 범위의 글: '4~7일', 달이 바뀌면 '30일~2월 2일', 하루면 '13일' */

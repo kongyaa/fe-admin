@@ -1,8 +1,8 @@
 // 분양 예정 지도: 홈. 오늘의 소식 한 줄, 5주 청약 일정, 신청을 앞둔 곳의 가격, 최근 경쟁률만 보인다.
 
 import { NEWS_CREDIT, entriesOf, linkFor } from './core.js';
-import { CAL_LANES, DEFAULT_COND, EVENT_LABEL, calendarWeeks, condMatches, eventDates, eventText, noticeCount } from './calendar-core.js';
-import { NEWS_STEP_MS, dayLabel, homeNews, homeRates, leftNote, longDay, newsSource, priceHeading, priceItems, rateLabel } from './home-core.js';
+import { CAL_LANES, DEFAULT_COND, EVENT_LABEL, calendarWeeks, condMatches, eventDates, eventText, homeCalendarNote } from './calendar-core.js';
+import { NEWS_STEP_MS, dayLabel, homeNews, homeRates, leftNote, longDay, newsSource, priceEmpty, priceHeading, priceItems, rateLabel } from './home-core.js';
 import { capNote } from './rent-core.js';
 import { $, announce, condBar, extLink, h, keepFocus, navLink, pageTitle, reduceMotion, reduceQuery, section, setView, state, wideQuery } from './ui.js';
 
@@ -156,7 +156,7 @@ function renderCalendar() {
   if (!box) return;
   const events = state.events.filter((e) => !e.social);
   const weeks = calendarWeeks(events, state.today, { matches, maxLanes: CAL_LANES });
-  const inRange = events.filter((e) => e.start <= weeks.at(-1).end && e.end >= weeks[0].start);
+  const inRange = state.events.filter((e) => e.start <= weeks.at(-1).end && e.end >= weeks[0].start);
   const wide = wideQuery.matches;
   const rest = weeks.flatMap((w) => w.days).filter((d) => d.holiday).map((d) => `${dayLabel(d.date)} ${d.holiday}`);
   box.classList.toggle('is-wide', wide);
@@ -164,8 +164,7 @@ function renderCalendar() {
     h('div', { class: 'cal-head' },
       h('h2', { id: 'cal-h' }, `앞으로 ${weeks.length}주 청약 일정`),
       h('p', { class: 'legend', 'aria-hidden': 'true' }, Object.entries(EVENT_LABEL).map(([k, label]) => h('span', {}, h('i', { class: `k-${k}` }), label)))),
-    h('div', { class: 'cond' }, condBar(), h('p', { class: 'sub' }, inRange.length
-      ? `공고 ${noticeCount(inRange, matches)}곳. 소득, 자산, 청약통장 조건은 공고문에서 확인하세요.` : '이 기간에 날짜가 나온 공고가 없습니다.')),
+    h('div', { class: 'cond' }, condBar(), h('p', { class: 'sub' }, homeCalendarNote(inRange, state.today, matches))),
     h('div', { class: 'cal' },
       h('div', { class: 'cal-dow', 'aria-hidden': 'true' }, DOW.map((x) => h('span', {}, x))),
       weeks.flatMap((w) => [
@@ -189,13 +188,14 @@ function renderPrice() {
   const { priceLeft, priceSkipped } = state.data.home ?? {};
   const left = Array.isArray(priceLeft) ? entriesOf(priceLeft).filter((x) => !ended.has(x.noticeId)
     && matches({ saleKind: x.kind, who: Array.isArray(x.audience) ? x.audience : [] })) : null;
+  const filtered = Object.entries(DEFAULT_COND).some(([k, v]) => state.cond[k] !== v);
   const notes = [
-    rows.length ? null : Array.isArray(given) ? '이 조건에서는 가격을 비교할 수 있는 공고가 없습니다.' : '가격과 주변 시세를 비교한 자료가 아직 없습니다. 가격은 공고문에서 확인하세요.',
+    rows.length ? null : priceEmpty(given, filtered),
     // 이름이 없는 예전 자료의 수는 분양과 임대를 합친 수라 조건을 걸면 맞지 않는다
-    leftNote(left, Object.entries(DEFAULT_COND).every(([k, v]) => state.cond[k] === v) ? Number(priceSkipped) || 0 : 0),
+    leftNote(left, filtered ? 0 : Number(priceSkipped) || 0),
   ].filter(Boolean);
   const caps = [...new Set(rows.map((r) => capNote(r.cap)).filter(Boolean))];
-  box.replaceChildren(section('price-h', priceHeading(new Set(rows.length ? rows.map((r) => r.noticeId) : state.events.filter((e) => active.has(e.noticeId) && matches(e)).map((e) => e.noticeId)), state.events, state.today), rows.some((r) => r.gap) ? '막대 전체가 주변 시세이고, 노란 칸이 싼 만큼입니다.' : null,
+  box.replaceChildren(section('price-h', priceHeading(new Set(rows.map((r) => r.noticeId)), state.events, state.today), rows.some((r) => r.gap) ? '막대 전체가 주변 시세이고, 노란 칸이 싼 만큼입니다.' : null,
     caps.map((text) => h('p', { class: 'sub cap-note' }, `임대: ${text}`)),
     rows.length ? h('ul', { class: 'price-list' }, rows.map(priceRow)) : null,
     notes.length ? h('p', { class: 'sub foot-note' }, notes.join(' ')) : null));
