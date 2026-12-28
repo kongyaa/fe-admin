@@ -14,8 +14,10 @@ import {
 // - 분양 성과와 홈의 시세 비교가 저장소 하나를 함께 쓴다. 단계마다 새 조회기를 감싸도 이번 실행에 정한 달은 다시 읽거나 받지 않는다.
 
 export const REFRESH_BUDGET_MS = 60000;
-export const WRITE_BUDGET_MS = 60000;
-// 읽기가 이만큼 걸리면 DB가 느린 것으로 보고 끈다(평소 몇 초)
+// 한 실행에서 DB를 읽고 쓰는 시간을 모두 합친 한도. 다 쓰면 더 읽지 않고, 남은 저장은 다음 실행으로 미룬다.
+// 한 번의 호출이 한도를 넘겨 끝나는 몫(15초)과 닫기를 더해도 작업 전체에서 DB에 쓰는 시간이 2분 안쪽이다(docs/DB.md).
+export const DB_BUDGET_MS = 80000;
+// 그중 읽기가 이만큼 걸리면 DB가 느린 것으로 보고 끈다(평소 몇 초)
 export const READ_BUDGET_MS = 30000;
 
 const scopeOf = (lawdCode, dealYm) => `${lawdCode}-${dealYm}`;
@@ -56,7 +58,7 @@ async function loadMonths(db, kind, lawdCode, months) {
  */
 export function createTradeStore({
   db, now = () => new Date(), clock = () => performance.now(),
-  refreshBudgetMs = REFRESH_BUDGET_MS, writeBudgetMs = WRITE_BUDGET_MS, readBudgetMs = READ_BUDGET_MS,
+  refreshBudgetMs = REFRESH_BUDGET_MS, dbBudgetMs = DB_BUDGET_MS, readBudgetMs = READ_BUDGET_MS,
 }) {
   const counts = { hit: 0, refreshed: 0, stale: 0, written: 0 };
   // 0이 아닐 때만 로그에 붙이는 건수: 보류한 0건, 저장하지 않은 달(다른 실행이 저장함, 되살릴 수 없음, 시간 부족)
@@ -68,6 +70,17 @@ export function createTradeStore({
   let writeError = null;
   let refreshSpent = 0;
   let readSpent = 0;
+  let writeSpent = 0;
+  const dbTimeLeft = () => readSpent + writeSpent < dbBudgetMs;
+  // 저장에 걸린 시간을 센다
+  const write = async (text, params) => {
+    const started = clock();
+    try {
+      return await db.query(text, params);
+    } finally {
+      writeSpent += clock() - started;
+    }
+  };
   let refreshLimit = refreshBudgetMs;
   // 연결이 안 된 API(종류별). 저장된 값이 있는 달은 이번 실행에서 더 묻지 않는다(단계마다 시간 초과를 다시 기다리지 않게)
   const outage = new Map();
@@ -97,7 +110,7 @@ export function createTradeStore({
 
     async function load(lawdCode, dealYms) {
       const wanted = [...new Set(dealYms)].filter((ym) => !months.has(scopeOf(lawdCode, ym)));
-      if (down || wanted.length === 0) return;
+      if (down || wanted.length === 0 || !dbTimeLeft()) return;
       const started = clock();
       try {
         const found = await loadMonths(db, kind, lawdCode, wanted);
@@ -185,10 +198,9 @@ export function createTradeStore({
 
   // 저장이 막히면(연결·권한·용량) false
   async function saveMonths() {
-    const started = clock();
     const batch = saves.splice(0);
     for (const [index, item] of batch.entries()) {
-      if (clock() - started >= writeBudgetMs) {
+      if (!dbTimeLeft()) {
         extra.unsaved += batch.length - index;
         return true;
       }
@@ -198,7 +210,7 @@ export function createTradeStore({
         writeError = 'db_row_shape';
       } else {
         try {
-          [{ result }] = await db.query(
+          [{ result }] = await write(
             `select chungyak.save_month($1::text, $2::text, $3::text, $4::text, $5::integer, $6::float8, $7::integer, $8::text) as result`,
             [item.kind, item.lawdCode, item.dealYm, json, item.parserVersion, item.startedAt, item.empty.days, item.empty.on],
           );
@@ -221,9 +233,9 @@ export function createTradeStore({
   async function saveNotes() {
     const batch = [...notes.values()];
     notes.clear();
-    if (batch.length === 0) return;
+    if (batch.length === 0 || !dbTimeLeft()) return;
     try {
-      await db.query(
+      await write(
         `insert into chungyak.fetch_ledger as l (kind, scope, last_attempt_at, last_error, empty_days, empty_on)
          select r.kind, r.scope, to_timestamp(r.at_ms / 1000), r.error, r.empty_days, r.empty_on
          from json_to_recordset($1::text::json) as r(
@@ -312,7 +324,7 @@ export function createTradeStore({
 }
 
 // 환경변수에 접속 주소가 없으면 null(DB 없이 지금과 같은 동작)
-export function openTradeStore({ env = process.env, connect, ...options } = {}) {
+export function openTradeStore({ env = process.env, connect, callTimeoutMs, ...options } = {}) {
   const config = dbConfig(env);
-  return config ? createTradeStore({ db: openDb({ ...config, ...(connect ? { connect } : {}) }), ...options }) : null;
+  return config ? createTradeStore({ db: openDb({ ...config, ...(connect ? { connect } : {}), ...(callTimeoutMs ? { callTimeoutMs } : {}) }), ...options }) : null;
 }

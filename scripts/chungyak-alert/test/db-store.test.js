@@ -256,12 +256,12 @@ test('refreshing stored months stops at the refresh budget; missing months are s
   assert.equal(store.line(), 'db=ok hit=0 refreshed=3 stale=1 written=3');
 });
 
-test('nothing is written before finish, and writing stops at the write budget', async () => {
+test('nothing is written before finish, and writing stops at the DB time budget', async () => {
   const pg = await freshDb();
   let clockMs = 0;
   const calls = [];
   const store = storeOn(pg, {
-    now: at(NOW), clock: () => clockMs, writeBudgetMs: 50, calls, fail: (text) => { if (text.includes('save_month')) clockMs += 30; return null; },
+    now: at(NOW), clock: () => clockMs, dbBudgetMs: 50, calls, fail: (text) => { if (text.includes('save_month')) clockMs += 30; return null; },
   });
   await store.wrapSale(saleClient(molitFetch(() => [itemXml()]))).getTrades('41450', ['202609', '202608', '202607', '202606']);
   assert.equal(calls.some((text) => /save_month|insert/.test(text)), false);
@@ -313,6 +313,24 @@ test('each step sets its own refresh budget', async () => {
   await store.refreshOldest([{ code: '41310', months: ['202611', '202610'] }], { budgetMs: 200 });
   assert.equal(calls.length, 3);
   await store.finish();
+});
+
+test('the DB time budget covers the whole run: reads and earlier steps count, and notes wait for the next run', async () => {
+  const pg = await freshDb();
+  let clockMs = 0;
+  const calls = [];
+  const store = storeOn(pg, { now: at(NOW), clock: () => clockMs, dbBudgetMs: 100, calls, fail: (text) => { if (/save_month|from chungyak/.test(text)) clockMs += 30; return null; } });
+  const sale = store.wrapSale(saleClient(molitFetch(({ ym }) => (ym === '202501' ? new Error('x') : [itemXml()]))));
+  await sale.getTrades('41450', ['202609']); // 읽기 30
+  await store.finish(); // 쓰기 30
+  await sale.getTrades('41450', ['202608', '202607']); // 읽기 30
+  await assert.rejects(sale.getTrades('41450', ['202501'])); // 읽기 30, 합쳐 120
+  await store.finish();
+  await store.wrapSale(saleClient(molitFetch(() => [itemXml()]))).getTrades('41310', ['202609']); // 더 읽지도 않는다
+  await store.finish();
+  assert.match(store.line(), /^db=ok hit=0 refreshed=4 stale=0 written=1 unsaved=3 /);
+  assert.equal(calls.filter((text) => text.includes('from chungyak.fetch_ledger')).length, 3);
+  assert.equal(calls.some((text) => text.includes('insert into chungyak.fetch_ledger as l')), false);
 });
 
 test('refreshes start from the month tried longest ago, so a short budget reaches every month and a failing one cannot block', async () => {

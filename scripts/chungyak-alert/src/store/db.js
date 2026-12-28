@@ -110,56 +110,78 @@ export async function connectPostgres(url, { ca = readCa() } = {}) {
       session.release();
       await sql.end({ timeout: CLOSE_TIMEOUT_S });
     },
+    // 인사 없이 소켓을 끊는다. 답이 없는 서버에 붙은 소켓은 프로세스가 끝나지 못하게 붙잡는다
+    destroy: () => sql.end({ timeout: 0 }),
   };
 }
 
-function withTimeout(promise, ms) {
+function withTimeout(promise, ms, onTimeout = () => {}) {
   let timer;
   const limit = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new AppError('db_timeout')), ms);
+    timer = setTimeout(() => {
+      onTimeout();
+      reject(new AppError('db_timeout'));
+    }, ms);
   });
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
 /**
- * 연결을 연다(실제 접속은 첫 문장에서). connect는 { query(text, params) → 행 배열, exec(text), isClosed?(), close() }를 주는 함수로,
+ * 연결을 연다(실제 접속은 첫 문장에서). connect는 { query(text, params) → 행 배열, exec(text), isClosed?(), close(), destroy?() }를 주는 함수로,
  * 테스트에서는 PGlite를 끼운다. 모든 오류는 AppError(종류)로 나온다. close는 예외를 내지 않는다.
  * 쉬는 동안 끊긴 연결은 다음 문장에서 새로 잇고 설정도 다시 건다. 문장 도중에 끊기면 그 문장은 실패한다.
+ * 시간 안에 답이 없는 연결은 어느 단계에서든(잇는 중, 설정, 문장, 닫기) 소켓까지 끊는다. 남겨 두면 일이 끝나도 프로세스가 끝나지 않는다.
  */
 export function openDb({
   url, readOnly = false, connect = connectPostgres, callTimeoutMs = CALL_TIMEOUT_MS,
 }) {
-  let ready = null;
+  // 지금 연결 { ready: 설정까지 마친 연결(Promise), raw: 이어진 드라이버 연결, dropped }
+  let link = null;
   // 연결마다 첫 문장으로 건다. 시작 매개변수로 보내면 Supabase 풀러(Supavisor)가 알리지 않고 버려 읽기 전용도 시간 제한도 걸리지 않는다
   // (github.com/supabase/supavisor/issues/1272). extra_float_digits 1은 double precision을 잃지 않는 표기(Postgres 12+ 기본값을 못 박음).
   // 쓰기 연결에서는 읽기 전용 설정을 건드리지 않는다. Supabase가 디스크가 찼을 때 켜는 보호를 되돌리지 않기 위해서다.
   const settings = `select set_config('statement_timeout', '${STATEMENT_TIMEOUT_MS}', false), set_config('extra_float_digits', '1', false)${
     readOnly ? ", set_config('default_transaction_read_only', 'on', false)" : ''}`;
-  const start = async () => {
-    const raw = await connect(url);
-    try {
+  const drop = (target) => {
+    if (link === target) link = null;
+    if (target.dropped) return;
+    target.dropped = true;
+    const { raw } = target;
+    if (raw) (async () => (raw.destroy ?? raw.close)())().catch(() => {});
+  };
+  const start = () => {
+    const target = { raw: null, dropped: false };
+    target.ready = (async () => {
+      const raw = await connect(url);
+      target.raw = raw;
+      // 잇는 사이에 이미 포기했다
+      if (target.dropped) {
+        target.dropped = false;
+        drop(target);
+        throw new AppError('db_timeout');
+      }
       await raw.query(settings, []);
-    } catch (error) {
-      Promise.resolve(raw.close()).catch(() => {});
-      throw error;
-    }
-    return raw;
+      return raw;
+    })();
+    target.ready.catch(() => drop(target));
+    return target;
   };
   const connection = async () => {
-    if (ready) {
-      const raw = await ready;
+    if (link) {
+      const current = link;
+      const raw = await current.ready;
       if (!raw.isClosed?.()) return raw;
-      Promise.resolve(raw.close()).catch(() => {});
+      drop(current);
     }
-    ready = start();
-    return ready;
+    link ??= start();
+    return link.ready;
   };
   const call = async (run) => {
     try {
       return await withTimeout((async () => {
         const raw = await connection();
         return run(raw);
-      })(), callTimeoutMs);
+      })(), callTimeoutMs, () => link && drop(link));
     } catch (error) {
       throw new AppError(dbErrorKind(error));
     }
@@ -170,11 +192,11 @@ export function openDb({
     exec: (text) => call((db) => db.exec(text)),
     // 닫은 뒤 다시 쓰면 새로 잇는다(쉬는 동안 연결을 붙잡지 않으려고 단계마다 닫는다)
     async close() {
-      const last = ready;
-      ready = null;
+      const last = link;
+      link = null;
       if (!last) return;
       try {
-        await withTimeout(last.then((raw) => raw.close()), (CLOSE_TIMEOUT_S + 1) * 1000);
+        await withTimeout(last.ready.then((raw) => raw.close()), (CLOSE_TIMEOUT_S + 1) * 1000, () => drop(last));
       } catch {
         // 잇지 못했거나 닫지 못해도 결과에는 영향이 없다
       }

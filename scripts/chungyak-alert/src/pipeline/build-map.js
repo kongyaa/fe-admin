@@ -558,7 +558,7 @@ export function previousSource(args, env) {
 const networkLine = () => `map network_causes ${networkCauseSummary()}`;
 
 export async function run({
-  argv = [], env = process.env, fetch = globalThis.fetch, log = console.log, today, now,
+  argv = [], env = process.env, fetch = globalThis.fetch, log = console.log, today, now, openStore,
 } = {}) {
   try {
     const args = parseArgs(argv);
@@ -579,6 +579,7 @@ export async function run({
         rentTags = names;
       },
       previous: previousSource(args, env),
+      openStore,
       onStoreLine: (line) => {
         storeLine = line;
       },

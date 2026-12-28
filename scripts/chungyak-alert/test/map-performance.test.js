@@ -952,8 +952,9 @@ test('site formats 분양 성과: money, discount, competition source and market
     '현재 기준 주변 신축 환산 시세 7억 6,000만 원 대비 분양가 3% 높음 (신뢰도 중, 갈매동 비교 7개 단지: a·b·c·d·e 외 2곳, 실거래 12건, 2026-05~2026-10)');
   // 저장해 둔 실거래로 잰 시점에만 받은 날을 적는다
   const stored = app.cleanPerformance({ market: { now: { estimate: 76000, confidence: '중', samples: 12, staleTrades: { months: 4, fetchedOn: '2026-12-28' } } } }).now;
-  assert.match(app.marketPointText(stored, '현재 기준'), /실거래 12건, 12월 28일에 받은 실거래\)$/);
-  assert.deepEqual([null, '', '어제', '<b>'].map(app.fetchedText), [null, null, null, null]);
+  assert.match(app.marketPointText(stored, '현재 기준', '2026-12-29'), /실거래 12건, 12월 28일에 받은 실거래\)$/);
+  assert.match(app.marketPointText(stored, '현재 기준', '2027-01-02'), /, 2026년 12월 28일에 받은 실거래\)$/);
+  assert.deepEqual([null, '', '어제', '<b>'].map((value) => app.fetchedText(value)), [null, null, null, null]);
   assert.equal(app.competitionText(app.cleanPerformance({
     competition: {
       source: '청약홈', scope: '1순위', rate: 0.5, applicants: 40, households: 80, shortfall: true,

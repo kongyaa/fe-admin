@@ -360,7 +360,7 @@ function basisText(b, today) {
   return [
     positive(b.complexes) ? `비교 단지 ${b.complexes}곳` : null,
     `거래 ${b.samples.toLocaleString('ko-KR')}건`, periodLabel(b.period), textOrNull(b.confidence) ? `신뢰도 ${b.confidence}` : null,
-    isYmd(b.asOf) && b.asOf !== today ? `${dayLabel(b.asOf)}에 계산한 값` : null, fetchedText(b.staleTrades?.fetchedOn),
+    isYmd(b.asOf) && b.asOf !== today ? `${dayLabel(b.asOf)}에 계산한 값` : null, fetchedText(b.staleTrades?.fetchedOn, today || undefined),
   ].filter(Boolean).join(', ');
 }
 

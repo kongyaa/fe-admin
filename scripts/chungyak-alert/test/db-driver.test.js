@@ -1,15 +1,20 @@
 // 실제 드라이버(postgres.js)와 저장 계층 사이의 확인. PGlite 앞에 TLS 로컬 소켓을 두고 진짜 연결로 돌린다(127.0.0.1만).
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import tls from 'node:tls';
 import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { connectPostgres, openDb } from '../src/store/db.js';
 import { readSchema } from '../src/store/migrate.js';
 import { createTradeStore } from '../src/store/trade-store.js';
 import { createMolitClient } from '../src/sources/molit.js';
 import { emptyDb, itemXml, molitFetch } from './db-helpers.js';
+import { seoulFixture } from './map-fixtures.js';
 import { createCa } from './tls-fixtures.js';
 
 const noSleep = async () => {};
@@ -44,7 +49,8 @@ const listenTls = (identity, onSecure) => listen((raw) => {
 });
 
 // 메시지 하나씩 잘라 PGlite에 넘긴다. 첫 메시지(시작)에는 종류 바이트가 없다. seen에는 받은 메시지를 글로 남긴다.
-async function serve(pg) {
+// muteOn: 이 글이 든 메시지부터 아무 답도 하지 않는다(연결은 열어 둔다).
+async function serve(pg, muteOn = null) {
   await pg.waitReady;
   const state = { connections: 0, seen: [], muted: false };
   const mine = new Set();
@@ -64,6 +70,7 @@ async function serve(pg) {
         const message = Uint8Array.from(buffer.subarray(0, size));
         buffer = buffer.subarray(size);
         started = true;
+        if (muteOn && Buffer.from(message).toString('latin1').includes(muteOn)) state.muted = true;
         if (state.muted) return;
         state.seen.push(Buffer.from(message).toString('latin1'));
         if (head && message[0] === 0x58) { // Terminate
@@ -206,6 +213,43 @@ test('a refused, silent or cut server becomes a kind and never hangs', async () 
   await assert.rejects(db.query('select 2 as two', []), { kind: 'db_connect' });
   assert.equal(server.connections, 1);
   await db.close();
+});
+
+test('a DB that stops answering never keeps the migration or the map build from exiting', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'chungyak-stall-'));
+  const caFile = join(dir, 'ca.pem');
+  writeFileSync(caFile, ca.cert);
+  writeFileSync(join(dir, 'seoul.xlsx'), seoulFixture());
+  const LIMIT_MS = 20000; // 호출 제한 1초로 도는 자식은 몇 초면 끝난다. 소켓이 남으면 영영 끝나지 않는다
+  const runChild = async (entry, muteOn) => {
+    const pg = emptyDb();
+    await pg.waitReady;
+    if (entry === 'map') await pg.exec(readSchema());
+    const { port } = await serve(pg, muteOn);
+    const child = spawn(process.execPath, [fileURLToPath(new URL('./stalled-child.js', import.meta.url)), entry, urlFor(port), caFile, dir], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { out += chunk; });
+    const timer = setTimeout(() => child.kill(), LIMIT_MS);
+    const code = await new Promise((resolve) => { child.on('close', resolve); });
+    clearTimeout(timer);
+    return { code, out };
+  };
+  try {
+    for (const muteOn of ['set_config', 'create schema']) {
+      const { code, out } = await runChild('migrate', muteOn);
+      assert.deepEqual([code, out.trim()], [1, 'migrate=failed kind=db_timeout'], muteOn);
+    }
+    for (const muteOn of ['set_config', 'fetch_ledger', 'save_month']) {
+      const { code, out } = await runChild('map', muteOn);
+      assert.equal(code, 0, `${muteOn}: ${out}`);
+      assert.match(out, /^db=down kind=db_timeout .* written=0/m, muteOn);
+      assert.match(out, /^map network_causes /m); // 마지막 로그까지 남고
+      assert.ok(JSON.parse(readFileSync(join(dir, 'projects.json'), 'utf8')).projects.length > 0); // 파일도 온전하다
+      rmSync(join(dir, 'projects.json'));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('a connection cut while idle is replaced with the same session settings before the next statement', async () => {

@@ -26,7 +26,9 @@
 - 저장된 달을 다시 받는 데는 분양 성과가 분양권 시간 예산(`market.presale.budgetMs`)의 절반, 홈이 30초까지만 쓴다. 남은 달은 저장된 값을 쓰고 다음 실행에서 받는다.
   마지막 시도가 오래된 달부터 받으므로 늘 밀리는 달은 없다.
 - 분양 성과와 홈은 저장소 하나를 함께 쓴다. 분양 성과가 읽거나 받은 달을 홈이 다시 읽거나 받지 않는다.
-- 저장은 분양 성과와 홈이 각각 끝날 때 달 단위로 통째로 바꾼다(한 번에 60초까지, 남으면 다음 실행). 그 사이에는 연결을 닫아 둔다.
+- 저장은 분양 성과와 홈이 각각 끝날 때 달 단위로 통째로 바꾼다. 그 사이에는 연결을 닫아 둔다.
+- DB를 읽고 쓰는 시간은 한 실행에 모두 합쳐 80초까지다(그중 읽기는 30초). 남은 저장은 다음 실행으로 미룬다.
+  15초 안에 답이 없는 연결은 소켓까지 끊고 DB를 끈다. 가장 느린 경우에도 빌드 95초와 닫기 6초, 마이그레이션 18초를 더해 2분 안쪽이다.
 
 로그는 `Build projects.json` 단계 끝의 한 줄(`map home ...` 다음, `map network_causes ...` 앞)이고 건수와 오류 종류만 남긴다.
 
@@ -41,7 +43,7 @@
 ## 켜기
 
 1. https://supabase.com 에 가입하고 프로젝트를 만든다. 지역은 서울(`ap-northeast-2`). 데이터베이스 비밀번호는 비밀번호 관리자에 둔다.
-2. 프로젝트 화면의 Connect에서 **Session pooler** 주소(포트 5432)를 복사한다. Direct connection은 IPv6라 GitHub Actions에서 닿지 않는다.
+2. 프로젝트 화면의 Connect에서 **Session pooler** 주소(포트 5432)를 복사하고, 주소 안의 `[YOUR-PASSWORD]`를 대괄호까지 지우고 1번의 비밀번호로 바꾼다. Direct connection은 IPv6라 GitHub Actions에서 닿지 않는다.
    Transaction pooler(6543)는 연결 설정이 유지되지 않아 받지 않는다(`db_port`).
    비밀번호에 `@ : / # %` 같은 글자가 있으면 퍼센트 인코딩한다(`@` → `%40`).
 3. 저장소 Settings > Secrets and variables > Actions에 `CHUNGYAK_DB_URL`로 등록하고 `chungyak-map`을 `main`에서 수동 실행한다.
@@ -59,6 +61,7 @@ create policy chungyak_ro_read on chungyak.fetch_ledger for select to chungyak_r
 create policy chungyak_ro_read on chungyak.trades for select to chungyak_ro using (true);
 ```
 
+두 번 실행하면 `already exists` 오류가 나는데, 이미 만들어졌다는 뜻이라 그대로 두면 된다.
 정책이 없으면 RLS 때문에 오류 없이 0행만 보인다. 마이그레이션을 다시 돌려도 이 권한과 정책은 남는다. 표를 새로 더하면 그 표에도 `grant`와 `create policy`를 실행한다.
 Project Settings의 Data API에서 `chungyak` 스키마를 노출하지 않는다.
 
@@ -75,7 +78,7 @@ Project Settings의 Data API에서 `chungyak` 스키마를 노출하지 않는�
 ## 프로젝트가 멈췄을 때
 
 무료 프로젝트는 7일 동안 활동이 적으면 멈출 수 있다(일주일쯤 전에 메일이 온다). 지도가 하루 두 번 쓰지만 보장되지는 않는다.
-멈추면 빌드는 `db=down`을 남기고 API로 계속된다. 대시보드에서 프로젝트를 골라 Resume project를 누르면 자료가 그대로 돌아온다.
+멈추면 빌드는 `db=down`을 남기고 API로 계속된다. 풀러가 거절하면 바로, 답이 없으면 마이그레이션과 빌드에서 각각 15초쯤 기다린 뒤 넘어간다. 멈춘 DB 때문에 작업이 끝나지 않는 일은 없다. 대시보드에서 프로젝트를 골라 Resume project를 누르면 자료가 그대로 돌아온다.
 되살릴 수 있는 기간이 있으니 오래 두지 않는다(https://supabase.com/docs/guides/platform/free-project-pausing). 기간이 지나도 새 프로젝트로 다시 켜면 되는 자료다.
 
 ## 끄기

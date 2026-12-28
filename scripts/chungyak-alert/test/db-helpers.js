@@ -4,6 +4,9 @@ import { PGlite } from '@electric-sql/pglite';
 import { migrate } from '../src/store/migrate.js';
 import { openDb } from '../src/store/db.js';
 import { createTradeStore } from '../src/store/trade-store.js';
+import { bodyXml } from './molit-xml.js';
+
+export { bodyXml, itemXml } from './molit-xml.js';
 
 export const WRITE_ENV = { CHUNGYAK_DB_URL: 'postgresql://writer:s3cret-pw@db.invalid:5432/postgres' };
 export const READ_ENV = { CHUNGYAK_DB_URL_RO: 'postgresql://reader:s3cret-ro@db.invalid:5432/postgres' };
@@ -50,14 +53,6 @@ export async function freshDb() {
 export const storeOn = (pg, { readOnly = false, calls, fail, ...options } = {}) => createTradeStore({
   db: openDb({ url: 'unused', readOnly, connect: connectTo(pg, { calls, fail }) }), ...options,
 });
-
-export const itemXml = (fields) => `<item>${Object.entries({
-  aptNm: '가나 1단지', umdNm: '망월동', buildYear: '2020', dealAmount: '82,500', excluUseAr: '84.9871', floor: '12',
-  dealingGbn: '중개거래', dealYear: '2026', dealMonth: '9', dealDay: '3', jibun: '12-3', aptSeq: '41450-1', landLeaseholdGbn: 'N', ...fields,
-}).map(([name, value]) => (value === null ? '' : `<${name}>${value}</${name}>`)).join('')}</item>`;
-
-export const bodyXml = (items) => '<response><header><resultCode>000</resultCode></header>'
-  + `<body><items>${items.join('')}</items><totalCount>${items.length}</totalCount></body></response>`;
 
 // respond({ kind, code, ym }) → item 배열 | Response | 던질 Error. calls에는 'sale:41450-202609' 꼴로 남긴다.
 export function molitFetch(respond, calls = []) {

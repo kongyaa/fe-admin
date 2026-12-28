@@ -458,8 +458,8 @@ export function discountLabel(rate) {
   return `${pct}% ${rate > 0 ? '낮음' : '높음'}`;
 }
 
-/** 새 실거래를 받지 못해 저장해 둔 것으로 잰 시세의 표시: '2026-12-28' → '12월 28일에 받은 실거래'. 날짜가 없으면 null */
-export const fetchedText = (ymd) => (isYmd(ymd) ? `${Number(ymd.slice(5, 7))}월 ${Number(ymd.slice(8))}일에 받은 실거래` : null);
+/** 새 실거래를 받지 못해 저장해 둔 것으로 잰 시세의 표시: '2026-12-28' → '12월 28일에 받은 실거래'. 올해(한국 시간)가 아니면 '2025년'을 앞에 붙인다. 날짜가 없으면 null */
+export const fetchedText = (ymd, today = kstYmd()) => (isYmd(ymd) ? `${ymd.slice(0, 4) === today.slice(0, 4) ? '' : `${ymd.slice(0, 4)}년 `}${Number(ymd.slice(5, 7))}월 ${Number(ymd.slice(8))}일에 받은 실거래` : null);
 
 export const areaLabel = (area) => `${Number(area.toFixed(2))}㎡`;
 
@@ -549,7 +549,7 @@ export function competitionText(c) {
  * '공고 당시 주변 신축 환산 시세 대비 29% 낮음 (신뢰도 중, 하남시 비교 3개 단지: A·B·C, 실거래 41건, 2024-09~2025-02)'
  * 숨긴 값은 '공고 당시: 사유'
  */
-export function marketPointText(point, label) {
+export function marketPointText(point, label, today = kstYmd()) {
   if (!point) return null;
   if (!point.shown) return `${label}: ${point.reason}${point.period ? ` (${point.period})` : ''}`;
   const diff = discountLabel(point.discountRate);
@@ -564,7 +564,7 @@ export function marketPointText(point, label) {
     where,
     point.samples !== null ? `실거래 ${point.samples.toLocaleString('ko-KR')}건` : null,
     point.period,
-    fetchedText(point.fetchedOn),
+    fetchedText(point.fetchedOn, today),
   ].filter(Boolean);
   return `${head} (${parts.join(', ')})`;
 }

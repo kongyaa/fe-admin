@@ -7,7 +7,7 @@ import { dbConfig, openDb } from './db.js';
 
 export const readSchema = () => readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
 
-export async function migrate({ env = process.env, log = console.log, connect } = {}) {
+export async function migrate({ env = process.env, log = console.log, ...dbOptions } = {}) {
   const config = dbConfig(env);
   if (!config) {
     log('migrate=skipped db=off');
@@ -17,7 +17,7 @@ export async function migrate({ env = process.env, log = console.log, connect } 
     log('migrate=skipped db=read_only');
     return 0;
   }
-  const db = openDb({ ...config, ...(connect ? { connect } : {}) });
+  const db = openDb({ ...config, ...dbOptions });
   try {
     await db.exec(readSchema());
     log('migrate=ok');

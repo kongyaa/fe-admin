@@ -230,7 +230,7 @@ test('price rows: a basis is required, ended notices are left out, rentals need 
   const [a, b] = run([rent, sale]);
   assert.deepEqual([a.gap, a.price, a.compare, a.basis, a.href, a.cap], ['25% 낮음', '분양가 최고 13억 9,000만 원', '예시동 주변 시세 18억 5,000만 원', '비교 단지 6곳, 거래 41건, 2026년 5~10월, 신뢰도 중', '#p=seoul-1', null]);
   assert.deepEqual([b.gap, b.basis, b.cap.by], ['22% 낮음', '거래 41건, 2026년 5~10월, 12월 28일에 계산한 값', '서울시']);
-  assert.equal(run([{ ...sale, basis: { ...basis, staleTrades: { months: 2, fetchedOn: '2026-12-28' } } }])[0].basis, '비교 단지 6곳, 거래 41건, 2026년 5~10월, 신뢰도 중, 12월 28일에 받은 실거래');
+  assert.equal(run([{ ...sale, basis: { ...basis, staleTrades: { months: 2, fetchedOn: '2026-12-28' } } }], { today: TODAY })[0].basis, '비교 단지 6곳, 거래 41건, 2026년 5~10월, 신뢰도 중, 12월 28일에 받은 실거래');
   assert.deepEqual(run([{ ...rent, noticeId: 'without' }]), []);
   const official = { text: '주변 전세의 80% 이하', by: '서울시', url: 'https://e.com/cap' };
   // 발표만 있는 줄: 비율과 막대가 없고, 확인한 줄 뒤에, 왜 확인하지 못했는지와 함께
@@ -294,7 +294,7 @@ test('rates: highest first, at most 8, under one applicant per home is 미달', 
   assert.equal(app.cleanRates([row('가', 0.78)])[0].shortfall, true);
   const priced = (extra) => app.cleanRates([{ ...row('가', 2), market: { estimate: 90000, ...extra } }])[0].market.fetchedOn;
   assert.deepEqual([priced({}), priced({ staleTrades: { months: 2, fetchedOn: '2026-12-28' } })], [null, '2026-12-28']);
-  const [, , market] = resultLines({ rate: { rate: 3, price: 64000, market: { estimate: 90000, discountRate: 0.2, scopeLabel: '하남시', period: '2026-06~2026-11', confidence: '중', fetchedOn: '2026-12-28' } } });
+  const [, , market] = resultLines({ rate: { rate: 3, price: 64000, market: { estimate: 90000, discountRate: 0.2, scopeLabel: '하남시', period: '2026-06~2026-11', confidence: '중', fetchedOn: '2026-12-28' } } }, TODAY);
   assert.deepEqual(market, ['지금 주변 시세', '9억 원 대비 분양가 20% 낮음 (하남시, 2026년 6~11월, 신뢰도 중, 12월 28일에 받은 실거래)']);
   assert.equal(app.rateLabel(77.836), '77.84 대 1');
   assert.deepEqual(app.homeRates(undefined).rows, []);

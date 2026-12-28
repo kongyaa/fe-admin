@@ -1,6 +1,6 @@
 // 분양 예정 지도: 청약 일정. 오늘 이후의 분양·임대 접수와 발표를 주별로, 그 아래 최근 끝난 분양을 보인다.
 
-import { PAGE_SIZE, discountLabel, fetchedText, fmtManwon, isTownView, linkFor, marketPointText, monthLabel } from './core.js';
+import { PAGE_SIZE, discountLabel, fetchedText, fmtManwon, isTownView, kstYmd, linkFor, marketPointText, monthLabel } from './core.js';
 import { condMatches, dayRange, noticeCount, rowMeta, scheduleWeeks } from './calendar-core.js';
 import { endedSales, periodLabel, rateLabel } from './home-core.js';
 import { rentGroups } from './rent-core.js';
@@ -41,7 +41,7 @@ export function renderScheduleBody() {
 }
 
 /** 한 단지의 결과 줄: 1순위 경쟁률, 분양가, 지금 시세. 있는 것만 */
-export function resultLines(e) {
+export function resultLines(e, today = kstYmd()) {
   const rep = e.performance?.representative ?? null;
   const area = e.rate?.area ?? rep?.area ?? null;
   const price = e.rate?.price ?? rep?.topPrice ?? null;
@@ -52,9 +52,9 @@ export function resultLines(e) {
     out.push(['1순위 경쟁률', `${e.rate.shortfall ? '미달, ' : ''}${rateLabel(e.rate.rate)}`]);
   } else if (e.performance?.competition) out.push(['경쟁률', `${[e.performance.competition.scope, rateLabel(e.performance.competition.rate)].filter(Boolean).join(' ')}${e.performance.competition.api ? '' : ' (보도)'}`]);
   if (price) out.push(['분양가 최고', `${area ? `${Math.floor(area)}㎡ ` : ''}${fmtManwon(price)}`]);
-  if (now?.shown) out.push(['지금 주변 시세', marketPointText(now, '지금').replace(/^지금 주변 신축 환산 시세 /, '')]);
+  if (now?.shown) out.push(['지금 주변 시세', marketPointText(now, '지금', today).replace(/^지금 주변 신축 환산 시세 /, '')]);
   else if (m) {
-    const basis = [m.scopeLabel, periodLabel(m.period), m.confidence ? `신뢰도 ${m.confidence}` : null, fetchedText(m.fetchedOn)].filter(Boolean).join(', ');
+    const basis = [m.scopeLabel, periodLabel(m.period), m.confidence ? `신뢰도 ${m.confidence}` : null, fetchedText(m.fetchedOn, today)].filter(Boolean).join(', ');
     out.push(['지금 주변 시세', `${fmtManwon(m.estimate)}${m.discountRate !== null ? ` 대비 분양가 ${discountLabel(m.discountRate)}` : ''}${basis ? ` (${basis})` : ''}`]);
   }
   return out;
