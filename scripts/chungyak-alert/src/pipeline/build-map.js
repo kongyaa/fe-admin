@@ -3,7 +3,7 @@ import { basename, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { collectApplyhome } from '../sources/applyhome.js';
 import {
-  AppError, decodeServiceKey, kstToday, maskServiceKey, maskValue, safeError, safeHttpUrl,
+  AppError, decodeServiceKey, kstToday, maskServiceKey, maskValue, networkCauseSummary, safeError, safeHttpUrl,
 } from '../util.js';
 import { attachPerformance, buildPerformance, performanceTargets } from './block-performance.js';
 import { blockSummary, publicBlockTotal, townBlocks } from './blocks.js';
@@ -456,6 +456,9 @@ export function previousSource(args, env) {
   return { url: env.MAP_PREVIOUS_URL || DEFAULT_PREVIOUS_URL };
 }
 
+// 연결 실패의 원인 코드와 건수(주소·키 없음). 러너의 네트워크 문제인지 자료 쪽 문제인지 가린다
+const networkLine = () => `map network_causes ${networkCauseSummary()}`;
+
 export async function run({
   argv = [], env = process.env, fetch = globalThis.fetch, log = console.log, today, now,
 } = {}) {
@@ -480,10 +483,12 @@ export async function run({
     mkdirSync(dirname(args.out), { recursive: true });
     writeFileSync(args.out, `${JSON.stringify(data)}\n`);
     for (const line of summaryLines(data)) log(line);
+    log(networkLine());
     if (rentTags) log(`map rentals aptrent tags=${rentTags}`);
     return 0;
   } catch (error) {
     log(`map failed=${safeError(error)}`);
+    log(networkLine());
     return 1;
   }
 }

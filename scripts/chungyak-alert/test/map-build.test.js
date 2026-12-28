@@ -202,7 +202,7 @@ test('run exits non-zero when the Seoul source fails', async () => {
     log: (line) => lines.push(line),
   });
   assert.equal(code, 1);
-  assert.deepEqual(lines, ['map failed=seoul_http_404']);
+  assert.deepEqual(withoutCauses(lines), ['map failed=seoul_http_404']);
 });
 
 test('invalid newtowns.yaml fails the build', async () => {
@@ -211,7 +211,7 @@ test('invalid newtowns.yaml fails the build', async () => {
   const lines = [];
   const code = await run({ argv: ['--out', join(dir, 'bad.json'), '--seoul-file', seoulFile, '--newtowns', bad, '--news', noNews], env: {}, today, log: (l) => lines.push(l) });
   assert.equal(code, 1);
-  assert.deepEqual(lines, ['map failed=newtowns_stage']);
+  assert.deepEqual(withoutCauses(lines), ['map failed=newtowns_stage']);
 });
 
 test('argument parsing', () => {
@@ -229,7 +229,7 @@ test('skipped Seoul rows are reported, and too many unknown values fail the buil
   const lines = [];
   const code = await run({ argv: ['--out', join(dir, 'drift.json'), '--seoul-file', drift, '--newtowns', townsFile, '--news', noNews], env: {}, today, log: (l) => lines.push(l) });
   assert.equal(code, 1);
-  assert.deepEqual(lines, ['map failed=seoul_values']);
+  assert.deepEqual(withoutCauses(lines), ['map failed=seoul_values']);
 
   // 대부분이 모르는 단계 값(원자료 값이 바뀐 경우)
   const unknown = {};
@@ -789,6 +789,7 @@ notices:
     sources: [{ title: 기사, url: "https://example.com/d", date: "2026-12-21" }]
 `);
 // 호출 수와 걸린 초는 자료·속도에 따라 달라 #으로 바꿔 견준다
+const withoutCauses = (lines) => lines.filter((line) => !line.startsWith('map network_causes '));
 const rentalLineOf = (lines) => lines.find((line) => line.startsWith('map rentals sh=')).replace(/ calls=\d+ sec=\d+ /, ' calls=# sec=# ');
 const rentalRun = async ({ out, fetch, env = {}, argv = [], date = rentalToday }) => {
   const lines = [];
@@ -824,6 +825,7 @@ test('rentals: SH RSS, myhome, yaml details and jeonse comparison end up in proj
   assert.equal(code, 0);
   assert.equal(rentalLineOf(lines), 'map rentals sh=2 carried=0 myhome=1 main=3 folded=0 excluded=1 jeonse=1/1 calls=# sec=# errors=0');
   assert.match(lines.at(-1), /^map rentals aptrent tags=aptNm,/);
+  assert.equal(lines.filter((line) => /^map network_causes (?:none|[\w:+,]+)$/.test(line)).length, 1);
   assert.ok(lines.every((line) => !line.includes(secret) && !line.includes(encodeURIComponent(secret)) && !line.includes('raw-body') && !line.includes('http://') && !line.includes('https://')));
   assert.ok(requested.has('getRTMSDataSvcAptRent'));
   assert.deepEqual(Object.keys(rentals), ['asOf', 'sources', 'notices', 'hanamBlocks']);
@@ -831,7 +833,7 @@ test('rentals: SH RSS, myhome, yaml details and jeonse comparison end up in proj
   assert.deepEqual(rentals.sources, {
     sh: { count: 2, carried: 0, skipped: null },
     myhome: {
-      checked: 1, count: 1, skipped: null, failed: [],
+      checked: 1, count: 1, carried: 0, skipped: null, failed: [],
     },
     jeonse: {
       complexes: 1, compared: 1, calls: 6, seconds: rentals.sources.jeonse.seconds, skipped: null, errors: [],
@@ -895,7 +897,7 @@ test('rentals: when the collector itself fails, open notices from the previous f
   });
   assert.equal(failed.rentals.sources.sh.skipped, 'rentals_failed');
   assert.deepEqual(failed.rentals.notices.map((n) => [n.id, n.carried, n.lastSeen, n.end]), [['sh-900001', true, '2026-12-28', '2027-01-15'], ['myhome-500', true, '2026-12-28', null]]);
-  assert.match(rentalsLine(failed.rentals), /carried=2 .* kinds=rentals_failed /);
+  assert.match(rentalsLine(failed.rentals), / carried=1 myhome=0 myhome_carried=1 .* kinds=rentals_failed /);
   // 다음 빌드는 정상이고 SH RSS에는 이 공고가 없다
   const next = await collectRentals({ ...common, today: '2026-12-30', previous: failed.rentals });
   assert.deepEqual(next.rentals.notices.map((n) => [n.id, n.carried, n.lastSeen, n.end]), [['sh-900001', true, '2026-12-28', '2027-01-15']]);
@@ -903,6 +905,41 @@ test('rentals: when the collector itself fails, open notices from the previous f
   for (const bad of [null, {}, { notices: 'x' }]) {
     assert.deepEqual((await collectRentals({ ...common, today: rentalToday, previous: bad, details: { notices: [null] } })).rentals.notices, []);
   }
+});
+
+test('rentals: LH notices from the previous file survive a myhome outage, only for the regions that failed', async () => {
+  const seoulRow = myhomeRow({ pblancId: '700', brtcNm: '서울특별시', signguNm: '강서구' });
+  const build = (previous, myhome) => collectRentals({
+    today: rentalToday, env: { DATA_GO_KR_KEY: secret }, previous, sleep: async () => {}, fetch: async (url) => myhome(new URL(url).searchParams.get('brtcCode')),
+  });
+  const respond = (code) => new Response(myhomeBody(code === '11' ? [seoulRow] : [myhomeRow()]));
+  const first = await build(null, respond);
+  assert.deepEqual(first.rentals.notices.map((n) => n.id).sort(), ['myhome-500', 'myhome-700']);
+  const down = () => { throw new TypeError('fetch failed', { cause: { code: 'ETIMEDOUT' } }); };
+  const outage = await build({ ...first.rentals, asOf: '2026-12-28' }, down);
+  assert.deepEqual(outage.rentals.notices.map((n) => [n.id, n.carried, n.lastSeen]).sort(), [['myhome-500', true, '2026-12-28'], ['myhome-700', true, '2026-12-28']]);
+  assert.deepEqual(outage.rentals.sources.myhome, {
+    checked: 0, count: 0, carried: 2, skipped: 'myhome_network', failed: ['서울', '하남'],
+  });
+  assert.match(rentalsLine(outage.rentals), / myhome=0 myhome_carried=2 /);
+  // 하남만 실패: 서울은 이번 자료가 기준이라 없어진 공고를 되살리지 않는다
+  const half = await build(outage.rentals, (code) => (code === '11' ? new Response(myhomeBody([])) : down()));
+  assert.deepEqual(half.rentals.notices.map((n) => [n.id, n.lastSeen]), [['myhome-500', '2026-12-28']]);
+  // 다시 확인되면 표시가 사라진다
+  assert.ok((await build(half.rentals, respond)).rentals.notices.every((n) => !('carried' in n)));
+});
+
+test('map network_causes: kinds, codes and counts only, also when the build fails', async () => {
+  const lines = [];
+  const code = await run({
+    argv: ['--no-sh', '--out', join(dir, 'causes.json')], env: {}, today: rentalToday, log: (line) => lines.push(line),
+    fetch: async (url) => { throw new TypeError(`fetch failed ${url} ${secret}`, { cause: { code: 'ENETUNREACH' } }); },
+  });
+  assert.equal(code, 1);
+  assert.equal(lines.length, 2);
+  assert.match(lines[1], /^map network_causes [\w:+,]*ENETUNREACH:\d+[\w:+,]*$/);
+  assert.ok(!lines.join().includes('http') || !lines.join().includes('://'));
+  assert.ok(!lines.join().includes(secret));
 });
 
 test('rentals: a repost that replaces a notice keeps the yaml details of the original seq', async () => {
@@ -923,7 +960,7 @@ test('rentals: an old previous file without rentals works, and a broken rentals.
   const bad = join(dir, 'bad-rentals.yaml');
   writeFileSync(bad, 'notices:\n  - seq: "1"\n');
   const broken = await rentalRun({ out: 'rental-bad.json', argv: ['--no-sh', '--rentals', bad], fetch });
-  assert.deepEqual([broken.code, broken.lines], [1, ['map failed=rentals_source']]);
+  assert.deepEqual([broken.code, withoutCauses(broken.lines)], [1, ['map failed=rentals_source']]);
   const missing = await rentalRun({ out: 'rental-missing.json', argv: ['--no-sh', '--previous', oldFile, '--rentals', join(dir, 'none.yaml')], fetch });
   assert.equal(missing.code, 0);
 });
