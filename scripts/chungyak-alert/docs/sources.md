@@ -9,7 +9,10 @@
 | 국토부 공동주택 단지 목록 (data.go.kr 15057332)과 기본 정보 (15058453) | 비교 단지의 지하철역 거리 | 공식 API, JSON | 사용. 경로와 필드명은 공식 스웨거에서 읽음, 실호출 미확인. `역 도보(분)`이 입력된 공고만 호출. 승인 전이나 실패 시 오류 메일 없이 신뢰도만 낮춤 |
 | LH 임대공고 조회 | LH 분양 공고 저장 | 공식 API, JSON | 저장과 상세 조회 코드. 판별은 상세·공급 정보가 있을 때만. 분양 공고 중 서울과 지정 지구(`lh.targetAreas`)만 남김(SETUP.md `LH 범위`). 경로와 응답 구조 실응답 미확인, 유형 값은 dry-run 로그(`lh_types`)로 일부 확인. 날짜가 없으면 알림 없음. 접수가 끝났거나, 날짜 없이 `PAN_SS`에 `마감`·`종료`가 있으면 새로 저장하지 않음 (`PAN_SS` 실제 값 미확인) |
 | LH 분양임대공고별 상세정보·공급정보 조회 | LH 분양 공고의 접수 일정, 주택형, 단지 주소, 로또 판별(아래 `LH 상세·공급 API`) | 공식 API, JSON | 사용. 블록과 필드 이름은 dry-run 구조 로그로 확인, 값 형식은 미확인(`lh_value_shapes`로 확인). 실패하거나 읽지 못하면 오류 메일 없이 예전 동작 |
-| SH 공고 | 서울 공공임대 | 미정 | v2 |
+| SH 공고 및 공지 RSS (`www.i-sh.co.kr` `rssNoticeWrite.do`) | 분양 예정 지도의 임대 메뉴: 서울 공공임대 모집공고 | 공식 RSS, EUC-KR, 키 없음. 빌드마다 한 번, 이름을 밝힌 User-Agent | 지도에 사용(`src/pipeline/rentals/sh-rss.js`). 최신 글 약 29건만 온다. 2026-12-29 받은 파일로 형식 확인. robots.txt가 Claude 수집기를 막으므로 Claude로 작업할 때는 이 주소를 부르지 않고 받아 둔 파일(`--sh-file`)을 쓴다. 공고문 PDF는 열지 않는다 |
+| 국토부 마이홈포털 공공주택 모집공고 (data.go.kr 15108420) | 임대 메뉴: LH의 서울·하남 공공임대 공고 | 공식 API, JSON(`HWSPR02/rsdtRcritNtcList`), 하루 1,000건 | 지도에 사용(`rentals/myhome.js`). 활용신청 필요(같은 `DATA_GO_KR_KEY`). 승인 전이면 `myhome_not_approved`만 남기고 계속한다. SH·GH 공고와 전용면적은 없다. 우리 키의 실호출과 하남 코드(`brtcCode=41`, `signguCode=450`)는 미확인 |
+| 국토부 아파트 전월세 실거래가 (data.go.kr 15126474) | 임대 메뉴: 공고 보증금과 주변 전세 비교 | 공식 API, XML(`RTMSDataSvcAptRent/getRTMSDataSvcAptRent`) | 지도에 사용(`rentals/jeonse.js`). 활용신청 필요(같은 키). 승인 전이면 `aptrent_not_approved`만 남기고 계속한다. 응답 태그(`aptNm`, `umdNm`, `excluUseAr`, `deposit`, `monthlyRent`, `contractType`)는 실응답 미확인, 로그의 `aptrent tags=`로 확인 |
+| 임대 공고 상세 (`data/rentals.yaml`) | 임대 메뉴: 큰 SH 공고의 단지·면적·보증금 | 직접 관리, 공고마다 출처 | 지도에 사용. 편집 방법은 `docs/MAP.md` `임대` |
 | GH 공고 | 경기 공공임대 | 미정 | v2 |
 | 서울시 정비사업 추진현황 (서울 열린데이터광장 OA-22856) | 분양 예정 지도의 서울 재개발·재건축 사업 | 파일 내려받기(xlsx), 키 없음 | 지도에 사용. 2026-11-10 실제 파일로 형식 확인. 아래 `서울시 정비사업 추진현황` 참고 |
 | 공공주택지구 목록 (`data/newtowns.yaml`) | 분양 예정 지도의 경기 공공주택지구 | 직접 관리, 값마다 출처 | 지도에 사용. 편집 방법은 `docs/MAP.md` |
