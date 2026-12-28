@@ -1553,3 +1553,11 @@ test('carried records are alert-only: no weekly mail line and no dry-run lotto o
   assert.ok(line.startsWith('dry-run lotto=0 check_needed=0 grade_lotto=0 '), line);
   assert.ok(line.includes(' urgent_candidates=1 '), line);
 });
+
+test('networkCauseCode reads the fetch cause, nested address errors and falls back to UNKNOWN', async () => {
+  const { networkCauseCode } = await import('../src/util.js');
+  assert.equal(networkCauseCode(new TypeError('fetch failed', { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } })), 'UND_ERR_CONNECT_TIMEOUT');
+  assert.equal(networkCauseCode(new TypeError('fetch failed', { cause: { errors: [{ code: 'ETIMEDOUT' }, { code: 'ENETUNREACH' }] } })), 'ETIMEDOUT+ENETUNREACH');
+  assert.equal(networkCauseCode(new TypeError('fetch failed', { cause: { code: 'see https://x' } })), 'UNKNOWN');
+  assert.equal(networkCauseCode(new Error('x')), 'UNKNOWN');
+});
