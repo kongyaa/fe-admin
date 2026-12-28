@@ -3,7 +3,7 @@ import { PLANNED, PLAN_PASSED } from './blocks.js';
 import {
   PRE_SUBSCRIPTION, blockKey, nameHasBlock, sourceOutlet,
 } from './expected-window.js';
-import { SEOUL_DISTRICTS } from './news.js';
+import { SEOUL_DISTRICTS, newsTargets } from './news.js';
 import { DATASET_URL, SEOUL_STAGES } from './seoul-redevelop.js';
 
 // 지역 브리핑: 첫 화면 지역 현황에서 서울 구나 관심 지구(watchlist)를 고르면 사업 목록 위에 보이는 짧은 글.
@@ -117,9 +117,10 @@ function latestNaver(all) {
  * 서울 구 하나의 브리핑. 사업이 없는 구는 null.
  * stats는 districtStats의 값, seoulAsOf는 서울 자료 기준 달, today는 수집일.
  * newsSearched: 네이버 검색이 성공한 사업 id(Set). null이면 이번 빌드에서 관련 소식을 모으지 않은 것이라 기사 문장과 각주를 빼고,
- * 이 구의 사업이 하나도 검색되지 않았으면 '모은 기사가 없다'고 말하지 않는다. 평가·전망 없이 수만 적는다.
+ * 이 구의 검색 대상(newsTargets, 검색 대상 사업 id Set. null이면 구의 사업 전부) 중 하나라도 이번에 검색하지 못했으면
+ * 더 새 기사가 있을 수 있어 '가장 최근'이라고도, '모은 기사가 없다'고도 말하지 않는다. 평가·전망 없이 수만 적는다.
  */
-export function districtBrief(district, stats, { seoulAsOf = null, today = null, newsSearched = null } = {}) {
+export function districtBrief(district, stats, { seoulAsOf = null, today = null, newsSearched = null, newsTargets: aimedIds = null } = {}) {
   // 검색한 사업이 하나도 없으면(빈 Set) 모으지 않은 것과 같다
   const searched = newsSearched instanceof Set && newsSearched.size > 0 ? newsSearched : null;
   const st = stats.get(district);
@@ -162,12 +163,14 @@ export function districtBrief(district, stats, { seoulAsOf = null, today = null,
   if (notice) {
     p3.push(T('최근 청약홈 공고는 '), B(notice.notice.name), T(`(${notice.project.name}, ${dayLabel(notice.notice.announceDate)})였습니다. `));
   }
-  const naver = searched ? latestNaver(st.all) : null;
+  const aimed = st.all.filter((p) => !aimedIds || aimedIds.has(p.id));
+  const complete = Boolean(searched) && aimed.length > 0 && aimed.every((p) => searched.has(p.id));
+  const naver = complete ? latestNaver(aimed) : null;
   if (naver) {
     const when = naver.item.date.slice(5).replace('-', '.');
     const meta = naver.item.outlet ? `${naver.item.outlet}, ${when}` : when;
     p3.push(T(`최근 2주 기사 중에는 ${naver.project.name} 관련 소식(${meta})이 가장 최근입니다.`));
-  } else if (searched && st.all.some((p) => searched.has(p.id))) p3.push(T('최근 2주 사이 모은 기사는 없습니다.'));
+  } else if (complete) p3.push(T('최근 2주 사이 모은 기사는 없습니다.'));
 
   const collected = /^\d{4}-\d{2}-\d{2}$/.test(String(today ?? '')) ? ` (${today.slice(5)} 수집)` : '';
   return {
@@ -494,8 +497,11 @@ export function buildBriefs({
 } = {}) {
   const out = {};
   const stats = districtStats(projects);
+  const aimed = new Set(newsTargets(projects).map((project) => project.id));
   for (const district of SEOUL_DISTRICTS) {
-    const brief = districtBrief(district, stats, { seoulAsOf, today, newsSearched });
+    const brief = districtBrief(district, stats, {
+      seoulAsOf, today, newsSearched, newsTargets: aimed,
+    });
     if (brief) out[district] = brief;
   }
   const byId = new Map(projects.map((p) => [p.id, p]));

@@ -658,7 +658,7 @@ test('buildMap attaches recent news to target projects (hub headers, 14-day cuto
     assert.equal(headers['X-NCP-APIGW-API-KEY'], 'test-secret');
   }
   assert.deepEqual(data.sources.news, {
-    checked: 4, matched: 1, projects: 4, skipped: null, errors: [], stopped: null,
+    checked: 4, matched: 1, carried: 0, projects: 4, skipped: null, errors: [], stopped: null, next: null,
   });
   const gyosan = data.projects.find((p) => p.id === 'town-hanam-gyosan');
   assert.deepEqual(gyosan.news, [
@@ -668,7 +668,7 @@ test('buildMap attaches recent news to target projects (hub headers, 14-day cuto
   // 기사가 없는 사업에는 news가 없다. 요약(description)은 어디에도 남지 않는다.
   assert.equal(data.projects.filter((p) => 'news' in p).length, 1);
   assert.equal(JSON.stringify(data).includes('요약은 저장하지 않는다'), false);
-  assert.equal(newsLineOf(summaryLines(data)), 'map news checked=4 matched=1 projects=4 errors=0 stopped=none');
+  assert.equal(newsLineOf(summaryLines(data)), 'map news checked=4 matched=1 carried=0 projects=4 errors=0 stopped=none');
 });
 
 test('buildMap skips news without both Naver keys', async () => {
@@ -679,10 +679,10 @@ test('buildMap skips news without both Naver keys', async () => {
     });
     assert.equal(calls.length, 0);
     assert.deepEqual(data.sources.news, {
-      checked: 0, matched: 0, projects: 0, skipped: 'no_key', errors: [], stopped: null,
+      checked: 0, matched: 0, carried: 0, projects: 0, skipped: 'no_key', errors: [], stopped: null, next: null,
     });
     assert.ok(data.projects.every((p) => !('news' in p)));
-    assert.equal(newsLineOf(summaryLines(data)), 'map news skipped=no_key');
+    assert.equal(newsLineOf(summaryLines(data)), 'map news skipped=no_key carried=0');
   }
 });
 
@@ -696,10 +696,10 @@ test('news failures never stop the map build', async () => {
   });
   assert.equal(partial.projects.length, 5);
   assert.deepEqual(partial.sources.news, {
-    checked: 4, matched: 1, projects: 4, skipped: null, errors: ['news_http_500'], stopped: null,
+    checked: 4, matched: 1, carried: 0, projects: 4, skipped: null, errors: ['news_http_500'], stopped: null, next: null,
   });
   assert.deepEqual(partial.projects.find((p) => p.id === 'seoul-1441').news.map((n) => n.url), ['https://www.yna.co.kr/9']);
-  assert.equal(newsLineOf(summaryLines(partial)), 'map news checked=4 matched=1 projects=4 errors=1 stopped=none kinds=news_http_500');
+  assert.equal(newsLineOf(summaryLines(partial)), 'map news checked=4 matched=1 carried=0 projects=4 errors=1 stopped=none kinds=news_http_500');
 
   // 인증 오류는 첫 사업에서 멈춘다.
   const calls = [];
@@ -710,7 +710,7 @@ test('news failures never stop the map build', async () => {
   assert.equal(calls.length, 1);
   assert.equal(denied.projects.length, 5);
   assert.deepEqual(denied.sources.news, {
-    checked: 1, matched: 0, projects: 4, skipped: null, errors: ['news_http_401'], stopped: 'news_http_401',
+    checked: 1, matched: 0, carried: 0, projects: 4, skipped: null, errors: ['news_http_401'], stopped: 'news_http_401', next: 'town-hanam-gyosan',
   });
 
   // 뉴스 단계가 통째로 던져도 지도는 만들어지고 kind만 남는다.
@@ -728,7 +728,7 @@ test('news failures never stop the map build', async () => {
     assert.equal(data.projects.length, 5);
     assert.ok(data.projects.every((p) => !('news' in p)));
     assert.deepEqual(data.sources.news, {
-      checked: 0, matched: 0, projects: 0, skipped: null, errors: [kind], stopped: null,
+      checked: 0, matched: 0, carried: 0, projects: 0, skipped: null, errors: [kind], stopped: null, next: null,
     });
   }
 });
@@ -745,7 +745,7 @@ test('run logs the news line with counts only', async () => {
     log: (line) => lines.push(line),
   });
   assert.equal(code, 0);
-  assert.equal(newsLineOf(lines), 'map news checked=4 matched=1 projects=4 errors=0 stopped=none');
+  assert.equal(newsLineOf(lines), 'map news checked=4 matched=1 carried=0 projects=4 errors=0 stopped=none');
   assert.ok(lines.every((line) => !line.includes('http') && !line.includes('test-id') && !line.includes('test-secret')));
 });
 
@@ -766,9 +766,102 @@ test('a Naver API that always times out costs a few calls and the map still buil
   assert.equal(data.projects.length, 5);
   assert.ok(data.projects.every((p) => !('news' in p)));
   assert.deepEqual(data.sources.news, {
-    checked: 2, matched: 0, projects: 4, skipped: null, errors: ['news_timeout'], stopped: 'news_timeout',
+    checked: 2, matched: 0, carried: 0, projects: 4, skipped: null, errors: ['news_timeout'], stopped: 'news_timeout', next: 'seoul-2001',
   });
-  assert.equal(newsLineOf(summaryLines(data)), 'map news checked=2 matched=0 projects=4 errors=1 stopped=news_timeout kinds=news_timeout');
+  assert.equal(newsLineOf(summaryLines(data)), 'map news checked=2 matched=0 carried=0 projects=4 errors=1 stopped=news_timeout kinds=news_timeout');
+});
+
+test('projects that were not searched keep their articles from the previous deployment, within the same 14 days', async () => {
+  const article = (n, date, extra = {}) => ({ title: `기사 ${n}`, outlet: '뉴시스', date, url: `https://www.newsis.com/${n}`, ...extra });
+  const previousFile = join(dir, 'news-previous.json');
+  const build = async ({ published, next = null, reply = () => [], env = newsEnv, date = today, news }) => {
+    writeFileSync(previousFile, JSON.stringify({ generatedAt: '2026-11-09', projects: published, sources: { news: { next } } }));
+    const calls = [];
+    const data = await buildMap({
+      fetch: newsFetch(reply, calls), env, today: date, seoulFile, newtownsFile: townsFile, newsFile: noNews, sleep: noSleep, previous: { file: previousFile }, ...(news ? { news } : {}),
+    });
+    const naver = data.feed.filter((entry) => entry.source?.provider === 'naver').map((entry) => entry.source.url).sort();
+    return {
+      data, calls, naver, stats: data.sources.news, line: newsLineOf(summaryLines(data)), of: (id) => data.projects.find((p) => p.id === id).news?.map((n) => [n.title, n.date]) ?? null,
+    };
+  };
+  const GYOSAN = 'town-hanam-gyosan';
+  const SINYEONG = 'seoul-1441';
+  const published = [
+    { id: GYOSAN, news: [article(1, '2026-11-09', { description: '요약은 저장하지 않는다' }), article(2, '2026-10-27'), article(3, '2026-10-26')] },
+    { id: SINYEONG, news: [article(4, '2026-11-08')] },
+    { id: 'seoul-gone', news: [article(5, '2026-11-08')] }, // 지금 자료에 없는 사업
+  ];
+  const kept = [['기사 1', '2026-11-09'], ['기사 2', '2026-10-27']]; // 14일 전까지
+
+  // PR 빌드는 키가 있어도 네이버를 부르지 않는다
+  const pr = await build({ published, env: { ...newsEnv, GITHUB_EVENT_NAME: 'pull_request' }, next: SINYEONG });
+  assert.deepEqual([pr.calls.length, pr.line, pr.stats.next], [0, 'map news skipped=pull_request carried=2', SINYEONG]);
+  assert.deepEqual([pr.of(GYOSAN), pr.of(SINYEONG)], [kept, [['기사 4', '2026-11-08']]]);
+  assert.deepEqual(pr.naver, ['https://www.newsis.com/1', 'https://www.newsis.com/2', 'https://www.newsis.com/4']);
+  assert.ok(!JSON.stringify(pr.data).includes('요약은 저장하지 않는다'));
+  assert.ok(!JSON.stringify(pr.data.briefs).includes('기사')); // 검색하지 않았으면 브리핑은 기사를 말하지 않는다
+  assert.equal((await build({ published, env: { ...newsEnv, GITHUB_EVENT_NAME: 'push' } })).calls.length, 4);
+
+  // 첫 호출부터 429, 단계 전체 예외
+  const limited = await build({ published, reply: () => new Response('', { status: 429 }) });
+  assert.deepEqual([limited.of(GYOSAN), limited.stats.carried, limited.stats.next], [kept, 2, GYOSAN]);
+  assert.equal(limited.line, 'map news checked=1 matched=0 carried=2 projects=4 errors=1 stopped=news_http_429 kinds=news_http_429');
+  const thrown = await build({ published, news: async () => { throw new Error('boom'); } });
+  assert.deepEqual([thrown.of(GYOSAN), thrown.stats.carried], [kept, 2]);
+
+  // 검색이 성공한 사업은 새 결과만(기사가 없으면 없는 대로), 실패한 사업만 잇는다
+  const mixed = await build({ published, reply: (query) => (query === '하남교산' ? [] : new Response('', { status: 500 })) });
+  assert.deepEqual([mixed.of(GYOSAN), mixed.of(SINYEONG), mixed.stats.carried], [null, [['기사 4', '2026-11-08']], 1]);
+
+  // 이은 것을 또 이어도 기사 날짜로 센다: 11-09 기사는 11-23까지
+  const again = (date, from) => build({ published: from, date, env: { GITHUB_EVENT_NAME: 'pull_request' } });
+  const last = await again('2026-11-23', pr.data.projects);
+  assert.deepEqual([last.of(GYOSAN), last.of(SINYEONG)], [[['기사 1', '2026-11-09']], null]);
+  assert.equal((await again('2026-11-24', last.data.projects)).stats.carried, 0);
+
+  // 이전 파일의 이상한 값
+  const junk = await build({
+    published: [
+      { id: GYOSAN, news: [null, 'x', 3, {}, article(1, '2026-11-11'), article(2, '2026-02-30'), article(3, null), article(4, '2026-11-09T00:00:00Z'), article(5, '2026-11-09', { url: 'javascript:alert(1)' }),
+        article(6, '2026-11-09', { title: ' ' }), article(7, '2026-11-09', { title: { a: 1 } }), article(8, '2026-11-09', { title: 'x'.repeat(301) }), article(9, '2026-11-09', { outlet: { a: 1 }, extra: '남기지 않는다' })] },
+      { id: SINYEONG, news: 'x' }, { id: 'seoul-2001', news: { length: 1 } },
+    ],
+    env: {},
+    next: { a: 1 },
+  });
+  assert.deepEqual(junk.data.projects.find((p) => p.id === GYOSAN).news, [{ title: '기사 9', outlet: null, date: '2026-11-09', url: 'https://www.newsis.com/9' }]);
+  assert.deepEqual([junk.stats.carried, junk.stats.next], [1, null]);
+});
+
+test('a run that stopped part way continues from there next time', async () => {
+  const previousFile = join(dir, 'news-next.json');
+  let next = null;
+  const round = async (limit) => {
+    writeFileSync(previousFile, JSON.stringify({ generatedAt: '2026-11-09', projects: [], sources: { news: { next } } }));
+    const calls = [];
+    const queries = () => [...new Set(calls.map((call) => call.query))];
+    const data = await buildMap({
+      fetch: newsFetch(() => (queries().length > limit ? new Response('', { status: 429 }) : []), calls),
+      env: newsEnv, today, seoulFile, newtownsFile: townsFile, newsFile: noNews, sleep: noSleep, previous: { file: previousFile },
+    });
+    ({ next } = data.sources.news);
+    return queries().slice(0, limit);
+  };
+  const [a, b] = [await round(2), await round(2)];
+  assert.equal(new Set([...a, ...b]).size, 4); // 두 번에 네 곳을 모두 검색한다
+  assert.equal(next, 'town-hanam-gyosan');
+  assert.deepEqual((await round(9))[0], '하남교산');
+  assert.equal(next, null);
+  next = 'seoul-gone'; // 없어진 사업이면 처음부터
+  assert.deepEqual((await round(9))[0], '하남교산');
+});
+
+test('the workflow gives pull requests no Naver keys', () => {
+  const workflow = readFileSync(new URL('../../../.github/workflows/chungyak-map.yml', import.meta.url), 'utf8');
+  const lines = workflow.split('\n').filter((line) => /secrets\.NAVER_/.test(line));
+  assert.equal(lines.length, 2);
+  for (const line of lines) assert.match(line, /github\.event_name != 'pull_request' && secrets\.NAVER_CLIENT_(?:ID|SECRET) \|\| ''/);
 });
 
 // 임대 메뉴(rentals)
