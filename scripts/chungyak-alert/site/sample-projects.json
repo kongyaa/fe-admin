@@ -107,7 +107,7 @@
     "from": "2027-05",
     "to": "2027-05"
    },
-   "windowBasis": "보도된 분양 계획: 2027년 5월 (예시일보 2026-11-09)",
+   "windowBasis": "알려진 계획: 2027년 5월 분양(예시일보 2026-11-09 보도). 건설사 계획이라 늦어질 수 있습니다",
    "windowStatus": "estimated",
    "notices": [],
    "live": false,
@@ -130,7 +130,7 @@
     "url": "https://example.com/plan",
     "late": false
    },
-   "windowRule": "reported-plan"
+   "windowRule": "reported"
   },
   {
    "id": "seoul-90003",
@@ -161,7 +161,7 @@
     "from": "2027-07",
     "to": "2027-12"
    },
-   "windowBasis": "보도된 분양 계획: 2027년 하반기 (예시일보 2026-10-28)",
+   "windowBasis": "알려진 계획: 2027년 하반기 분양(예시일보 2026-10-28 보도). 건설사 계획이라 늦어질 수 있습니다",
    "windowStatus": "estimated",
    "notices": [],
    "live": false,
@@ -184,7 +184,7 @@
     "url": "https://example.com/plan",
     "late": false
    },
-   "windowRule": "reported-plan"
+   "windowRule": "reported"
   },
   {
    "id": "seoul-90004",
@@ -510,7 +510,7 @@
     "from": "2025-06",
     "to": "2026-06"
    },
-   "windowBasis": "청약홈 공고가 이미 있었습니다(2026-04-14)",
+   "windowBasis": "2026년 4월에 분양했습니다(예시 서초K 아파트, 예시일보 2026-04-15 보도)",
    "windowStatus": "announced",
    "notices": [
     {
@@ -1870,6 +1870,7 @@
  "calendar": [
   {
    "date": "2026-11-10",
+   "noticeId": "2026000472-2026000472",
    "projectId": "town-guri-galmae-station",
    "block": "B-1",
    "label": "1순위",
@@ -1879,6 +1880,7 @@
   },
   {
    "date": "2026-11-11",
+   "noticeId": "2026000472-2026000472",
    "projectId": "town-guri-galmae-station",
    "block": "B-1",
    "label": "2순위",
@@ -1888,6 +1890,7 @@
   },
   {
    "date": "2026-11-16",
+   "noticeId": "sample-2026000001",
    "projectId": "seoul-90005",
    "block": null,
    "label": "특별공급",
@@ -1897,6 +1900,7 @@
   },
   {
    "date": "2026-11-17",
+   "noticeId": "sample-2026000001",
    "projectId": "seoul-90005",
    "block": null,
    "label": "1순위",
@@ -1906,6 +1910,7 @@
   },
   {
    "date": "2026-11-17",
+   "noticeId": "2026000472-2026000472",
    "projectId": "town-guri-galmae-station",
    "block": "B-1",
    "label": "당첨자 발표",
@@ -1915,6 +1920,7 @@
   },
   {
    "date": "2026-11-18",
+   "noticeId": "sample-2026000001",
    "projectId": "seoul-90005",
    "block": null,
    "label": "1순위",
@@ -1924,6 +1930,7 @@
   },
   {
    "date": "2026-11-19",
+   "noticeId": "sample-2026000001",
    "projectId": "seoul-90005",
    "block": null,
    "label": "2순위",
@@ -1933,6 +1940,7 @@
   },
   {
    "date": "2026-11-26",
+   "noticeId": "sample-2026000001",
    "projectId": "seoul-90005",
    "block": null,
    "label": "당첨자 발표",
@@ -2897,7 +2905,16 @@
      }
     ],
     "start": "2026-11-16",
-    "end": "2026-11-18"
+    "end": "2026-11-18",
+    "depositCap": {
+     "share": 0.8,
+     "by": "서울시",
+     "source": {
+      "title": "예시 발표",
+      "url": "https://example.com/cap",
+      "date": "2026-11-02"
+     }
+    }
    },
    {
     "agency": "SH",
@@ -3286,7 +3303,7 @@
     "url": "https://data.seoul.go.kr/dataList/OA-22856/F/1/datasetView.do",
     "projectId": "seoul-90003",
     "projectName": "예시 송파C",
-    "facts": "송파구, 2,100세대, 착공(2026-06 기준), 2027년 하반기 분양 계획(예시일보 보도)",
+    "facts": "송파구, 2,100세대, 착공(2026년 6월 기준), 2027년 하반기 분양 계획(예시일보 보도)",
     "similar": []
    },
    {
@@ -3298,7 +3315,7 @@
     "url": "https://example.com/news/1",
     "projectId": "seoul-90002",
     "projectName": "예시 동대문B",
-    "facts": "동대문구, 980세대, 이주(2026-06 기준), 2027년 5월 분양 계획(예시일보 보도)",
+    "facts": "동대문구, 980세대, 이주(2026년 6월 기준), 2027년 5월 분양 계획(예시일보 보도)",
     "similar": [
      {
       "title": "예시 기사: 동대문B 내년 5월 분양 추진…266가구",
@@ -3335,7 +3352,7 @@
     "url": "https://example.com/news/5",
     "projectId": "seoul-90001",
     "projectName": "예시 성동A",
-    "facts": "성동구, 1,200세대, 관리처분인가(2026-06 기준)",
+    "facts": "성동구, 1,200세대, 관리처분인가(2026년 6월 기준)",
     "similar": []
    }
   ],
@@ -3356,7 +3373,14 @@
      "complexes": 6,
      "samples": 41,
      "period": "2026-05~2026-10",
-     "confidence": "중"
+     "confidence": "중",
+     "names": [
+      "예시 1단지",
+      "예시 2단지",
+      "예시 3단지",
+      "예시 4단지",
+      "예시 5단지"
+     ]
     },
     "audience": [
      "신혼부부",
@@ -3381,7 +3405,12 @@
      "complexes": 3,
      "samples": 24,
      "period": "2026-05~2026-10",
-     "confidence": null
+     "confidence": null,
+     "names": [
+      "예시 1단지",
+      "예시 2단지",
+      "예시 3단지"
+     ]
     },
     "audience": [
      "신혼부부"
@@ -3425,7 +3454,14 @@
      "complexes": 5,
      "samples": 33,
      "period": "2026-05~2026-10",
-     "confidence": "상"
+     "confidence": "상",
+     "names": [
+      "예시 1단지",
+      "예시 2단지",
+      "예시 3단지",
+      "예시 4단지",
+      "예시 5단지"
+     ]
     },
     "audience": [
      "신혼부부",
