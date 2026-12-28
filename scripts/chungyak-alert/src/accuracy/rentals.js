@@ -1,5 +1,5 @@
 import { audienceOf } from '../pipeline/rentals/classify.js';
-import { REASONS } from '../pipeline/rentals/jeonse.js';
+import { REASONS, agreesWithCap } from '../pipeline/rentals/jeonse.js';
 import { isDay } from './history.js';
 import { createPart, listOf, objectsOf, won } from './part.js';
 
@@ -35,9 +35,9 @@ export function checkDeposits(site) {
         } else if (!(ours?.median > 0) || !(unit.deposit > 0)) skip('발표는 있으나 우리 비교값이 없음(거래 부족이나 조회 실패)');
         else {
           compared.add(notice);
+          // 판정은 지도가 싣고 숨기는 기준과 같은 함수로 한다
           const least = unit.deposit / share;
-          // 중간값은 만원 단위로 반올림되어 있다
-          check(ours.median + 0.5 >= least, `${label}: 우리 중간값 ${won(ours.median)}, 발표대로면 ${won(least)} 이상`
+          check(agreesWithCap(notice.depositCap, unit.deposit, ours.median), `${label}: 우리 중간값 ${won(ours.median)}, 발표대로면 ${won(least)} 이상`
             + ` (보증금 ${won(unit.deposit)}, ${ours.scopeLabel ?? '범위 모름'} 거래 ${ours.samples ?? '?'}건)`);
         }
       }
@@ -56,7 +56,7 @@ export function checkDeposits(site) {
 }
 
 export function checkDates(site) {
-  const { check, finish } = createPart('dates', '임대 공고의 접수 날짜를 읽음');
+  const { check, finish } = createPart('dates', '임대 공고의 접수 날짜', 'coverage');
   const notices = noticesOf(site);
   if (!notices) return finish({ missing: NO_RENTALS });
   for (const notice of notices) {
@@ -65,11 +65,11 @@ export function checkDates(site) {
     const why = notice.correction ? '정정 글로 기간이 지워짐' : '기간을 읽지 못함';
     check(periods.length > 0 && !wrong, `${nameOf(notice)}: ${periods.length ? '날짜의 앞뒤가 맞지 않음' : why}`);
   }
-  return finish({ notes: ['읽은 비율입니다. 읽은 날짜가 공고문과 같은지는 이 점검으로 알 수 없습니다.'] });
+  return finish();
 }
 
 export function checkAudienceKnown(site) {
-  const { check, finish } = createPart('audience', '임대 공고의 신청 대상을 앎');
+  const { check, finish } = createPart('audience', '임대 공고의 신청 대상', 'coverage');
   const notices = noticesOf(site);
   if (!notices) return finish({ missing: NO_RENTALS });
   for (const notice of notices) check(listOf(notice.audience).length > 0, `${nameOf(notice)}: 대상을 알 수 없음(${notice.type ?? '유형 모름'})`);

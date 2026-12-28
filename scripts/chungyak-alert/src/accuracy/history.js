@@ -1,7 +1,7 @@
 import { AppError, addDays, normalizeDate } from '../util.js';
 
 // 정확도 점검의 기록: 주마다의 결과, 아직 맞춰 보지 못한 예측, 맞춰 본 결과.
-// 예측(open)은 답이 나올 때까지 나이와 상관없이 이어 가고, 주별 결과와 맞춰 본 결과(cases)는 60주까지만 둔다.
+// 예측(open)은 답이 나올 때까지 나이와 상관없이 이어 가고(사이트에서 8주 넘게 사라진 것만 까닭을 적고 닫는다), 주별 결과와 맞춰 본 결과(cases)는 60주까지만 둔다.
 // 공개 저장소의 아티팩트로 남으므로 공개된 이름과 숫자만 담는다.
 
 export const HISTORY_SCHEMA = 1;
@@ -10,6 +10,8 @@ export const MAX_WEEKS = 60;
 export const MAIN_ORIGIN = 'main';
 export const PREVIEW_ORIGIN = 'preview';
 
+const emptySection = () => ({ open: {}, done: {}, cases: [] });
+
 export function emptyHistory(today, origin = PREVIEW_ORIGIN) {
   return {
     schema: HISTORY_SCHEMA,
@@ -17,8 +19,7 @@ export function emptyHistory(today, origin = PREVIEW_ORIGIN) {
     startedAt: today,
     updatedAt: null,
     weeks: [],
-    prices: { open: {}, done: {}, cases: [] },
-    windows: { open: {}, done: {}, cases: [] },
+    ...Object.fromEntries(Object.keys(SECTIONS).map((key) => [key, emptySection()])),
   };
 }
 
@@ -29,14 +30,29 @@ const isMonth = (value) => typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$
 const isEntry = (entry) => isObject(entry) && isDay(entry.since) && isDay(entry.until)
   && (entry.far === true || (isMonth(entry.from) && isMonth(entry.to)));
 
-const VALID = {
-  week: (week) => isObject(week) && isDay(week.date) && isObject(week.parts) && Object.values(week.parts).every(isObject),
-  openPrice: (item) => isObject(item) && item.estimate > 0 && item.area > 0 && isDay(item.asOf),
-  openWindow: (item) => isObject(item) && Array.isArray(item.known) && Array.isArray(item.entries) && item.entries.length > 0 && item.entries.every(isEntry),
-  done: (item) => isObject(item) && isDay(item.at),
-  priceCase: (item) => isObject(item) && isDay(item.recordedAt) && (Number.isFinite(item.error) || typeof item.reason === 'string'),
-  windowCase: (item) => isObject(item) && isDay(item.recordedAt)
-    && (typeof item.reason === 'string' || (typeof item.inside === 'boolean' && Number.isFinite(item.missMonths))),
+const isWeek = (week) => isObject(week) && isDay(week.date) && isObject(week.parts) && Object.values(week.parts).every(isObject);
+const isDone = (item) => isObject(item) && isDay(item.at);
+const isCase = (item, answered) => isObject(item) && isDay(item.recordedAt) && (typeof item.reason === 'string' || answered(item));
+const isChance = (item) => typeof item.key === 'string' && item.p >= 0 && item.p <= 1;
+
+const PRICE = {
+  open: (item) => isObject(item) && item.estimate > 0 && item.area > 0 && isDay(item.asOf) && isDay(item.lastSeen),
+  answered: (item) => Number.isFinite(item.error),
+};
+const WINDOW = {
+  open: (item) => isObject(item) && isDay(item.lastSeen) && Array.isArray(item.known) && Array.isArray(item.entries) && item.entries.length > 0 && item.entries.every(isEntry),
+  answered: (item) => Number.isFinite(item.missMonths) && (item.far === true || typeof item.inside === 'boolean'),
+};
+// 기록의 부분들과 각 항목의 꼴. 모두 { open, done, cases }다
+const SECTIONS = {
+  prices: PRICE,
+  noticePrices: PRICE,
+  windows: WINDOW,
+  plans: WINDOW,
+  chances: {
+    open: (item) => isObject(item) && isChance(item) && [item.since, item.due, item.lastSeen].every(isDay) && (item.hit === null || isDay(item.hit)),
+    answered: (item) => isChance(item) && typeof item.hit === 'boolean',
+  },
 };
 
 /**
@@ -46,8 +62,7 @@ const VALID = {
 export function checkHistory(data) {
   if (!isObject(data)) throw new AppError('history_shape');
   if (data.schema !== HISTORY_SCHEMA) throw new AppError('history_version');
-  const { prices, windows } = data;
-  const sections = [prices, windows].every((part) => isObject(part) && isObject(part.open) && isObject(part.done) && Array.isArray(part.cases));
+  const sections = Object.keys(SECTIONS).map((key) => data[key]).every((part) => isObject(part) && isObject(part.open) && isObject(part.done) && Array.isArray(part.cases));
   if (!isDay(data.startedAt) || !Array.isArray(data.weeks) || !sections) throw new AppError('history_shape');
   let dropped = 0;
   const list = (items, valid) => {
@@ -61,9 +76,10 @@ export function checkHistory(data) {
     origin: data.origin === MAIN_ORIGIN ? MAIN_ORIGIN : PREVIEW_ORIGIN,
     startedAt: data.startedAt,
     updatedAt: isDay(data.updatedAt) ? data.updatedAt : null,
-    weeks: list(data.weeks, VALID.week),
-    prices: { open: map(prices.open, VALID.openPrice), done: map(prices.done, VALID.done), cases: list(prices.cases, VALID.priceCase) },
-    windows: { open: map(windows.open, VALID.openWindow), done: map(windows.done, VALID.done), cases: list(windows.cases, VALID.windowCase) },
+    weeks: list(data.weeks, isWeek),
+    ...Object.fromEntries(Object.entries(SECTIONS).map(([key, { open, answered }]) => [key, {
+      open: map(data[key].open, open), done: map(data[key].done, isDone), cases: list(data[key].cases, (item) => isCase(item, answered)),
+    }])),
   };
   return { history, dropped };
 }
@@ -88,7 +104,6 @@ export function closeWeek(history, { today, week, origin }) {
     updatedAt: today,
     weeks: [...history.weeks.filter((item) => item.date !== today), week].filter((item) => item.date > oldest)
       .sort((a, b) => a.date.localeCompare(b.date)).slice(-MAX_WEEKS),
-    prices: recent(history.prices),
-    windows: recent(history.windows),
+    ...Object.fromEntries(Object.keys(SECTIONS).map((key) => [key, recent(history[key])])),
   };
 }

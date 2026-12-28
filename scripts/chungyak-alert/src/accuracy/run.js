@@ -1,16 +1,17 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parse } from 'yaml';
 import { AppError, kstToday, safeError } from '../util.js';
 import { DEFAULT_NEWTOWNS } from '../pipeline/build-map.js';
 import { loadNewtowns } from '../pipeline/newtowns.js';
 import { DEFAULT_PREVIOUS_URL, loadPrevious } from '../pipeline/previous.js';
+import { checkChances } from './chances.js';
 import { checkCompetition } from './competition.js';
 import {
   MAIN_ORIGIN, PREVIEW_ORIGIN, closeWeek, emptyHistory, isDay, isObject,
 } from './history.js';
 import { createArtifactStore, createFileStore } from './history-store.js';
+import { checkPlans } from './plans.js';
 import { checkPrices } from './prices.js';
 import {
   checkAudienceKnown, checkAudienceText, checkDates, checkDeposits,
@@ -23,9 +24,11 @@ import { checkWindows } from './windows.js';
 
 // 사이트는 하루 두 번 다시 만든다. 이보다 오래된 자료면 알린다
 const MAX_SITE_AGE_DAYS = 3;
+const MIN_GONE = 5;
+const MANY_GONE = 0.1;
 
 /**
- * 사이트 자료 읽기. 받기와 꼴 검사는 previous.js가 하고, 그것이 돌려주지 않는 값(rentals, sources)은 같은 글을 한 번 더 읽어 얻는다.
+ * 사이트 자료 읽기. 받기와 꼴 검사는 previous.js가 하고, 그것이 돌려주지 않는 값(rentals, sources, chances)은 같은 글을 한 번 더 읽어 얻는다.
  * 못 읽으면 던진다.
  */
 export async function loadSite({ fetch, url = DEFAULT_PREVIOUS_URL, file = null, sleep }) {
@@ -49,24 +52,18 @@ export async function loadSite({ fetch, url = DEFAULT_PREVIOUS_URL, file = null,
     },
   });
   if (!data) throw new AppError(skipped);
-  const { rentals, sources } = JSON.parse(String(raw));
+  const { rentals, sources, chances } = JSON.parse(String(raw));
   return {
     generatedAt: data.generatedAt,
     projects: data.projects,
     rentals: isObject(rentals) ? rentals : null,
     sources: isObject(sources) ? sources : {},
+    chances: isObject(chances) ? chances : null,
   };
 }
 
-// newtowns.yaml과, 경쟁률을 적지 않아 읽을 때 접수/세대로 채워지는 항목들
-export function loadPress(path = DEFAULT_NEWTOWNS) {
-  const towns = loadNewtowns(path);
-  if (!towns) return { towns: null, computed: new Set() };
-  const { towns: rows } = parse(readFileSync(path, 'utf8'));
-  const computed = rows.flatMap((town) => (town.history ?? []).filter((entry) => entry.competition && (entry.competition.rate ?? null) === null)
-    .map((entry) => `town-${town.id}|${entry.block}|${entry.noticeDate}`));
-  return { towns, computed: new Set(computed) };
-}
+// 기사에서 옮긴 경쟁률이 있는 newtowns.yaml. 없으면 null
+export const loadPress = (path = DEFAULT_NEWTOWNS) => loadNewtowns(path);
 
 const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
 
@@ -87,25 +84,36 @@ export function buildReport({
   const siteDate = isDay(site.generatedAt?.slice(0, 10)) ? site.generatedAt.slice(0, 10) : null;
   // 예측은 사이트가 만들어진 날의 것으로 적는다
   const date = siteDate ?? today;
-  const prices = named('price', () => checkPrices(site, before.prices, date));
-  const windows = named('window', () => checkWindows(site, before.windows, date));
+  const tracked = {
+    prices: named('price', () => checkPrices('now', site, before.prices, date)),
+    noticePrices: named('price_notice', () => checkPrices('atNotice', site, before.noticePrices, date)),
+    windows: named('window', () => checkWindows(site, before.windows, date)),
+    plans: named('plan', () => checkPlans(site, before.plans, date)),
+    chances: named('chance', () => checkChances(site, before.chances, date)),
+  };
+  // 자료의 꼴이 달라 채점하지 않은 항목. 그 주에는 '사라진 예측'도 셀 수 없다
+  const trackedPart = ({ part, alert }) => (alert ? { ...part, held: true, gone: 0 } : part);
   const parts = [
     named('deposit', () => checkDeposits(site)),
-    prices.part,
-    windows.part,
-    ...named('rate', () => checkCompetition(site, press.towns, press.computed)),
+    ...Object.values(tracked).map(trackedPart),
+    named('rate', () => checkCompetition(site, press)),
     ...named('rental', () => [checkDates(site), checkAudienceKnown(site), checkAudienceText(site)]),
   ];
   const week = {
     date: today,
     siteDate,
     parts: Object.fromEntries(parts.filter((part) => !part.missing).map((part) => [part.id, {
-      checked: part.checked, matched: part.matched, notCheckable: part.notCheckable.total, waiting: part.waiting,
+      checked: part.checked, matched: part.matched, notCheckable: part.notCheckable.total, waiting: part.waiting, ...(part.overdue ? { overdue: part.overdue } : {}), ...(part.held ? { held: true } : {}),
     }])),
   };
-  const history = closeWeek({ ...before, prices: prices.state, windows: windows.state }, { today, week, origin });
+  const history = closeWeek({ ...before, ...Object.fromEntries(Object.entries(tracked).map(([key, { state }]) => [key, state])) }, { today, week, origin });
   const ageDays = siteDate ? daysBetween(siteDate, today) : null;
-  const notes = historyNotes(loaded);
+  const notes = [...historyNotes(loaded), ...new Set(Object.values(tracked).map(({ alert }) => alert).filter(Boolean))];
+  // 한꺼번에 많이 사라지면 사업이 끝난 것이 아니라 번호나 꼴이 바뀐 것일 수 있다
+  for (const part of parts) {
+    const open = part.waiting + (part.overdue ?? 0) + (part.rolling ?? 0) + (part.far?.waiting ?? 0);
+    if (part.gone >= MIN_GONE && part.gone / open > MANY_GONE) notes.push(`${part.title}: 기록한 예측 ${open}개 중 ${part.gone}개가 사이트에서 사라졌습니다. 사업 번호(id)나 자료의 꼴이 바뀌었는지 확인하세요.`);
+  }
   if (ageDays === null) notes.push('사이트 자료에 만든 시각이 없습니다.');
   else if (ageDays > MAX_SITE_AGE_DAYS) notes.push(`사이트 자료가 ${ageDays}일 전 것입니다. 지도 빌드가 멈췄는지 확인하세요.`);
   const report = {
@@ -126,7 +134,7 @@ export function logLines({ report }) {
   return [
     `accuracy history=${report.history.state}${report.history.detail ? `:${report.history.detail}` : ''} dropped=${report.history.dropped} weeks=${report.history.weeks} site_age_days=${report.site.ageDays ?? 'unknown'}`,
     ...report.parts.map((part) => `accuracy ${part.id} ${part.missing ? 'missing'
-      : `checked=${part.checked} matched=${part.matched} not_checkable=${part.notCheckable.total} waiting=${part.waiting} look=${part.items.length}`}`),
+      : `checked=${part.checked} matched=${part.matched} not_checkable=${part.notCheckable.total} waiting=${part.waiting} overdue=${part.overdue ?? 0} gone=${part.gone ?? 0} look=${part.items.length}${part.held ? ' held' : ''}`}`),
   ];
 }
 

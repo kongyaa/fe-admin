@@ -101,7 +101,7 @@ test('artifact store: not being able to ask GitHub is an error, not an empty his
 test('history: broken entries are dropped and counted, an unknown shape throws', () => {
   const history = emptyHistory('2026-12-29', 'main');
   history.weeks = [{ date: '2026-12-29', parts: {} }, { date: 'x' }, null];
-  history.prices.open = { a: { estimate: 1, area: 1, asOf: '2026-12-29' }, b: { estimate: 'x' } };
+  history.prices.open = { a: { estimate: 1, area: 1, asOf: '2026-12-29', lastSeen: '2026-12-29' }, b: { estimate: 'x' } };
   history.windows.open = { a: { known: [], entries: [{ since: '2026-12-29', until: '2026-12-29', from: '2027-13', to: '2027-01' }] } };
   const { history: read, dropped } = checkHistory(history);
   assert.deepEqual([read.weeks.length, Object.keys(read.prices.open), Object.keys(read.windows.open), dropped], [1, ['a'], [], 4]);
@@ -136,7 +136,14 @@ const project = (extra) => ({
 });
 const block = (now) => ({ block: 'A1', rental: false, performance: { representative: { area: 84 }, market: { now } } });
 const town = (now) => ({ id: 'town-a', name: '가지구', region: '경기', windowStatus: 'done', blocks: [block(now)] });
-const site = (date, projects) => ({ generatedAt: `${date}T07:10:00+09:00`, sources: { notices: { skipped: null, errors: [] } }, projects });
+const site = (date, projects) => {
+  const blocks = projects.flatMap((item) => item.blocks ?? []).length;
+  return {
+    generatedAt: `${date}T07:10:00+09:00`,
+    sources: { notices: { skipped: null, errors: [], linked: projects.filter((item) => item.notices?.length > 0).length }, performance: { blocks, estimated: blocks } },
+    projects,
+  };
+};
 
 async function weekly(today, data, history, extraEnv = {}) {
   const dir = tempDir();
@@ -173,7 +180,8 @@ test('two runs: the first records predictions, the second scores them from the d
   const part = (id) => report.parts.find((item) => item.id === id);
   assert.deepEqual([part('window').checked, part('window').matched, part('window').waiting], [1, 1, 0]);
   assert.deepEqual([part('price').checked, part('price').matched, part('price').status], [1, 1, '아직 부족']);
-  assert.match(second.summary(), /아직 부족합니다: 견준 블록 1곳/);
+  assert.match(second.summary(), /아직 부족합니다: 맞춰 본 것 1/);
+  assert.match(second.summary(), /읽은 비율.*정확도가 아닙니다/);
   assert.doesNotMatch(second.summary(), /살펴볼 것\*\* 이전 기록/);
   const history = JSON.parse(second.read('history.json'));
   assert.deepEqual([history.startedAt, history.weeks.length, history.origin], ['2027-01-04', 2, 'main']);
@@ -198,6 +206,26 @@ test('a malformed history restarts visibly; an unreadable site fails without wri
   assert.throws(() => failed.read('history.json'));
 });
 
+test('a changed data shape and many vanished predictions are on top of the summary', async () => {
+  const many = Array.from({ length: 10 }, (_, i) => project({ id: `seoul-${i}` }));
+  const first = await weekly('2027-01-04', () => Response.json(site('2027-01-04', many)), null);
+  const renumbered = await weekly('2027-01-11', () => Response.json(site('2027-01-11', many.map((item) => ({ ...item, id: `x${item.id}` })))), first.read('history.json'));
+  assert.match(renumbered.summary(), /기록한 예측 20개 중 10개가 사이트에서 사라졌습니다/);
+  const moved = site('2027-01-11', many);
+  moved.sources.notices.linked = 3;
+  const held = await weekly('2027-01-11', () => Response.json(moved), first.read('history.json'));
+  assert.equal(held.code, 0);
+  assert.match(held.summary(), /살펴볼 것\*\* 공고가 이어진 사업이 지도 빌드로는 3곳/);
+  assert.match(held.summary(), /예상 시기와 실제 공고 \|.*채점 보류/);
+  assert.deepEqual(JSON.parse(held.read('history.json')).windows, JSON.parse(first.read('history.json')).windows);
+});
+
+test('stage shares (chances) in the site data reach the check', async () => {
+  const data = { ...site('2027-01-04', [project({ saleHouseholds: 100 })]), chances: { windowMonths: 12, stages: { 착공: { hit: 12, total: 22, maxAgeMonths: 30 } } } };
+  const result = await weekly('2027-01-04', () => Response.json(data), null);
+  assert.equal(JSON.parse(result.read('report.json')).parts.find(({ id }) => id === 'chance').waiting, 1);
+});
+
 test('an old site snapshot is pointed out', async () => {
   const old = await weekly('2027-01-11', () => Response.json(site('2027-01-04', [])), saved());
   assert.match(old.summary(), /7일 전 것입니다/);
@@ -205,6 +233,7 @@ test('an old site snapshot is pointed out', async () => {
 
 test('names from outside cannot break the summary, and arguments are checked', () => {
   assert.equal(escapeMd('a|b\n<img> [x](y)'), 'a\\|b &lt;img&gt; \\[x\\](y)');
+  assert.equal(escapeMd('https://a.kr www.b.kr @kim c@d.kr GH-12 mailto:x').replaceAll('\u200B', '^'), 'https:^//a.kr www^.b.kr @^kim c@^d.kr GH^-12 mailto:^x');
   assert.deepEqual(parseArgs(['--out', 'x']), { out: 'x', site: null, history: null });
   assert.throws(() => parseArgs(['--nope', 'x']), /accuracy_args/);
 });
