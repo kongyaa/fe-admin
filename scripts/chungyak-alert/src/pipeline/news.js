@@ -1,4 +1,6 @@
-import { AppError, addDays, defaultSleep, fetchWithRetry, kstToday, safeError, safeHttpUrl } from '../util.js';
+import {
+  AppError, addDays, defaultSleep, fetchWithRetry, kstToday, normalizeDate, safeError, safeHttpUrl,
+} from '../util.js';
 import { compact, containsToken } from './link-notices.js';
 
 // 분양 예정 지도 사업별 최근 뉴스. 네이버 뉴스 검색 API(공식)만 쓴다.
@@ -355,10 +357,48 @@ export function createNewsClient({
 
 const newestFirst = (a, b) => b.date.localeCompare(a.date);
 
+// 사업 하나에 싣는 기사 수
+export const NEWS_PER_PROJECT = 5;
+
+// 이전 배포에서 온 기사 하나. 네 값만 다시 검사해 옮긴다(형식이 틀리면 null). 날짜는 그대로 둔다
+function carriedItem(raw) {
+  const title = typeof raw?.title === 'string' ? raw.title.replace(/\s+/g, ' ').trim() : '';
+  const url = typeof raw?.url === 'string' ? safeHttpUrl(raw.url) : null;
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(String(raw?.date ?? '')) ? normalizeDate(raw.date) : null;
+  if (!title || title.length > 300 || !url || !date) return null;
+  const outlet = typeof raw.outlet === 'string' && raw.outlet.length <= 100 ? raw.outlet.trim() || null : null;
+  return { title, outlet, date, url };
+}
+
+/**
+ * 이번에 검색하지 못한 대상 사업의 기사를 이전 배포(projects.json)에서 잇는다. 검색이 성공한 사업(searched)은 기사가 없어도 잇지 않는다.
+ * 기사 날짜로 새 기사와 똑같이 14일까지만 남기므로(날짜를 새로 적지 않는다) 여러 번 이어도 보관 기간이 늘지 않는다.
+ * 반환: { [사업 id]: [{ title, outlet, date, url }] } (기사가 남은 사업만)
+ */
+export function carryNews(previousProjects, targets, { searched = null, today, maxAgeDays = NEWS_PUBLISH_DAYS } = {}) {
+  const before = new Map((Array.isArray(previousProjects) ? previousProjects : []).map((project) => [project?.id, project?.news]));
+  const byId = {};
+  for (const { id } of targets) {
+    const news = searched?.has(id) ? null : before.get(id);
+    if (!Array.isArray(news)) continue;
+    const kept = dedupe(keepRecent(news.map(carriedItem).filter(Boolean), today, maxAgeDays)).sort(newestFirst).slice(0, NEWS_PER_PROJECT);
+    if (kept.length) byId[id] = kept;
+  }
+  return byId;
+}
+
+// 지난번에 중간에 멈췄으면 그 사업(next)부터 시작해 한 바퀴 돈다. 늘 같은 뒤쪽 사업만 빠지지 않게 한다. 없는 id면 원래 순서
+export function resumeFrom(targets, next) {
+  const at = targets.findIndex((project) => project.id === next);
+  return at > 0 ? [...targets.slice(at), ...targets.slice(0, at)] : targets;
+}
+
 // 사업마다 한 번씩 차례로 검색한다. projects는 newsTargets()의 결과를 넘긴다.
 // maxAgeDays: 남길 기사의 최대 나이(keepRecent). 기본은 지도에 싣는 14일(NEWS_PUBLISH_DAYS).
 // byId: { [사업 id]: [{ title, outlet, date, url }] } (기사가 있는 사업만). checked: 검색한 사업 수, matched: 기사가 남은 사업 수.
 // searched: 검색이 성공한 사업 id 목록(기사가 없어도 들어간다. 지역 브리핑이 '모은 기사가 없다'고 말해도 되는지 본다).
+// next: 중간에 멈췄을 때 다음 실행이 시작할 사업 id(resumeFrom), 끝까지 돌았으면 null. 시간 초과·네트워크 오류로 멈추면 실패한 사업
+// 다음부터라, 늘 시간 초과인 검색어 하나가 매번 앞에서 막지 않는다.
 // 사업 하나의 실패는 errors에 kind만 남기고 넘어간다. 인증·한도 오류(NEWS_STOP_KINDS)면 stopped에 kind를 두고 멈춘다.
 // 시간 초과·네트워크 오류(NEWS_NETWORK_KINDS)가 연달아 NEWS_NETWORK_STOP_AFTER번이면 stopped에 그 kind를 두고 멈춘다.
 // budgetMs: 단계 전체 시간 한도. 다음 사업을 검색하기 전에 now()로 재어 넘었으면 stopped='news_budget'으로 멈추고
@@ -367,7 +407,7 @@ export async function collectNews({
   projects,
   client,
   today,
-  limitPerProject = 5,
+  limitPerProject = NEWS_PER_PROJECT,
   maxAgeDays = NEWS_PUBLISH_DAYS,
   display = 20,
   delayMs = 200,
@@ -382,14 +422,16 @@ export async function collectNews({
   let checked = 0;
   let matched = 0;
   let stopped = null;
+  let next = null;
   let networkStreak = 0;
   const towns = (projects ?? []).filter((project) => project?.kind === '공공주택지구');
-  for (const project of projects ?? []) {
+  for (const [i, project] of (projects ?? []).entries()) {
     const query = newsQuery(project);
     if (!project?.id || !query) continue;
     if (checked > 0) await sleep(delayMs);
     if (now() - startedAt >= budgetMs) {
       stopped = 'news_budget';
+      next = project.id;
       break;
     }
     checked += 1;
@@ -401,12 +443,14 @@ export async function collectNews({
       errors.push(kind);
       if (NEWS_STOP_KINDS.includes(kind)) {
         stopped = kind;
+        next = project.id;
         break;
       }
       // 시간 초과·네트워크 오류가 연달아 나면 네이버 쪽 문제로 보고 멈춘다(사업마다 20초씩 기다리지 않게).
       networkStreak = NEWS_NETWORK_KINDS.includes(kind) ? networkStreak + 1 : 0;
       if (networkStreak >= NEWS_NETWORK_STOP_AFTER) {
         stopped = kind;
+        next = (projects[i + 1] ?? projects[0]).id ?? null;
         break;
       }
       continue;
@@ -424,6 +468,6 @@ export async function collectNews({
     matched += 1;
   }
   return {
-    byId, searched, checked, matched, errors: [...new Set(errors)], failed: errors.length, stopped,
+    byId, searched, checked, matched, errors: [...new Set(errors)], failed: errors.length, stopped, next,
   };
 }

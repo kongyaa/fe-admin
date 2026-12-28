@@ -291,8 +291,8 @@ test('비교 실패: 키 없음, 연결 실패, 시간 예산, 태그 변경, �
   const noKey = await run(null, { key: null });
   assert.deepEqual([noKey.reasons, noKey.stats.skipped, noKey.calls], [[REASONS.noKey], 'no_key', 0]);
   const offline = await run(() => { throw new Error(key); });
-  // 바로 끊기면 구마다 세 달을 한 번씩 다시 부르고 끝낸다. 다시 부른 것도 calls에 센다
-  assert.deepEqual([offline.reasons, offline.stats.errors, offline.stats.calls, offline.calls], [[REASONS.failed], ['aptrent_network'], 24, 24]);
+  // 바로 끊기면 구마다 세 달을 한 번씩 다시 부르고 끝낸다. 다시 부른 것도 calls에 센다. 마지막 한 번은 확인 요청이다
+  assert.deepEqual([offline.reasons, offline.stats.errors, offline.stats.calls, offline.calls], [[REASONS.failed], ['aptrent_network'], 25, 25]);
   let clock = 0;
   const slow = await run(() => { clock += 40000; return new Response(rentXml([rentItem()])); }, { now: () => clock });
   assert.deepEqual([slow.reasons, slow.stats.errors, slow.calls], [[REASONS.failed], ['aptrent_budget'], 3]); // 동시에 부른 세 번
@@ -335,7 +335,7 @@ test('전월세 클라이언트: 건수가 없으면 덜 찬 쪽이 나올 때�
   assert.deepEqual(await pagesFor(Array(30).fill(1000)), [Array.from({ length: 20 }, (_, i) => i + 1), ['aptrent_page_limit']]);
 });
 
-// 가짜 시계: 응답·대기·AbortSignal.timeout이 모두 이 시계로 흐른다. respond(params, 몇 번째 요청인지) → { ms, xml?, status? } | { stall: 'body' | 'connect' } | { broken: ms }
+// 가짜 시계: 응답·대기·AbortSignal.timeout이 모두 이 시계로 흐른다. respond(params, 몇 번째 요청인지, 지금 시각) → { ms, xml?, status? } | { stall: 'body' | 'connect' } | { broken: ms }
 const ANY_CAP = { share: 1, by: '서울시', source: null }; // 이 표본의 중간값(60,000)은 보증금 50,000과 맞는다
 async function simulate(t, districts, respond, extra = {}) {
   let clock = 0;
@@ -360,7 +360,7 @@ async function simulate(t, districts, respond, extra = {}) {
     active += 1;
     peak = Math.max(peak, active);
     lastCall = clock;
-    const plan = respond(params, seen.get(id));
+    const plan = respond(params, seen.get(id), clock);
     const settle = (ms, make) => new Promise((resolve, reject) => {
       const finish = (act) => () => { active -= signal.finished ? 0 : 1; signal.finished = true; act(); };
       signal.addEventListener('abort', finish(() => reject(signal.reason)));
@@ -420,12 +420,34 @@ test('전월세 멈춤: 한 달을 끝내 못 받으면 그 구만 비운다', a
 
 test('전월세 서비스가 멈추면 두 구에서 확인하고 그만둔다', async (t) => {
   const down = await simulate(t, FIVE, () => ({ stall: 'body' }));
-  assert.deepEqual([[...new Set(down.results)], down.stats.errors, down.calls, down.stats.calls], [[REASONS.failed], ['aptrent_timeout'], 9, 9]);
-  assert.ok(down.stats.seconds <= 30, `${down.stats.seconds}`);
+  assert.deepEqual([[...new Set(down.results)], down.stats.errors, down.calls, down.stats.calls], [[REASONS.failed], ['aptrent_timeout'], 10, 10]); // 확인 요청 한 번 포함
+  assert.ok(down.stats.seconds <= 50, `${down.stats.seconds}`);
   // 잠깐 끊겼다가 돌아오면 다음 구부터 계속하고, 남은 시간에 첫 구를 다시 받는다
   let nth = 0;
   const flaky = await simulate(t, FIVE, () => { nth += 1; return nth <= 7 ? { broken: 100 } : { ms: 1200 }; });
   assert.deepEqual([flaky.results, flaky.stats.compared, flaky.stats.errors], [Array(5).fill(12), 5, []]);
+});
+
+test('시작할 때 잠깐 멈춘 서비스: 쉬었다가 한 번 확인하고 이어 받는다', async (t) => {
+  for (const bad of [{ broken: 100 }, { stall: 'body' }, { ms: 200, status: 503 }]) {
+    for (const districts of [FIVE, FIVE.slice(0, 1)]) {
+      const early = await simulate(t, districts, (params, nth, at) => (at < 8000 ? bad : { ms: 1200 }));
+      assert.deepEqual([early.results, early.stats.errors, early.stats.calls], [districts.map(() => 12), [], early.calls]);
+      assert.ok(early.stats.seconds <= 60 && early.peak <= CONCURRENCY, `${early.stats.seconds}`);
+    }
+  }
+  // 확인 요청도 실패하면 더 부르지 않는다. 확인은 한 번뿐이다
+  const times = [];
+  const dead = await simulate(t, FIVE, (params, nth, at) => { times.push(at); return at < 60000 ? { broken: 100 } : { ms: 100 }; });
+  assert.deepEqual([[...new Set(dead.results)], dead.calls], [[REASONS.failed], 31]);
+  assert.ok(times.at(-1) - times.at(-2) >= 9000);
+  // 30초가 안 남으면 확인하지 않는다
+  const short = await simulate(t, FIVE, (params, nth, at) => (at < 8000 ? { broken: 100 } : { ms: 100 }), { budgetMs: 32000 });
+  assert.deepEqual([[...new Set(short.results)], short.calls], [[REASONS.failed], 30]);
+  // 확인 뒤 시간이 모자라면 아직 받지 않은 구도 부르지 않고, 예산을 넘기지 않는다
+  const tight = await simulate(t, FIVE, (params, nth, at) => (at < 25000 ? { stall: 'body' } : { ms: 9000 }), { budgetMs: 52000 });
+  assert.ok(tight.stats.seconds <= 52 && tight.lastCall < 52000);
+  assert.equal(tight.stats.calls, tight.calls);
 });
 
 test('못 받은 구는 15초 넘게 남았을 때 한 번만 더 받는다', async (t) => {
@@ -497,6 +519,11 @@ test('이전 비교 이어 쓰기: 조회하지 못한 구만, 같은 규칙·�
   const kept = await simulate(t, two, down, { today: '2026-12-29', previous: before(made.units) });
   assert.deepEqual(kept.units.map((u) => [u.jeonse, u.jeonseReason]), made.units.map((u) => [{ ...u.jeonse, carried: true }, null]));
   assert.deepEqual([kept.stats.compared, kept.stats.carried, kept.stats.errors], [0, 2, ['aptrent_network']]);
+  // 비율은 저장된 값을 믿지 않고 중간값과 보증금으로 다시 계산한다
+  for (const diffRate of [0.9, -3, 'x', null]) {
+    const again = await simulate(t, two, down, { today: '2026-12-29', previous: before(made.units.map((u) => ({ ...u, jeonse: { ...u.jeonse, diffRate } }))) });
+    assert.deepEqual(again.units.map((u) => u.jeonse.diffRate), [0.167, 0.167]);
+  }
   // 이어 쓴 것을 또 이어도 처음 계산한 날부터 센다
   assert.deepEqual((await simulate(t, two, down, { today: '2027-01-01', previous: before(kept.units) })).stats.carried, 2);
   assert.deepEqual((await simulate(t, two, down, { today: '2027-01-02', previous: before(kept.units) })).results, [REASONS.failed, REASONS.failed]);
