@@ -58,7 +58,8 @@ Secret `CHUNGYAK_DB_URL`·`CHUNGYAK_DB_URL_RO`를 지우면 다음 실행부터 
 
 ## 용량 확인
 
-무료 한도는 데이터베이스 500MB다.
+무료 한도는 데이터베이스 500MB다. 거래 한 건은 색인까지 약 220바이트(PGlite에서 지어낸 9만 건으로 잰 값)라 45만 건이 약 100MB다.
+달을 바꿔 쓸 때 지운 행의 자리는 autovacuum이 다시 쓰므로 실제 크기는 이보다 조금 클 수 있다.
 
 ```sql
 select pg_size_pretty(pg_database_size(current_database())) as total,

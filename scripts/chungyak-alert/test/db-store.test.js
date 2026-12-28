@@ -317,6 +317,22 @@ test('a connection lost midway (reading or writing) never changes the results', 
   assert.equal(run.line, 'db=ok hit=0 refreshed=8 stale=0 written=0 unsaved=8 write_error=db_read_only');
 });
 
+test('a DB that reads too slowly is turned off; what it already returned is still used', async () => {
+  const pg = await freshDb();
+  const calls = [];
+  const fetch = molitFetch(() => [itemXml()], calls);
+  await runOnce(pg, { fetch, months: ['202609', '202608'] });
+  calls.length = 0;
+  let clockMs = 0;
+  const store = storeOn(pg, { now: at(NOW), clock: () => clockMs, readBudgetMs: 100, fail: () => { clockMs += 101; return null; } });
+  const sale = store.wrapSale(saleClient(fetch));
+  await sale.getTrades('41450', ['202609']);
+  assert.equal((await sale.getTrades('41450', ['202608'])).length, 1);
+  await store.finish();
+  assert.deepEqual(calls, ['sale:41450-202608']);
+  assert.equal(store.line(), 'db=down kind=db_slow hit=1 refreshed=1 stale=0 written=0');
+});
+
 test('driver errors become kinds without their text', () => {
   const kinds = {
     ECONNRESET: 'db_connect', EPIPE: 'db_connect', ENOTFOUND: 'db_connect', ETIMEDOUT: 'db_timeout', '57014': 'db_timeout', '57P01': 'db_connect',
