@@ -256,9 +256,22 @@ test('price heading follows the dates: nothing is called open before its first d
   assert.equal(head('a', 'b'), '신청 중이거나 앞둔 곳, 얼마나 싼가');
   assert.equal(head('c'), '신청 중이거나 앞둔 곳, 얼마나 싼가'); // 순위 사이의 쉬는 날
   assert.equal(app.priceHeading(new Set(['a']), events, '2027-01-04'), '신청 중이거나 앞둔 곳, 얼마나 싼가');
-  assert.equal(head(), '신청을 앞둔 곳, 얼마나 싼가');
+  assert.equal(head(), '얼마나 싼가'); // 빈 목록에는 '앞둔 곳'이라고 하지 않는다
+  assert.equal(app.priceEmpty([], false), '지금은 가격을 비교할 수 있는 공고가 없습니다.');
+  assert.equal(app.priceEmpty([], true), '이 조건에서는 가격을 비교할 수 있는 공고가 없습니다.');
+  assert.match(app.priceEmpty(undefined, true), /^가격과 주변 시세를 비교한 자료가 아직 없습니다/);
   const site = readdirSync(new URL('../site/', import.meta.url)).filter((f) => /\.(js|html)$/.test(f));
   for (const f of site) assert.equal(read(f).includes('지금 신청'), false, f);
+});
+
+test('home calendar note: says where the 사회주택 notices are, so the count matches 청약 일정', () => {
+  const e = (noticeId, end, social = false, saleKind = '임대') => ({ noticeId, start: '2026-12-28', end, social, saleKind });
+  const all = () => true;
+  const list = [e('a', '2027-01-04'), e('b', '2027-01-06', false, '분양'), e('s1', '2027-01-04', true), e('s1', '2027-01-08', true), e('s2', '2027-01-04', true), e('s3', '2026-12-28', true)];
+  assert.equal(app.homeCalendarNote(list, TODAY, all), '공고 2곳. 사회주택 2곳은 청약 일정 메뉴에 있습니다. 소득, 자산, 청약통장 조건은 공고문에서 확인하세요.');
+  assert.equal(app.homeCalendarNote(list, TODAY, (x) => x.saleKind === '분양'), '공고 1곳. 소득, 자산, 청약통장 조건은 공고문에서 확인하세요.');
+  assert.equal(app.homeCalendarNote([e('s1', '2027-01-04', true)], TODAY, all), '이 기간에 날짜가 나온 공고가 없습니다. 사회주택 1곳은 청약 일정 메뉴에 있습니다.');
+  assert.equal(app.homeCalendarNote([], TODAY, all), '이 기간에 날짜가 나온 공고가 없습니다.');
 });
 
 test('left-out notices: 분양 by name with the true reason, 임대 as a count; old data has only the count', () => {

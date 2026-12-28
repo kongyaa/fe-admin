@@ -408,9 +408,16 @@ export const HOME_RATES_MAX = 8;
 
 /** 가격 비교의 제목. 이미 신청을 받는 공고가 하나라도 있는지로 가른다. ids: 제목 아래 줄들의 공고, events: 달력 일정 */
 export function priceHeading(ids, events, today) {
+  if (!ids.size) return '얼마나 싼가'; // 실을 곳이 없으면 '신청을 앞둔 곳'이라고 하지 않는다
   const open = events.some((e) => e.kind !== 'win' && ids.has(e.noticeId) && e.start <= today
     && events.some((x) => x.kind !== 'win' && x.noticeId === e.noticeId && x.end >= today));
   return `${open ? '신청 중이거나 앞둔 곳' : '신청을 앞둔 곳'}, 얼마나 싼가`;
+}
+
+/** 가격 줄이 하나도 없을 때의 글. 조건을 고르지 않았으면 조건 때문이라고 하지 않는다 */
+export function priceEmpty(given, filtered) {
+  if (!Array.isArray(given)) return '가격과 주변 시세를 비교한 자료가 아직 없습니다. 가격은 공고문에서 확인하세요.';
+  return `${filtered ? '이 조건에서는' : '지금은'} 가격을 비교할 수 있는 공고가 없습니다.`;
 }
 
 /** 은·는을 붙인 이름: '디에이치 반포124' → '디에이치 반포124는' */
