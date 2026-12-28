@@ -109,7 +109,7 @@ test('rentGroups: open, soon, unknown and folded, each in order; closed notices 
   assert.equal(app.rentFoldKinds(clean(raw({ tier: 'folded', type: '국민임대', sizeOk: false }))), '49㎡ 미만');
   const tile = app.rentTile({ notices: list }, TODAY);
   assert.deepEqual([tile.open, tile.soon, tile.total], [1, 2, 3]);
-  assert.equal(tile.detail, '접수 중 마감 D-1, 빠른 곧 D-6, 늦은 곧 D-16');
+  assert.deepEqual([tile.items, tile.more], [['접수 중 마감 D-1', '빠른 곧 D-6', '늦은 곧 D-16'], 0]);
   assert.equal(app.rentTile({ notices: list.slice(3, 4) }, TODAY), null);
 });
 
@@ -224,6 +224,12 @@ test('주변 전세 comparison: computed from the two amounts, no blank parts, r
   assert.deepEqual(cmp({ area: 59, deposit: 48360, jeonse: { median: 0 } }).lines, []);
   const unit = one({ complexes: [{ name: 'x', units: [{ area: 59, deposit: 48360, jeonse: j }] }] }).complexes[0].units;
   assert.equal(app.rentUnitLines(unit)[0].diff, '주변 전세보다 21% 낮음');
+});
+
+test('source labels: the outlet name and date, the host when only a long title is given', () => {
+  assert.equal(app.rentSourceLabel({ title: '이투데이', url: 'https://www.etoday.co.kr/x', date: '2026-12-21' }), '이투데이 12-21');
+  assert.equal(app.rentSourceLabel({ title: '신아일보', url: 'https://www.shinailbo.co.kr/x', date: null }), '신아일보');
+  assert.equal(app.rentSourceLabel({ title: '아주 길어서 줄에 다 넣을 수 없는 기사 제목', url: 'https://www.etoday.co.kr/x', date: null }), 'etoday.co.kr');
 });
 
 test('stamp and 하남 text never claim more than what was checked', () => {

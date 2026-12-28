@@ -61,6 +61,7 @@ button, input, select { font: inherit; color: inherit; }
   clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0;
 }
 .muted { color: var(--muted); }
+.nowrap { white-space: nowrap; }
 .note { font-size: .8125rem; color: var(--muted); }
 
 /* 키보드로 들어오면 맨 먼저 보이는 건너뛰기 링크 */
@@ -785,6 +786,10 @@ button.watch-cell { cursor: pointer; text-align: left; font: inherit; }
   .gc { padding: 8px 6px; }
   .t-rent { grid-column: 1 / -1; }
   .rent-filters { gap: 8px; }
+  .rent-body { gap: 18px; }
+  .rent-cols { gap: 18px; }
+  .rfacts { grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); }
+  .rblocks .num { padding-right: 12px; }
   .gc b { font-size: 1.25rem; }
 }
 /* 손가락으로 누르는 화면: 누를 수 있는 것은 높이 44px 이상 */
