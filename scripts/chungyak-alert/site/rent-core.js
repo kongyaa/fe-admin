@@ -70,11 +70,12 @@ function rentCap(cap) {
 
 const moneyOrNull = (v) => (finite(v) && v >= 0 ? v : null);
 
-function rentComplex(c) {
+// 주변 전세와의 비율은 기관이 보증금 상한을 발표한 공고(capped)만 싣는다. 확인된 것은 상한뿐이라 근거 없는 비율이 되지 않게
+function rentComplex(c, capped) {
   const units = entriesOf(c.units).map((u) => {
     const deposit = moneyOrNull(u.deposit);
     const rent = moneyOrNull(u.rent);
-    const jeonse = rentJeonse(u.jeonse, deposit, rent);
+    const jeonse = capped ? rentJeonse(u.jeonse, deposit, rent) : null;
     return { area: positive(u.area) ? u.area : null, deposit, rent, jeonse, reason: jeonse ? null : textOrNull(u.jeonse?.reason) ?? textOrNull(u.jeonseReason) };
   })
     // 마이홈(LH) 자료에는 면적이 없다. 면적도 금액도 없는 줄만 뺀다
@@ -127,7 +128,7 @@ export function cleanRentals(raw) {
       facts: entriesOf(n.facts).filter((f) => textOrNull(f.label) && textOrNull(f.value)).map((f) => ({ label: f.label.trim(), value: f.value.trim() })),
       conditions: textOrNull(n.conditions),
       depositCap: rentCap(n.depositCap),
-      complexes: entriesOf(n.complexes).map(rentComplex).filter((c) => c.name),
+      complexes: entriesOf(n.complexes).map((c) => rentComplex(c, Boolean(rentCap(n.depositCap)))).filter((c) => c.name),
       sources: cleanLinks(n.sources).filter((s) => s.url !== url),
     }];
   });
@@ -417,6 +418,11 @@ export function rentCompare(n) {
   const official = cap && units.some(({ u }) => !u.jeonse)
     ? { text: `공고 보증금은 주변 전세의 ${Math.round(cap.share * 100)}% 이하(${cap.by} 발표)`, source: cap.source } : null;
   return { lines, official, reason: reasons.length ? `${which}${reasons.join(', ')}` : null };
+}
+
+/** 임대 비율 옆의 한 문장: 확인된 것은 기관이 발표한 상한까지이고 비율은 계산한 값이라는 것 */
+export function capNote(cap) {
+  return cap ? `${cap.by}가 확인한 것은 주변 전세보다 ${Math.round((1 - cap.share) * 100)}% 이상 낮다는 것까지이고, 정확한 비율은 이 사이트가 계산한 값입니다.` : null;
 }
 
 /** 비교 아래 붙는 단서. 준공연도 제한은 자료에 있을 때만 적는다(예전 자료) */

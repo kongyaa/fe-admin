@@ -101,10 +101,10 @@ export function searchText(project) {
 }
 
 /**
- * 필터에 맞는지. filters = { area, kind, stage('seoul:이주' 형식 또는 ''), when, district, q }
- * bucket·검색 글자(searchText)를 미리 계산해 두었으면 넘겨서 다시 계산하지 않는다.
+ * 필터에 맞는지. filters = { area, kind, stage('seoul:이주' 형식 또는 ''), when('all' | 'plan'), district, q }
+ * planned 는 공고 중이거나 분양 계획이 보도된 사업인지. 검색 글자(searchText)를 미리 계산해 두었으면 hay 로 넘긴다.
  */
-export function matchesFilters(project, filters, todayYm, bucket = bucketOf(project, todayYm), hay = null) {
+export function matchesFilters(project, filters, { planned = false, hay = null } = {}) {
   const f = filters ?? {};
   if (f.area && f.area !== 'all' && !inArea(project, f.area)) return false;
   if (f.kind && f.kind !== 'all' && project.kind !== f.kind) return false;
@@ -113,7 +113,7 @@ export function matchesFilters(project, filters, todayYm, bucket = bucketOf(proj
     const cut = f.stage.indexOf(':');
     if (stageGroup(project) !== f.stage.slice(0, cut) || project.stage !== f.stage.slice(cut + 1)) return false;
   }
-  if (!whenMatches(bucket, f.when)) return false;
+  if (f.when === 'plan' && !planned) return false;
   if (f.q) {
     const q = normalizeText(f.q);
     if (!(hay ?? searchText(project)).includes(q)) return false;
@@ -176,8 +176,7 @@ export function filterConditions(filters) {
   const out = [];
   if (f.area !== 'all') out.push(f.area === TOWN_AREA ? TOWN_AREA_LABEL : f.area);
   if (f.kind !== 'all') out.push(f.kind);
-  if (f.when === '12') out.push('1년 안');
-  else if (f.when === '36') out.push('3년 안');
+  if (f.when === 'plan') out.push('공고나 계획이 있는 곳');
   if (f.stage) out.push(`단계 ${stageName(f.stage)}`);
   if (f.district) out.push(f.district);
   if (f.q) out.push(`검색 ‘${f.q}’`);
@@ -791,18 +790,28 @@ export function tileCount(stat) {
   return { main: stat?.soon ?? 0, total: stat?.n ?? 0 };
 }
 
+/** 해시 없이 이름만 있는 화면 주소. '#region/list' 처럼 지역 아래에 목록과 전체 사업이 있다 */
+export const PAGES = Object.freeze(['schedule', 'region', 'region/towns', 'region/list', 'region/all', 'news']);
+
+/** 예전 첫 화면의 구역 주소 → 새 화면(즐겨찾기·공유 링크가 맞는 자리로 가게) */
+export const OLD_ANCHORS = Object.freeze({
+  dashboard: '', feed: '#news', 'feed-title': '#news', 'seoul-title': '#region/list', 'region-box': '#region', 'towns-title': '#region/towns', 'cal-box': '#schedule', 'list-title': '#region/all',
+});
+
 /**
  * 주소 해시에서 화면 상태를 꺼낸다: '#p=<id>'(사업 화면), '#gu=<구>'(구 선택), '#t=<지구 id>&b=<블록>'(지구 화면과 블록 거르기).
- * 함께 쓸 수 있다('#gu=<구>&p=<id>'). 값은 decodeURIComponent 로 풀고, 깨졌거나 빈 값은 null. 모르는 해시('#sources' 등)면 모두 null.
+ * 값은 decodeURIComponent 로 풀고, 깨졌거나 빈 값은 null. 모르는 해시('#sources' 등)면 모두 null.
  * 같은 키가 두 번 나오면 뒤의 값을 쓴다('#p=a&p=b' → 'b'). 블록(b)은 지구(t)가 있을 때만 뜻이 있다.
  * 임대 화면('#rent', '#rent=<공고 id>')이면 rent 가 붙는다: 공고 id, 고른 공고가 없으면(깨진 값 포함) ''.
+ * 이름 있는 화면(PAGES)이면 page 가, 전체 사업의 단계('stage=seoul:이주')가 있으면 stage 가 붙는다.
  */
 export function parseHash(hash) {
   const out = { id: null, district: null, town: null, block: null };
-  const keys = { p: 'id', gu: 'district', t: 'town', b: 'block' };
+  const keys = { p: 'id', gu: 'district', t: 'town', b: 'block', stage: 'stage' };
   for (const part of String(hash ?? '').replace(/^#/, '').split('&')) {
     const eq = part.indexOf('=');
     if (part === 'rent' || part.startsWith('rent=')) out.rent = '';
+    if (PAGES.includes(part)) out.page = part;
     if (eq < 1) continue;
     let value;
     try {
@@ -818,10 +827,12 @@ export function parseHash(hash) {
   return out;
 }
 
-/** parseHash 의 반대: { id, district, town, block, rent } → '#gu=…&p=…&t=…&b=…'. rent 는 '' 면 '#rent', 있으면 '#rent=…'. 아무것도 없으면 '' */
-export function hashFor({ id = null, district = null, town = null, block = null, rent = null } = {}) {
+/** parseHash 의 반대: { page, id, district, town, block, rent, stage } → '#region/list&gu=…'·'#p=…'·'#t=…&b=…'. rent 는 '' 면 '#rent', 있으면 '#rent=…'. 아무것도 없으면 '' */
+export function hashFor({ page = null, id = null, district = null, town = null, block = null, rent = null, stage = null } = {}) {
   const parts = [];
+  if (page) parts.push(page);
   if (district) parts.push(`gu=${encodeURIComponent(district)}`);
+  if (stage) parts.push(`stage=${encodeURIComponent(stage)}`);
   if (id) parts.push(`p=${encodeURIComponent(id)}`);
   if (town) parts.push(`t=${encodeURIComponent(town)}`);
   if (town && block) parts.push(`b=${encodeURIComponent(block)}`);
@@ -829,12 +840,27 @@ export function hashFor({ id = null, district = null, town = null, block = null,
   return parts.length ? `#${parts.join('&')}` : '';
 }
 
-/** 화면 상태를 담은 해시인지('#p=…'·'#gu=…'·'#t=…'·'#rent'). 빈 해시도 상태(첫 화면)로 본다. '#sources' 같은 문서 안 이동은 false */
+/**
+ * 예전 주소를 새 주소로 바꾼 값. 바꿀 것이 없으면 null.
+ * 첫 화면의 구역('#feed-title' 등)은 그 내용이 옮겨 간 화면으로, '#gu=<구>' 는 지역 화면의 그 구로 보내고,
+ * 사업·지구·임대 주소에 함께 있던 구 선택('#gu=…&p=…')은 이제 쓰지 않으므로 뺀다.
+ */
+export function canonicalHash(hash) {
+  const raw = String(hash ?? '');
+  const name = raw.replace(/^#/, '');
+  if (Object.hasOwn(OLD_ANCHORS, name)) return OLD_ANCHORS[name];
+  const { page, district, ...rest } = parseHash(raw);
+  if (!district || page) return null;
+  if (rest.id || rest.town || rest.rent !== undefined) return hashFor(rest);
+  return hashFor({ page: 'region', district });
+}
+
+/** 화면 상태를 담은 해시인지. 빈 해시도 상태(홈)로 본다. '#sources' 같은 문서 안 이동은 false */
 export function isStateHash(hash) {
   const h = String(hash ?? '');
   if (h === '' || h === '#') return true;
-  const { id, district, town, rent } = parseHash(h);
-  return Boolean(id || district || town) || rent !== undefined;
+  const { id, district, town, rent, page } = parseHash(h);
+  return Boolean(id || district || town || page) || rent !== undefined || Object.hasOwn(OLD_ANCHORS, h.replace(/^#/, ''));
 }
 
 /** '#p=<id>' 에서 id 를 꺼낸다 */
@@ -1494,14 +1520,15 @@ export function briefView(brief, generatedAt) {
   };
 }
 
-/** 사업 화면·지구 화면 주소: 지구 화면으로 보는 사업(isTownView)은 '#t=…'(블록이 있으면 '&b=…'), 그 밖은 '#p=…'. district 는 첫 화면의 구 선택 */
-export function linkFor(project, { block = null, district = null } = {}) {
-  if (!project) return hashFor({ district });
-  return isTownView(project) ? hashFor({ district, town: project.id, block }) : hashFor({ district, id: project.id });
+/** 사업 화면·지구 화면 주소: 지구 화면으로 보는 사업(isTownView)은 '#t=…'(블록이 있으면 '&b=…'), 그 밖은 '#p=…' */
+export function linkFor(project, { block = null } = {}) {
+  if (!project) return '';
+  return isTownView(project) ? hashFor({ town: project.id, block }) : hashFor({ id: project.id });
 }
 
 /**
- * 해시 → 화면 { kind: 'main' } | { kind: 'town', id, block } | { kind: 'project', id } | { kind: 'rent', id(고른 공고, 없으면 null) }.
+ * 해시 → 화면 { kind: 'main' | 'schedule' | 'news' } | { kind: 'region', district, section } | { kind: 'list', district } | { kind: 'all', district, stage }
+ * | { kind: 'town', id, block } | { kind: 'project', id } | { kind: 'rent', id(고른 공고, 없으면 null) }.
  * isTown(id) 가 참인 사업은 '#p=' 로 와도 지구 화면, 지구 화면으로 보지 않는 사업(isTownView 가 거짓)의 '#t=' 는 사업 화면.
  */
 export function routeOf(parsed, isTown = () => false) {
@@ -1509,6 +1536,11 @@ export function routeOf(parsed, isTown = () => false) {
   if (p.town) return isTown(p.town) ? { kind: 'town', id: p.town, block: p.block ?? null } : { kind: 'project', id: p.town };
   if (p.id) return isTown(p.id) ? { kind: 'town', id: p.id, block: null } : { kind: 'project', id: p.id };
   if (p.rent !== undefined) return { kind: 'rent', id: p.rent || null };
+  const district = p.district ?? null;
+  if (p.page === 'schedule' || p.page === 'news') return { kind: p.page };
+  if (p.page === 'region/list') return { kind: 'list', district };
+  if (p.page === 'region/all') return { kind: 'all', district, stage: p.stage ?? null };
+  if (p.page || district) return { kind: 'region', district, section: p.page === 'region/towns' ? 'towns' : null };
   return { kind: 'main' };
 }
 
@@ -1585,13 +1617,13 @@ function blockTitle(project, row) {
 }
 
 /**
- * 검색 대상 목록(자료가 바뀔 때 한 번 만든다). 항목은 { group, label, meta, key(검색 비교값), exact(딱 맞는 이름들), href }.
+ * 검색 대상 목록(자료가 바뀔 때 한 번 만든다). townText(지구)는 신도시 줄 오른쪽 글(다음 분양 계획). 항목은 { group, label, meta, key(검색 비교값), exact(딱 맞는 이름들), href }.
  * - 신도시: 공공주택지구 이름 → 지구(사업) 화면
  * - 블록: 지구 화면으로 보는 지구의 블록 줄(블록·단지 이름·유형) → 지구 화면의 그 블록('&b=')
  * - 사업: 서울 정비사업(이름·구·동·주소) → 사업 화면
  * - 소식: 네이버가 아닌 소식(손으로 고른 기사·공고·일정) → 그 사업(지구는 첫 블록)
  */
-export function buildSearchIndex(projects, feed, { today, todayYm } = {}) {
+export function buildSearchIndex(projects, feed, { today, townText = () => '' } = {}) {
   const list = (Array.isArray(projects) ? projects : []).filter((p) => p && p.id !== undefined && p.id !== null);
   const byId = new Map(list.map((p) => [String(p.id), p]));
   const out = [];
@@ -1599,7 +1631,7 @@ export function buildSearchIndex(projects, feed, { today, todayYm } = {}) {
     out.push({
       group: '신도시',
       label: p.name ?? '',
-      meta: `${windowFactLabel(p)} ${windowLabel(p, todayYm)}`,
+      meta: townText(p),
       key: searchKey([p.name, p.region, p.district, shortDistrict(p.district)].filter(Boolean).join(' ')),
       exact: [searchKey(p.name)],
       href: linkFor(p),
