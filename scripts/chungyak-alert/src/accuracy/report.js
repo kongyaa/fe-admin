@@ -32,12 +32,20 @@ const STATE_TEXT = {
   malformed: '이전 기록을 읽을 수 없어 새로 시작했습니다. 그동안 적어 둔 예측은 이어지지 않습니다.',
 };
 
-export function historyNotes({ state, detail, dropped }) {
+// 기록에서 비어 있어 새로 시작한 부분의 이름
+const SECTION_NAMES = {
+  prices: '오늘 기준 시세', noticePrices: '공고 당시 시세', windows: '예상 시기', plans: '보도된 계획', chances: '단계별 비율',
+};
+
+export function historyNotes({
+  state, detail, dropped, reset = [],
+}) {
   const kind = detail ? ` (${detail})` : '';
   const notes = [];
   if (state !== 'loaded') notes.push(`${STATE_TEXT[state]}${kind}`);
   else if (detail) notes.push(`가장 최근 기록을 쓸 수 없어${kind} 그 앞의 기록에서 이어 갑니다. 그사이의 결과는 빠졌습니다.`);
   if (dropped > 0) notes.push(`이전 기록에서 깨진 항목 ${dropped}개를 뺐습니다.`);
+  if (reset.length > 0) notes.push(`이전 기록에 없거나 읽을 수 없는 부분은 새로 시작했습니다: ${reset.map((key) => SECTION_NAMES[key]).join(', ')}. 나머지는 이어 갑니다.`);
   return notes;
 }
 
@@ -54,7 +62,7 @@ function windowLines(part) {
   if (part.overdue) {
     lines.push(`기간이 끝났는데 공고가 없는 예측 ${part.overdue}${part.overdueMedian === null ? '' : `, 지금까지 늦은 달 수의 중간값 ${part.overdueMedian}개월`}`);
     lines.push(...Object.entries(part.overdueByStage).sort((a, b) => b[1].count - a[1].count)
-      .map(([stage, item]) => `${stage}: 지난 예측 ${item.count}, ${item.medianMonths === null ? `늦은 달 수 ${item.months.join(', ')}` : `중간값 ${item.medianMonths}개월, 가장 늦은 것 ${Math.max(...item.months)}개월`}`));
+      .map(([stage, item]) => `${stage}: 기간 지난 예측 ${item.count}, ${item.medianMonths === null ? `늦은 달 수 ${item.months.join(', ')}` : `중간값 ${item.medianMonths}개월, 가장 늦은 것 ${Math.max(...item.months)}개월`}`));
   }
   if (part.waiting) lines.push(`기간이 남은 예측 ${part.waiting}: ${counts(part.waitingByStage, (stage, count) => `${stage} ${count}`)}`);
   if (part.rolling) lines.push(`매주 오늘부터 다시 잡는 기간(채점하지 않음) ${part.rolling}`);
@@ -62,6 +70,7 @@ function windowLines(part) {
   if (waiting || early.length) {
     lines.push(`'36개월 밖'이라고 한 사업 ${waiting}${early.length ? `, 그보다 먼저 공고가 난 곳 ${early.length}: ${early.join(', ')} 이르게` : ''}. 틀릴 때만 드러나므로 맞음/맞춰 봄에 넣지 않습니다.`);
   }
+  if (part.latest) lines.push(`맞음은 처음 보도된 계획으로 정합니다. 공고 전 마지막 보도로 보면 ${part.latest.matched}/${part.latest.checked}입니다.`);
   if (part.postponed) lines.push(`처음 보도보다 뒤로 미뤄진 계획 ${part.postponed}`);
   return lines;
 }

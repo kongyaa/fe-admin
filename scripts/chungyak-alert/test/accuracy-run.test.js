@@ -6,11 +6,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { strToU8, zipSync } from 'fflate';
+import { parse } from 'yaml';
 import {
   MAX_WEEKS, checkHistory, closeWeek, emptyHistory, parseHistory,
 } from '../src/accuracy/history.js';
 import { MAIN_ARTIFACT, createArtifactStore } from '../src/accuracy/history-store.js';
-import { escapeMd } from '../src/accuracy/report.js';
+import { escapeMd, historyNotes } from '../src/accuracy/report.js';
 import { originOf, parseArgs, run } from '../src/accuracy/run.js';
 
 const sleep = async () => {};
@@ -55,12 +56,27 @@ test('artifact store: the newest successful main run is used; PR, fork, branch a
   const calls = [];
   const loaded = await storeOf(github(runs, calls)).load();
   assert.deepEqual([loaded.state, loaded.detail, loaded.history.startedAt], ['loaded', null, '2026-12-29']);
-  assert.equal(calls.length, 3);
+  // 목록 한 번, 실패한 실행(17)의 목록과 파일, 쓴 실행(5)의 목록과 파일
+  assert.equal(calls.length, 5);
 });
 
 test('artifact store: a history written by a PR run is refused even under the main name', async () => {
   const loaded = await storeOf(github([{ run: mainRun(5), artifact: { bytes: zipOf(saved({ origin: 'preview' })) } }])).load();
   assert.deepEqual([loaded.history, loaded.state, loaded.detail], [null, 'malformed', 'history_origin']);
+});
+
+test('artifact store: a run that failed on purpose after a long hold is inherited, any other failed run is not', async () => {
+  const good = { run: mainRun(5), artifact: { bytes: zipOf(saved()) } };
+  const failed = (artifact) => [{ run: mainRun(12, { conclusion: 'failure' }), artifact }, good];
+  const week = (extra) => ({ date: '2027-01-11', parts: {}, ...extra });
+  const start = async (runs) => {
+    const { history, state, detail } = await storeOf(github(runs)).load();
+    return [history.startedAt, state, detail];
+  };
+  assert.deepEqual(await start(failed({ bytes: zipOf(saved({ startedAt: '2026-12-01', weeks: [week({ stalled: ['window'] })] })) })), ['2026-12-01', 'loaded', null]);
+  for (const artifact of [null, { expired: true }, { bytes: zipOf('{') }, { bytes: zipOf(saved({ startedAt: '2026-12-01', weeks: [week()] })) }]) {
+    assert.deepEqual(await start(failed(artifact)), ['2026-12-29', 'loaded', null]);
+  }
 });
 
 test('artifact store: missing, expired and malformed histories start over with a reason', async () => {
@@ -106,6 +122,16 @@ test('history: broken entries are dropped and counted, an unknown shape throws',
   const { history: read, dropped } = checkHistory(history);
   assert.deepEqual([read.weeks.length, Object.keys(read.prices.open), Object.keys(read.windows.open), dropped], [1, ['a'], [], 4]);
   for (const text of ['null', '[]', '{"schema":1,"weeks":[]}']) assert.throws(() => parseHistory(text), /history_/);
+});
+
+test('history: a section that is missing or unreadable starts empty while the rest is kept', () => {
+  const history = emptyHistory('2026-12-29', 'main');
+  history.prices.open.a = { estimate: 1, area: 1, asOf: '2026-12-29', lastSeen: '2026-12-29' };
+  delete history.chances;
+  history.plans = { open: [] };
+  const read = checkHistory(history);
+  assert.deepEqual([read.reset, Object.keys(read.history.prices.open), read.history.chances], [['plans', 'chances'], ['a'], { open: {}, done: {}, cases: [] }]);
+  assert.match(historyNotes({ state: 'loaded', detail: null, ...read }).join(), /보도된 계획, 단계별 비율.*나머지는 이어 갑니다/);
 });
 
 test('history: 60 weeks at most, while unresolved predictions stay however old they are', () => {
@@ -218,6 +244,41 @@ test('a changed data shape and many vanished predictions are on top of the summa
   assert.match(held.summary(), /살펴볼 것\*\* 공고가 이어진 사업이 지도 빌드로는 3곳/);
   assert.match(held.summary(), /예상 시기와 실제 공고 \|.*채점 보류/);
   assert.deepEqual(JSON.parse(held.read('history.json')).windows, JSON.parse(first.read('history.json')).windows);
+});
+
+test('three weeks on hold in a row ask the workflow to fail, after the history is written', async () => {
+  const drifted = (date) => {
+    const data = site(date, [project()]);
+    data.sources.notices.linked = 3;
+    return () => Response.json(data);
+  };
+  const output = join(tempDir(), 'output');
+  writeFileSync(output, '');
+  const step = (date, data, history, env = {}) => weekly(date, data, history, { GITHUB_OUTPUT: output, ...env });
+  let last = await step('2027-01-04', () => Response.json(site('2027-01-04', [project()])), null);
+  // 같은 주에 여러 번 돌린 것은 3주가 아니다
+  for (const date of ['2027-01-11', '2027-01-12', '2027-01-13', '2027-01-18']) last = await step(date, drifted(date), last.read('history.json'));
+  assert.equal(readFileSync(output, 'utf8'), '');
+  const before = last.read('history.json');
+  // PR은 알리기만 한다
+  const pr = await step('2027-01-25', drifted('2027-01-25'), before, { GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/1/merge' });
+  assert.match(pr.summary(), /3주 넘게 잇달아/);
+  assert.equal(readFileSync(output, 'utf8'), '');
+  last = await step('2027-01-25', drifted('2027-01-25'), before);
+  assert.equal(last.code, 0);
+  assert.equal(readFileSync(output, 'utf8'), 'stalled=window\n');
+  const history = JSON.parse(last.read('history.json'));
+  assert.deepEqual([history.weeks.at(-1).stalled, Object.keys(history.windows.open)], [['window'], ['seoul-1']]);
+  // 고쳐지면 바로 풀린다
+  const fixed = await step('2027-02-01', () => Response.json(site('2027-02-01', [project()])), last.read('history.json'));
+  assert.deepEqual(JSON.parse(fixed.read('report.json')).stalled, []);
+});
+
+test('the workflow fails for a long hold only after the upload', () => {
+  const { steps } = parse(readFileSync(new URL('../../../.github/workflows/chungyak-accuracy.yml', import.meta.url), 'utf8')).jobs.check;
+  const upload = steps.findIndex((step) => step.uses?.startsWith('actions/upload-artifact'));
+  const fail = steps.findIndex((step) => step.if?.includes('steps.check.outputs.stalled'));
+  assert.ok(steps.some((step) => step.id === 'check') && upload > 0 && fail === steps.length - 1 && fail > upload);
 });
 
 test('stage shares (chances) in the site data reach the check', async () => {

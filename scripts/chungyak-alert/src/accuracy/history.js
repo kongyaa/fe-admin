@@ -48,7 +48,7 @@ const SECTIONS = {
   prices: PRICE,
   noticePrices: PRICE,
   windows: WINDOW,
-  plans: WINDOW,
+  plans: { ...WINDOW, open: (item) => WINDOW.open(item) && isMonth(item.firstFrom) && isMonth(item.firstTo) },
   chances: {
     open: (item) => isObject(item) && isChance(item) && [item.since, item.due, item.lastSeen].every(isDay) && (item.hit === null || isDay(item.hit)),
     answered: (item) => isChance(item) && typeof item.hit === 'boolean',
@@ -57,13 +57,16 @@ const SECTIONS = {
 
 /**
  * 읽은 기록의 꼴 검사. 큰 틀이 다르면 던진다(history_shape, 모르는 판이면 history_version).
+ * 부분(SECTIONS) 하나가 없거나 읽을 수 없으면 그 부분만 비우고 reset에 이름을 적는다(점검 항목이 늘 때마다 기록 전체를 버리지 않게).
  * 항목 하나가 깨졌으면 그것만 빼고 몇 개인지 돌려준다(조용히 사라지지 않게 보고서에 적는다).
  */
 export function checkHistory(data) {
   if (!isObject(data)) throw new AppError('history_shape');
   if (data.schema !== HISTORY_SCHEMA) throw new AppError('history_version');
-  const sections = Object.keys(SECTIONS).map((key) => data[key]).every((part) => isObject(part) && isObject(part.open) && isObject(part.done) && Array.isArray(part.cases));
-  if (!isDay(data.startedAt) || !Array.isArray(data.weeks) || !sections) throw new AppError('history_shape');
+  const readable = (part) => isObject(part) && isObject(part.open) && isObject(part.done) && Array.isArray(part.cases);
+  const reset = Object.keys(SECTIONS).filter((key) => !readable(data[key]));
+  if (!isDay(data.startedAt) || !Array.isArray(data.weeks) || reset.length === Object.keys(SECTIONS).length) throw new AppError('history_shape');
+  const sectionOf = (key) => (reset.includes(key) ? emptySection() : data[key]);
   let dropped = 0;
   const list = (items, valid) => {
     const kept = items.filter(valid);
@@ -78,10 +81,10 @@ export function checkHistory(data) {
     updatedAt: isDay(data.updatedAt) ? data.updatedAt : null,
     weeks: list(data.weeks, isWeek),
     ...Object.fromEntries(Object.entries(SECTIONS).map(([key, { open, answered }]) => [key, {
-      open: map(data[key].open, open), done: map(data[key].done, isDone), cases: list(data[key].cases, (item) => isCase(item, answered)),
+      open: map(sectionOf(key).open, open), done: map(sectionOf(key).done, isDone), cases: list(sectionOf(key).cases, (item) => isCase(item, answered)),
     }])),
   };
-  return { history, dropped };
+  return { history, dropped, reset };
 }
 
 export function parseHistory(text) {

@@ -385,14 +385,14 @@ test('plan: absent is 자료 없음, and plans that disappear later are pointed 
   assert.match(lost.alert, /plan/);
 });
 
-test('plan: scored against the plan as reported at the time, and postponed plans are counted', () => {
+test('plan: scored by month against the first report, and postponed plans are counted', () => {
   const announced = { windowStatus: 'announced', notices: [sale('2027-06-10')] };
   const { part, state } = planWeeks([
     ['2027-01-04', [seoul({ plan: plan('2027-03') }), seoul({ id: 'seoul-2', plan: plan('2027-03') })]],
     ['2027-03-29', [seoul({ plan: plan('2027-05', '2027-05', '2027-03-20') }), seoul({ id: 'seoul-2', plan: plan('2027-12', '2027-12', '2027-03-20') })]],
     ['2027-06-14', [seoul({ plan: plan('2027-05', '2027-05', '2027-03-20'), ...announced }), seoul({ id: 'seoul-2', plan: plan('2027-12', '2027-12', '2027-03-20') })]],
   ]);
-  assert.deepEqual([part.checked, part.matched, part.postponed, state.cases[0].missMonths], [1, 0, 1, 1]);
+  assert.deepEqual([part.checked, part.matched, part.postponed, state.cases[0].missMonths, state.cases[0].latestMissMonths], [1, 0, 1, 3, 1]);
 });
 
 test('plan: a sale already out when the plan first appears counts only if it came after the report', () => {
@@ -406,10 +406,42 @@ test('plan: a sale known only from the press (sold) is scored by its month', () 
   assert.deepEqual([state.cases[0].missMonths, state.cases[0].noticeDate], [1, '2027-02']);
 });
 
-test('plan: a window taken over by a reported plan is not scored as the stage rule', () => {
+// 새 홈의 지도 빌드(2026-12-29)가 실제로 내보낸 값에서 이 점검이 읽는 필드만 옮겼다(기사 주소만 바꿈)
+const BUILT_PLAN = {
+  id: 'seoul-1146', name: '노량진4', region: '서울', kind: '재개발', stage: '이주', stageDates: { 이주: '2023-12-12' }, live: false, notices: [],
+  window: { from: '2027-05', to: '2027-05' }, windowStatus: 'estimated', windowRule: 'reported',
+  plan: {
+    label: '2027년 5월', from: '2027-05', to: '2027-05', saleHouseholds: 266, brand: null, builder: '현대건설', outlet: '머니투데이', date: '2026-12-28', url: 'https://example.com/a', late: false,
+  },
+};
+// 계획(plan) 없이 같은 규칙 이름을 쓰는 지구
+const BUILT_TOWN = {
+  id: 'town-gwangmyeong-siheung', name: '광명시흥', region: '경기', kind: '공공주택지구', stage: '지구계획승인', live: false, notices: [],
+  window: { from: '2029-01', to: '2029-12' }, windowStatus: 'estimated', windowRule: 'reported',
+};
+
+test('plan: a project is scored by its plan only, while a town with the same rule name but no plan stays in windows', () => {
+  const site = siteOf([BUILT_PLAN, BUILT_TOWN]);
+  assert.deepEqual(Object.keys(checkWindows(site, fresh().windows, '2027-01-04').state.open), ['town-gwangmyeong-siheung']);
+  assert.deepEqual(Object.keys(checkPlans(site, fresh().plans, '2027-01-04').state.open), ['seoul-1146']);
+});
+
+test('plan: a postponed plan is judged by its first promise, and the latest report is a separate line', () => {
+  const later = { ...BUILT_PLAN, plan: { ...BUILT_PLAN.plan, from: '2027-10', to: '2027-10', date: '2027-03-30' } };
+  const steps = [['2027-01-04', [BUILT_PLAN]], ['2027-04-05', [later]], ['2027-06-07', [later]]];
+  const mid = planWeeks(steps).part;
+  assert.deepEqual([mid.overdue, mid.waiting, mid.postponed], [1, 0, 1]);
+  assert.match(mid.items[0], /예상 2027-05~2027-05\(마지막 보도 2027-10~2027-10\), 1개월 지났는데/);
+  const { part, state } = planWeeks([...steps, ['2027-10-11', [{ ...later, plan: undefined, windowStatus: 'announced', notices: [sale('2027-10-08')] }]]]);
+  assert.deepEqual([part.checked, part.matched, part.latest], [1, 0, { checked: 1, matched: 1 }]);
+  const { firstFrom, firstTo, from, missMonths, latestMissMonths } = state.cases[0];
+  assert.deepEqual([firstFrom, firstTo, from, missMonths, latestMissMonths], ['2027-05', '2027-05', '2027-10', 5, 0]);
+});
+
+test('plan: the stage rule prediction recorded before a plan appeared is kept as it was', () => {
   const { state } = weeks([
     ['2027-01-04', [seoul()]],
-    ['2027-01-11', [seoul({ id: 'x' }), seoul({ windowRule: 'reported-plan', window: { from: '2027-05', to: '2027-05' }, plan: plan('2027-05') })]],
+    ['2027-01-11', [seoul({ id: 'x' }), seoul({ windowRule: 'reported', window: { from: '2027-05', to: '2027-05' }, plan: plan('2027-05') })]],
   ]);
   assert.deepEqual([state.open['seoul-1'].entries.length, state.open['seoul-1'].entries[0].to], [1, '2028-06']);
 });
@@ -464,7 +496,7 @@ test('chance: a notice after the year is not a hit, and absent or lost data is s
 
 test('every recorded section survives being written and read back', () => {
   const history = fresh();
-  const site = siteOf([seoul({ saleHouseholds: 100, plan: plan('2027-05') }), town([block('A1', point(70000))], { windowStatus: 'done' })], { chances: CHANCES });
+  const site = siteOf([seoul({ saleHouseholds: 100 }), seoul({ id: 'seoul-2', plan: plan('2027-05') }), town([block('A1', point(70000))], { windowStatus: 'done' })], { chances: CHANCES });
   history.windows = checkWindows(site, history.windows, '2027-01-04').state;
   history.plans = checkPlans(site, history.plans, '2027-01-04').state;
   history.chances = checkChances(site, history.chances, '2027-01-04').state;

@@ -21,9 +21,13 @@ import { checkWindows } from './windows.js';
 
 // 지금 배포된 지도 자료와 지난 기록으로 정확도를 점검한다. 자료를 고치지 않고, 공공 API도 부르지 않는다.
 // 점검 자체를 못 하면(자료나 기록을 확인하지 못함, 코드 오류) 1로 끝난다. 정확도가 낮은 것은 '살펴볼 것'이지 실패가 아니다.
+// 한 항목을 3주 잇달아 채점하지 못하면 기록을 올린 뒤 워크플로가 실패로 끝난다(GITHUB_OUTPUT의 stalled).
 
 // 사이트는 하루 두 번 다시 만든다. 이보다 오래된 자료면 알린다
 const MAX_SITE_AGE_DAYS = 3;
+// 한 항목을 이만큼 잇달아 채점하지 못하면(매주 돌면 14일) 작업을 실패로 끝내 사람이 보게 한다
+const STALL_WEEKS = 3;
+const STALL_DAYS = 14;
 const MIN_GONE = 5;
 const MANY_GONE = 0.1;
 
@@ -76,6 +80,16 @@ function named(id, check) {
   }
 }
 
+// 이번까지 잇달아 채점을 보류한 항목들. weeks: 이번 주를 뺀 지난 결과(오래된 것부터). 같은 주에 여러 번 돌린 것만으로는 걸리지 않는다
+function stalledParts(parts, weeks, today) {
+  return parts.filter((part) => {
+    if (!part.held) return false;
+    const broken = weeks.findLastIndex((week) => !week.parts[part.id]?.held);
+    const streak = weeks.slice(broken + 1);
+    return streak.length + 1 >= STALL_WEEKS && daysBetween(streak[0].date, today) >= STALL_DAYS;
+  });
+}
+
 // 순수 함수: 사이트 자료 + 기록 → 보고서와 다음 기록
 export function buildReport({
   site, press, loaded, today, origin,
@@ -99,9 +113,12 @@ export function buildReport({
     named('rate', () => checkCompetition(site, press)),
     ...named('rental', () => [checkDates(site), checkAudienceKnown(site), checkAudienceText(site)]),
   ];
+  const earlier = before.weeks.filter((item) => item.date !== today);
+  const stalled = stalledParts(parts, earlier, today);
   const week = {
     date: today,
     siteDate,
+    ...(stalled.length ? { stalled: stalled.map((part) => part.id) } : {}),
     parts: Object.fromEntries(parts.filter((part) => !part.missing).map((part) => [part.id, {
       checked: part.checked, matched: part.matched, notCheckable: part.notCheckable.total, waiting: part.waiting, ...(part.overdue ? { overdue: part.overdue } : {}), ...(part.held ? { held: true } : {}),
     }])),
@@ -109,6 +126,7 @@ export function buildReport({
   const history = closeWeek({ ...before, ...Object.fromEntries(Object.entries(tracked).map(([key, { state }]) => [key, state])) }, { today, week, origin });
   const ageDays = siteDate ? daysBetween(siteDate, today) : null;
   const notes = [...historyNotes(loaded), ...new Set(Object.values(tracked).map(({ alert }) => alert).filter(Boolean))];
+  if (stalled.length) notes.unshift(`${stalled.map((part) => part.title).join(', ')}: ${STALL_WEEKS}주 넘게 잇달아 채점하지 못했습니다. 아래 까닭을 보고 자료의 꼴이나 점검 코드를 고쳐야 합니다.`);
   // 한꺼번에 많이 사라지면 사업이 끝난 것이 아니라 번호나 꼴이 바뀐 것일 수 있다
   for (const part of parts) {
     const open = part.waiting + (part.overdue ?? 0) + (part.rolling ?? 0) + (part.far?.waiting ?? 0);
@@ -122,7 +140,8 @@ export function buildReport({
     history: {
       state: loaded.state, detail: loaded.detail, dropped: loaded.dropped, startedAt: history.startedAt, weeks: history.weeks.length,
     },
-    previous: before.weeks.filter((item) => item.date !== today).at(-1) ?? null,
+    previous: earlier.at(-1) ?? null,
+    stalled: stalled.map((part) => part.id),
     notes,
     parts: parts.map((part) => ({ ...part, status: statusOf(part) })),
   };
@@ -132,7 +151,7 @@ export function buildReport({
 // 로그에는 건수와 상태 종류만 남긴다
 export function logLines({ report }) {
   return [
-    `accuracy history=${report.history.state}${report.history.detail ? `:${report.history.detail}` : ''} dropped=${report.history.dropped} weeks=${report.history.weeks} site_age_days=${report.site.ageDays ?? 'unknown'}`,
+    `accuracy history=${report.history.state}${report.history.detail ? `:${report.history.detail}` : ''} dropped=${report.history.dropped} weeks=${report.history.weeks} site_age_days=${report.site.ageDays ?? 'unknown'}${report.stalled.length ? ` stalled=${report.stalled.join(',')}` : ''}`,
     ...report.parts.map((part) => `accuracy ${part.id} ${part.missing ? 'missing'
       : `checked=${part.checked} matched=${part.matched} not_checkable=${part.notCheckable.total} waiting=${part.waiting} overdue=${part.overdue ?? 0} gone=${part.gone ?? 0} look=${part.items.length}${part.held ? ' held' : ''}`}`),
   ];
@@ -180,6 +199,8 @@ export async function run({
     writeFileSync(join(args.out, 'summary.md'), markdown);
     await from.save(result.history);
     summary(markdown);
+    // 기록을 올린 뒤에 실패로 끝내는 일은 워크플로의 마지막 단계가 한다. PR은 배포된 자료를 고칠 수 없으므로 알리기만 한다
+    if (result.report.stalled.length && originOf(env) === MAIN_ORIGIN && env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `stalled=${result.report.stalled.join(',')}\n`);
     for (const line of logLines(result)) log(line);
     return 0;
   } catch (error) {

@@ -4,6 +4,7 @@ import { isFinished, summarize, track } from './predictions.js';
 import { noticeProblem } from './site-shape.js';
 
 // 보도된 분양 계획(projects[].plan)과 실제 공고. 예측한 날은 기사 날짜다.
+// 계획이 미뤄지면 처음 보도한 기간으로 채점하고, 마지막 보도로 본 결과는 따로 적는다.
 
 const NO_PLANS = '사이트 자료에 보도된 분양 계획(plan)이 아직 없습니다';
 
@@ -27,7 +28,6 @@ export function checkPlans(site, state, date) {
   const next = alert ? state : track({
     site, state, date, dated: true, predict: (project) => planOf(project, date),
   });
-  // 계획이 계속 미뤄지면 빗나간 것으로 잡히지 않는다. 몇 곳이 미뤄졌는지 따로 센다
-  const postponed = Object.values(next.open).filter(({ entries }) => entries.at(-1).to > entries[0].to).length;
+  const postponed = Object.values(next.open).filter(({ entries, firstTo }) => entries.at(-1).to > firstTo).length;
   return { part: summarize({ id: 'plan', title, state: next, date, extra: { postponed } }), state: next, alert };
 }

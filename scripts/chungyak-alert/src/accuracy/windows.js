@@ -1,12 +1,11 @@
 import { WINDOW_RULES, addMonths, toMonth } from '../pipeline/expected-window.js';
+import { planOf } from './plans.js';
 import {
   PLAN_LATE, isFinished, summarize, track,
 } from './predictions.js';
 import { PREDICTING, noticeProblem, windowProblem } from './site-shape.js';
 
 // 지도가 보여 주는 예상 시기(단계별 규칙, 지구의 다음 블록 계획)와 실제 공고.
-
-const REPORTED_PLAN = 'reported-plan';
 
 // 오늘부터 다시 잡는 기간인지. 매주 밀려서 어떤 공고든 '맞음'이 되므로 채점하지 않는다
 function isRolling(project, date) {
@@ -18,8 +17,9 @@ function isRolling(project, date) {
 
 // 지금 사이트가 보여 주는 예측. 예측이 아니면(이미 공고, 접수 중, 준공, 단계 모름) null
 export function predictionOf(project, date) {
-  // 보도된 계획이 기간을 대신한 사업(reported-plan)은 plans.js가 채점한다. 여기서는 그 전에 보여 주던 규칙의 예측이 남는다
-  if (!PREDICTING.includes(project.windowStatus) || project.windowRule === REPORTED_PLAN || isFinished(project)) return null;
+  // 보도된 계획(plan)이 있는 사업은 plans.js가 채점한다. 여기서는 그 전에 보여 주던 규칙의 예측이 있으면 그것만 남는다.
+  // 규칙 이름(windowRule 'reported')으로 가르지 않는다: 계획 자료 없이 그 이름을 쓰는 지구가 있다
+  if (!PREDICTING.includes(project.windowStatus) || planOf(project, date) || isFinished(project)) return null;
   const base = {
     since: date, until: date, stage: project.stage ?? '단계 모름', rule: project.windowRule ?? null,
   };
@@ -33,7 +33,7 @@ export function predictionOf(project, date) {
 /** state: 기록의 windows. date: 사이트 자료의 날짜. 반환 { part, state, alert(기록을 건드리지 않은 이유 또는 null) } */
 export function checkWindows(site, state, date) {
   // 아직 분양하지 않은 사업인데 예측이 하나도 읽히지 않는 경우
-  const pending = site.projects.filter((project) => state.open[project.id] && !isFinished(project) && project.windowStatus !== 'done' && project.windowRule !== REPORTED_PLAN);
+  const pending = site.projects.filter((project) => state.open[project.id] && !isFinished(project) && project.windowStatus !== 'done' && !planOf(project, date));
   const vanished = pending.length > 0 && !pending.some((project) => predictionOf(project, date))
     ? '전에 있던 예상 시기가 자료에서 모두 사라졌습니다. 꼴이 바뀌었는지 확인하세요. 지난 기록은 그대로 두었습니다.' : null;
   const alert = noticeProblem(site) ?? windowProblem(site) ?? vanished;

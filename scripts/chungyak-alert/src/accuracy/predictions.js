@@ -10,6 +10,7 @@ import { MIN_CASES, createPart, objectsOf } from './part.js';
 // 공고가 이어진 뒤에는 기간이 다시 계산되므로, 이어지기 전에 보여 주던 것을 기록해 두었다가 공고일에 보여 주던 예측으로 채점한다.
 //
 // 기록: open[id] = { name, lastSeen, known(이미 본 분양 공고 번호), entries(보여 준 예측, 오래된 것부터) }
+//   보도된 계획은 처음 보도된 기간(firstFrom, firstTo)도 적는다. 미뤄진 계획을 마지막 보도로 채점하면 늘 맞기 때문이다.
 //   entry = { since, until, stage, rule, from, to, rolling? } 또는 { …, far: true }
 // done[id] = { at, late? }. 서울 사업은 첫 분양 공고 한 번만 채점한다. 공공주택지구는 '다음 블록'이라 공고가 날 때마다 채점하고 새로 시작한다.
 
@@ -33,7 +34,7 @@ export const REASON = {
   sameWeek: '한 지구에서 같은 때 난 다른 블록(첫 공고로만 채점)',
   rolling: '매주 오늘부터 다시 잡는 기간이라 늘 맞음',
   gone: '8주 넘게 사이트에 없어 닫은 예측',
-  late: '처음 볼 때 이미 공고가 이어져 있던 사업',
+  late: '예측을 기록하기 전에 이미 분양한 사업',
 };
 
 export const isSeoul = (project) => project.region === '서울';
@@ -66,6 +67,10 @@ function shownAt(entries, day) {
   return last?.rule === PLAN_LATE ? shown.findLast((item) => !item.rolling) ?? last : last;
 }
 
+// 채점할 기간: 처음 보도된 계획이 있으면 그것, 아니면 그날 보여 주던 예측
+const promised = (open, entry) => (open.firstFrom ? { from: open.firstFrom, to: open.firstTo } : { from: entry.from, to: entry.to });
+const missOf = ({ from, to }, day) => Math.min(monthsBetween(from, day), 0) || Math.max(monthsBetween(to, day), 0);
+
 // missMonths: 음수면 예측보다 이르게, 양수면 늦게, 0이면 기간 안. day: 공고일(달만 알면 그달 말일로 넘긴다)
 function judge(open, { name, day, shownDay = day }, date) {
   const entry = shownAt(open.entries, day);
@@ -75,9 +80,10 @@ function judge(open, { name, day, shownDay = day }, date) {
   };
   if (entry.rolling) return { ...base, reason: REASON.rolling };
   if (entry.far) return { ...base, far: true, missMonths: Math.min(monthsBetween(addMonths(entry.until, FAR_MONTHS), day), 0) };
-  const early = Math.min(monthsBetween(entry.from, day), 0);
-  const late = Math.max(monthsBetween(entry.to, day), 0);
-  return { ...base, inside: early === 0 && late === 0, missMonths: early || late };
+  const missMonths = missOf(promised(open, entry), day);
+  // from·to는 마지막으로 보여 준 기간이고, 맞음은 처음 약속으로 정한다
+  const first = open.firstFrom ? { firstFrom: open.firstFrom, firstTo: open.firstTo, latestMissMonths: missOf(entry, day) } : {};
+  return { ...base, ...first, inside: missMonths === 0, missMonths };
 }
 
 const closedCase = (open, reason, date, notice = null) => ({
@@ -95,6 +101,7 @@ export function track({
   const open = { ...state.open };
   const done = { ...state.done };
   const cases = [...state.cases];
+  const promise = (entry) => (dated ? { firstFrom: entry.from, firstTo: entry.to } : {});
   for (const project of site.projects) {
     const { id } = project;
     if (done[id]) continue;
@@ -111,7 +118,11 @@ export function track({
       }
       if (!entry) continue;
       item = {
-        name: project.name, lastSeen: date, entries: [entry], known: dated && seoul ? sale.filter((notice) => notice.announceDate < entry.since).map((notice) => notice.key) : known,
+        name: project.name,
+        lastSeen: date,
+        ...promise(entry),
+        entries: [entry],
+        known: dated && seoul ? sale.filter((notice) => notice.announceDate < entry.since).map((notice) => notice.key) : known,
       };
     }
     const { since } = item.entries[0];
@@ -130,7 +141,7 @@ export function track({
       close(judge(item, { name: first.name, day: first.announceDate }, date));
       if (!seoul && entry) {
         open[id] = {
-          name: project.name, lastSeen: date, known, entries: [entry],
+          name: project.name, lastSeen: date, ...promise(entry), known, entries: [entry],
         };
       }
     } else if (finished && soldMonth && soldMonth >= toMonth(since)) {
@@ -141,6 +152,7 @@ export function track({
       // 사업시행인가를 지나며 한꺼번에 이어진 예전 공고(이웃 단지 등)는 이미 본 것으로만 적는다.
       // 오피스텔 공고만 난 서울 사업은 아파트 공고가 날 때까지 마지막 예측을 그대로 둔다
       open[id] = {
+        ...item,
         name: project.name,
         lastSeen: item.lastSeen > date ? item.lastSeen : date,
         known: [...new Set([...item.known, ...known])],
@@ -169,12 +181,18 @@ export function summarize({
   const { check, skip, finish, part } = createPart(id, title);
   const stages = {};
   const farEarly = [];
+  const latest = { checked: 0, matched: 0 };
   for (const item of state.cases) {
     if (item.reason !== undefined) skip(item.reason);
     else if (item.far) farEarly.push(`${item.name} ${Math.abs(item.missMonths)}개월`);
     else {
-      check(item.inside, `${item.name}(${item.stage}): 예상 ${item.from}~${item.to}, 실제 공고 ${item.noticeDate} ${item.notice}, `
+      const moved = item.firstFrom && (item.firstFrom !== item.from || item.firstTo !== item.to);
+      check(item.inside, `${item.name}(${item.stage}): 예상 ${item.firstFrom ?? item.from}~${item.firstTo ?? item.to}${moved ? `(마지막 보도 ${item.from}~${item.to})` : ''}, 실제 공고 ${item.noticeDate} ${item.notice}, `
         + `${Math.abs(item.missMonths)}개월 ${item.missMonths < 0 ? '이르게' : '늦게'} 나옴`);
+      if (item.firstFrom) {
+        latest.checked += 1;
+        if (item.latestMissMonths === 0) latest.matched += 1;
+      }
       const stage = stages[item.stage] ??= { checked: 0, matched: 0, missMonths: [] };
       stage.checked += 1;
       if (item.inside) stage.matched += 1;
@@ -185,14 +203,16 @@ export function summarize({
 
   const standing = Object.values(state.open).map((item) => ({ item, entry: shownAt(item.entries, date) ?? item.entries.at(-1) }));
   const fixed = standing.filter(({ entry }) => !entry.far && !entry.rolling);
-  const ended = fixed.map(({ item, entry }) => ({ name: item.name, entry, months: monthsBetween(entry.to, date) })).filter(({ months }) => months > 0)
+  const lateBy = ({ item, entry }) => monthsBetween(promised(item, entry).to, date);
+  const ended = fixed.map(({ item, entry }) => ({ item, entry, months: lateBy({ item, entry }) })).filter(({ months }) => months > 0)
     .sort((a, b) => b.months - a.months);
-  part.items.push(...ended.map(({ name, entry, months }) => `${name}(${entry.stage}): 예상 ${entry.from}~${entry.to}, ${months}개월 지났는데 이어진 공고 없음`));
+  part.items.push(...ended.map(({ item, entry, months }) => `${item.name}(${entry.stage}): 예상 ${promised(item, entry).from}~${promised(item, entry).to}`
+    + `${promised(item, entry).to === entry.to ? '' : `(마지막 보도 ${entry.from}~${entry.to})`}, ${months}개월 지났는데 이어진 공고 없음`));
   const late = {};
   for (const { entry, months } of ended) (late[entry.stage] ??= []).push(months);
   return finish({
     waiting: fixed.length - ended.length,
-    waitingByStage: tally(fixed.filter(({ entry }) => monthsBetween(entry.to, date) <= 0).map(({ entry }) => entry.stage)),
+    waitingByStage: tally(fixed.filter((standingItem) => lateBy(standingItem) <= 0).map(({ entry }) => entry.stage)),
     overdue: ended.length,
     overdueMedian: middle(ended.map(({ months }) => months)),
     overdueByStage: Object.fromEntries(Object.entries(late).map(([stage, months]) => [stage, { count: months.length, months, medianMonths: middle(months) }])),
@@ -200,6 +220,7 @@ export function summarize({
     rolling: standing.filter(({ entry }) => entry.rolling).length,
     gone: Object.values(state.open).filter((item) => item.lastSeen < date).length,
     byStage: Object.fromEntries(Object.entries(stages).map(([stage, item]) => [stage, { ...item, medianMiss: middle(item.missMonths) }])),
+    ...(latest.checked ? { latest } : {}),
     notes,
     ...extra,
   });

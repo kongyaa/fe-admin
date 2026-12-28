@@ -69,7 +69,8 @@ function readZip(bytes) {
 
 /**
  * GitHub Actions 아티팩트에서 읽는다. save는 dir에 파일만 쓰고, 올리는 일은 워크플로의 upload-artifact가 한다.
- * main에서 예약이나 수동으로 돌아 성공한 실행만 본다. PR 실행은 셋으로 막는다: 실행의 종류(event)와 저장소(포크의 main 브랜치),
+ * main에서 예약이나 수동으로 돌아 성공한 실행만 본다. 예외 하나: 채점 보류가 이어져 일부러 실패로 끝낸 실행(기록의 마지막 주에 stalled)은
+ * 점검을 마치고 기록을 올렸으므로 이어받는다. 버리면 다른 항목이 그사이 적은 예측을 잃는다. 다른 까닭으로 실패한 실행은 보지 않는다. PR 실행은 셋으로 막는다: 실행의 종류(event)와 저장소(포크의 main 브랜치),
  * 아티팩트 이름(PR은 다른 이름으로 올린다), 기록 안의 origin.
  * 가장 최근 것이 없거나 깨졌으면 그 앞의 실행을 차례로 보고, 그때도 detail에 이유를 남긴다. 끝까지 없으면 새로 시작한다.
  */
@@ -119,13 +120,14 @@ export function createArtifactStore({
 
   return {
     async load() {
-      const runs = (await list(`workflows/${WORKFLOW_FILE}/runs?branch=main&status=success&per_page=100`, 'workflow_runs'))
-        .filter((run) => run?.head_branch === 'main' && run.conclusion === 'success' && MAIN_EVENTS.includes(run.event)
+      const runs = (await list(`workflows/${WORKFLOW_FILE}/runs?branch=main&status=completed&per_page=100`, 'workflow_runs'))
+        .filter((run) => run?.head_branch === 'main' && ['success', 'failure'].includes(run.conclusion) && MAIN_EVENTS.includes(run.event)
           && run.head_repository?.full_name === repository && String(run.id) !== String(runId))
         .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
       let failed = null;
       for (const run of runs.slice(0, MAX_RUNS)) {
         const found = await fromRun(run);
+        if (run.conclusion === 'failure' && !found.history?.weeks.at(-1)?.stalled) continue;
         if (found.history) return failed ? { ...found, detail: failed.detail ?? failed.state } : found;
         failed ??= found;
       }
