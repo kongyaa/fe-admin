@@ -421,36 +421,65 @@ const counted = (fetch, counter) => (...args) => {
  * stats = { blocks, priced, estimated, competition, calls, errors(종류, 중복 없음), skipped }
  * - key가 없으면 청약홈·국토부를 부르지 않고 보도된 경쟁률만 쓴다(skipped: 'no_key').
  * - 국토부 매매·분양권은 실행에 클라이언트 하나씩이라 같은 시군구·달은 한 번만 부른다. calls는 실제 HTTP 요청 수(재시도 포함).
+ * - openStore가 저장소(src/store/trade-store.js)를 주면 저장된 달을 먼저 쓰고, 끝나면 저장·닫은 뒤 onStoreLine에 로그 한 줄을 넘긴다.
+ *   null을 주면(접속 주소 없음) DB 없이 돈다.
  */
 export async function buildPerformance(targets, {
   fetch = globalThis.fetch, key = null, today, config = loadConfig(), sleep, clients = null,
+  openStore = () => null, onStoreLine = () => {},
 }) {
   const counter = { calls: 0 };
   const errors = [];
   const results = new Map();
   const hasKey = Boolean(key);
   let deps = { getModels: null, molit: null, presale: null, competition: null };
+  let store = null;
   if (hasKey && targets.some((target) => target.notice)) {
     const f = counted(fetch, counter);
+    const presaleBudgetMs = config.market?.presale?.budgetMs ?? 120000;
+    let presaleError = null;
     deps = clients ?? {
       // 첫 시간 초과·네트워크 실패 뒤에는 남은 블록의 주택형을 부르지 않는다(잡 시간 보호)
       getModels: createModelLookup({ fetch: f, key, sleep }),
       molit: createMolitClient({ fetch: f, key, sleep }),
       presale: createPresaleClient({
-        fetch: f, key, sleep, budgetMs: config.market?.presale?.budgetMs ?? 120000, onSoft: (kind) => errors.push(kind),
+        fetch: f,
+        key,
+        sleep,
+        budgetMs: presaleBudgetMs,
+        onSoft: (kind) => {
+          presaleError = kind;
+          errors.push(kind);
+        },
       }),
       competition: createCompetitionClient({ fetch: f, key, sleep }),
     };
+    // 저장된 달을 다시 받는 데는 분양권 시간 예산의 절반까지만 쓴다(저장된 값이 없는 달을 받을 시간을 남긴다)
+    store = openStore({ refreshBudgetMs: presaleBudgetMs / 2 });
+    if (store) {
+      deps = {
+        ...deps,
+        molit: store.wrapSale(deps.molit),
+        presale: deps.presale && store.wrapPresale(deps.presale, () => presaleError),
+      };
+    }
   }
-  for (const target of targets) {
-    try {
-      // 키가 없으면 공고가 있어도 조회하지 않는다(보도된 경쟁률만)
-      const input = hasKey ? target : { ...target, notice: null };
-      results.set(target.id, await blockPerformance(input, {
-        config, today, ...deps, hasKey, errors,
-      }));
-    } catch (error) {
-      errors.push(safeError(error) === 'unexpected_error' ? 'performance_unexpected' : safeError(error));
+  try {
+    for (const target of targets) {
+      try {
+        // 키가 없으면 공고가 있어도 조회하지 않는다(보도된 경쟁률만)
+        const input = hasKey ? target : { ...target, notice: null };
+        results.set(target.id, await blockPerformance(input, {
+          config, today, ...deps, hasKey, errors,
+        }));
+      } catch (error) {
+        errors.push(safeError(error) === 'unexpected_error' ? 'performance_unexpected' : safeError(error));
+      }
+    }
+  } finally {
+    if (store) {
+      await store.finish();
+      onStoreLine(store.line());
     }
   }
   const values = [...results.values()];

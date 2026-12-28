@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { collectApplyhome } from '../sources/applyhome.js';
+import { openTradeStore } from '../store/trade-store.js';
 import {
   AppError, decodeServiceKey, kstToday, maskServiceKey, maskValue, safeError, safeHttpUrl,
 } from '../util.js';
@@ -92,7 +93,7 @@ function toPublic(project) {
 // 분양 성과(블록별 분양 지구의 공고 난 블록): 분양가, 주변 시세 비교, 경쟁률. 공고 연결·블록별 현황 뒤에 부른다.
 // 어떤 실패도 지도 빌드를 멈추지 않는다(블록마다 따로 처리하고, 남은 예외는 performance_failed로 센다).
 async function collectPerformance(projects, {
-  fetch, env, today, sleep, fullNotices, performance, config,
+  fetch, env, today, sleep, fullNotices, performance, config, openStore, onStoreLine,
 }) {
   const empty = (errors, skipped = null) => ({
     results: new Map(),
@@ -106,7 +107,7 @@ async function collectPerformance(projects, {
     const targets = projects.flatMap((project) => performanceTargets(project, { fullByKey, today }));
     if (targets.length === 0) return empty([], key ? null : 'no_key');
     return await performance(targets, {
-      fetch, key, today, sleep, ...(config ? { config } : {}),
+      fetch, key, today, sleep, openStore: (options) => openStore({ env, ...options }), onStoreLine, ...(config ? { config } : {}),
     });
   } catch {
     return empty(['performance_failed']);
@@ -271,6 +272,9 @@ export async function buildMap({
   performance = buildPerformance,
   news = collectNews,
   config = null,
+  // 실거래 저장소(docs/DB.md). 접속 주소가 없으면 null을 돌려줘 DB 없이 돈다. onStoreLine은 로그 한 줄을 받는다(출력에는 싣지 않음)
+  openStore = openTradeStore,
+  onStoreLine = () => {},
 } = {}) {
   const seoul = seoulFile
     ? parseSeoulWorkbook(readFile(seoulFile), { fileName: basename(seoulFile) })
@@ -292,7 +296,7 @@ export async function buildMap({
     newsFile, loadNewsFile, towns, projects: staged,
   });
   const perf = await collectPerformance(staged, {
-    fetch, env, today, sleep, fullNotices: notices.notices, performance, config,
+    fetch, env, today, sleep, fullNotices: notices.notices, performance, config, openStore, onStoreLine,
   });
   const newsResult = await collectMapNews(staged, {
     fetch, env, today, sleep, news,
@@ -431,6 +435,7 @@ export async function run({
 } = {}) {
   try {
     const args = parseArgs(argv);
+    let storeLine = 'db=off';
     const data = await buildMap({
       fetch,
       env,
@@ -440,10 +445,14 @@ export async function run({
       newtownsFile: args.newtownsFile,
       newsFile: args.newsFile,
       previous: previousSource(args, env),
+      onStoreLine: (line) => {
+        storeLine = line;
+      },
     });
     mkdirSync(dirname(args.out), { recursive: true });
     writeFileSync(args.out, `${JSON.stringify(data)}\n`);
     for (const line of summaryLines(data)) log(line);
+    log(storeLine);
     return 0;
   } catch (error) {
     log(`map failed=${safeError(error)}`);
