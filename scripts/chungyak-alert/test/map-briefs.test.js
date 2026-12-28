@@ -117,6 +117,12 @@ test('district brief: says nothing about articles unless Naver search ran for th
   assert.ok(!textOf(other).join('').includes('모은 기사는 없습니다'));
   // 검색한 사업이 하나도 없는 빈 Set도 모으지 않은 것과 같다(네이버 각주 없음)
   assert.equal(districtBrief('도봉구', stats, { today, newsSearched: new Set() }).foot.length, 2);
+  // 가장 최근 기사가 이번에 검색하지 못한 사업의 것(이전 배포에서 이은 기사)이면 기사 문장을 빼고, '없다'고도 하지 않는다
+  const jungnang = projects.filter((p) => p.district === '중랑구');
+  const holder = jungnang.find((p) => p.news?.length);
+  const others = new Set(jungnang.filter((p) => p !== holder).map((p) => p.id));
+  const carried = textOf(districtBrief('중랑구', stats, { today, newsSearched: others })).join('');
+  assert.ok(others.size > 0 && !carried.includes('관련 소식') && !carried.includes('기사는 없습니다'));
   // 모으지 않았으면 사업에 남은 기사가 있어도 쓰지 않는다
   assert.ok(!textOf(districtBrief('중랑구', stats, { today, newsSearched: null })).join('').includes('관련 소식'));
 });
