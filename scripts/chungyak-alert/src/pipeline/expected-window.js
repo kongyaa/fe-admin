@@ -64,7 +64,7 @@ const years = (months) => String(months / 12);
 
 // 이 단계에 든 지 LIKELY_SOLD_MONTHS달이 넘었는데 이어진 공고가 없으면 이미 분양했을 가능성이 크다(공고 연결이 안 됐을 뿐).
 // 이주는 넣지 않는다: 이주 1년이 넘은 21곳을 기사로 확인했더니 분양한 곳이 하나도 없었다(2026-12-29).
-// 그 앞 단계(사업시행인가, 관리처분인가, 공공주택지구 단계)와 30개월이 안 된 착공은 지연으로 본다. site/app.js와 같은 값.
+// 그 앞 단계(사업시행인가, 관리처분인가, 공공주택지구 단계)와 30개월이 안 된 착공은 지연으로 본다. site/home-core.js와 같은 값.
 export const LIKELY_SOLD_STAGES = ['착공', '일반분양'];
 export const LIKELY_SOLD_MONTHS = 30;
 
@@ -106,13 +106,13 @@ export function planRange(expected) {
   return month ? { from: month, to: month } : null;
 }
 
-// 'A-1', 'A1BL', 'A1블록' -> 'A1' (출처마다 블록 표기가 달라 비교용으로만 쓴다). site/app.js의 blockKey와 같게 둔다.
+// 'A-1', 'A1BL', 'A1블록' -> 'A1' (출처마다 블록 표기가 달라 비교용으로만 쓴다). site/core.js의 blockKey와 같게 둔다.
 // 글자와 숫자 사이의 '-'만 뺀다. 'A2-1'은 'A21'과 다른 블록이라 그대로 둔다.
 export function blockKey(value) {
   return String(value ?? '').toUpperCase().replace(/\s+/g, '').replace(/(BL|블록)$/, '').replace(/(?<=[A-Z])-(?=\d)/g, '');
 }
 
-// 보도 기사·자료를 낸 곳: source.outlet, 없으면 제목 끝 괄호, 없으면 주소의 호스트. site/app.js의 sourceOutlet과 같게 둔다.
+// 보도 기사·자료를 낸 곳: source.outlet, 없으면 제목 끝 괄호, 없으면 주소의 호스트. site/core.js의 sourceOutlet과 같게 둔다.
 export function sourceOutlet(source) {
   if (source?.outlet) return String(source.outlet);
   const paren = /\(([^()]+)\)\s*$/.exec(String(source?.title ?? ''));
@@ -126,7 +126,7 @@ export function sourceOutlet(source) {
 
 const joinBlocks = (blocks) => blocks.join('·');
 
-// 사전청약은 본청약 공고가 아니다. 분양 계획을 채우거나 최근 분양으로 세지 않는다(site/app.js와 같은 값).
+// 사전청약은 본청약 공고가 아니다. 분양 계획을 채우거나 최근 분양으로 세지 않는다(site/core.js와 같은 값).
 export const PRE_SUBSCRIPTION = '사전청약';
 
 // a가 b와 같거나 뒤인지. 둘 다 일까지 있으면 날짜로, 아니면 달로 비교한다. 어느 쪽이든 날짜가 아니면 null.
@@ -153,10 +153,10 @@ export function reportDate(plan) {
   return (plan.sources ?? []).map((source) => source?.date).filter((date) => toMonth(date)).sort()[0] ?? null;
 }
 
-// 비교용 이름: 공백·가운뎃점과 글자-숫자 사이 '-'를 뺀다(site/app.js의 compactName과 같다)
+// 비교용 이름: 공백·가운뎃점과 글자-숫자 사이 '-'를 뺀다(site/core.js의 compactName과 같다)
 export const compactName = (value) => String(value ?? '').toUpperCase().replace(/[\s·]/g, '').replace(/(?<=[A-Z])-(?=\d)/g, '');
 
-// 공고명에 블록 이름이 있는지. 'A2'는 '…(A-2BL)'에 맞고 'A20'·'BA2'·'A2-1'에는 맞지 않는다(site/app.js nameHasBlock과 같다)
+// 공고명에 블록 이름이 있는지. 'A2'는 '…(A-2BL)'에 맞고 'A20'·'BA2'·'A2-1'에는 맞지 않는다(site/core.js nameHasBlock과 같다)
 export function nameHasBlock(name, block) {
   const key = blockKey(block);
   if (key.length < 2) return false;
@@ -168,11 +168,11 @@ export function nameHasBlock(name, block) {
   return false;
 }
 
-// 청약홈 공고 유형 중 임대와 사전청약. site/app.js의 RENTAL_NOTICE_TYPES·NOTICE_PRE_SUBSCRIPTION과 같은 값.
+// 청약홈 공고 유형 중 임대와 사전청약. site/core.js의 RENTAL_NOTICE_TYPES·NOTICE_PRE_SUBSCRIPTION과 같은 값.
 export const RENTAL_NOTICE_TYPES = ['민간임대', '공공지원민간임대'];
 export const NOTICE_PRE_SUBSCRIPTION = '민간사전청약';
 // 임대 공고: 청약홈 임대 유형이거나, 유형·공고명에 '임대'·'행복주택'이 있는 공고('A-1블록 행복주택', 'A-4블록 6년 분양전환공공임대주택').
-// 블록별 현황에서 임대 공고는 그 블록의 임대 줄에만, 분양 공고는 분양 줄에만 붙는다. site/app.js isRentalNotice와 같은 규칙.
+// 블록별 현황에서 임대 공고는 그 블록의 임대 줄에만, 분양 공고는 분양 줄에만 붙는다. site/core.js isRentalNotice와 같은 규칙.
 export const isRentalNotice = (notice) => RENTAL_NOTICE_TYPES.includes(notice?.typeLabel)
   || /임대|행복주택/.test(`${notice?.typeLabel ?? ''} ${notice?.name ?? ''}`);
 
@@ -346,7 +346,7 @@ export function applyWindow(project, today, { liveEnd = null } = {}) {
   };
 }
 
-// 정렬 순서이기도 하다. site/app.js의 BUCKET_ORDER와 같게 둔다.
+// 정렬 순서이기도 하다.
 export const BUCKETS = ['live', 'soon', 'mid', 'far', 'announced', 'overdue', 'likely_sold', 'done'];
 
 // 상태가 곧 구간인 값
