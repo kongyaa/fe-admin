@@ -79,8 +79,18 @@ function factEntry(raw) {
   return { label: required(entry.label), value: required(entry.value) };
 }
 
+// 기관이 발표한 보증금 상한: 주변 전세의 share(0~1) 이하. 발표한 곳(by)과 출처가 있어야 한다
+function capEntry(raw) {
+  if (isEmpty(raw)) return null;
+  const entry = object(raw, ['share', 'by', 'source']);
+  const share = positive(entry.share) ?? fail('field');
+  if (share > 1) fail('field');
+  if (isEmpty(entry.source)) fail('source');
+  return { share, by: required(entry.by), source: sourceEntry(entry.source) };
+}
+
 function noticeEntry(raw) {
-  const entry = object(raw, ['seq', 'summary', 'audienceText', 'facts', 'conditions', 'complexes', 'sources']);
+  const entry = object(raw, ['seq', 'summary', 'audienceText', 'facts', 'conditions', 'depositCap', 'complexes', 'sources']);
   const seq = required(entry.seq);
   if (!/^\d{1,12}$/.test(seq)) fail('field');
   const complexes = list(entry.complexes).map(complexEntry);
@@ -93,6 +103,7 @@ function noticeEntry(raw) {
     audienceText: text(entry.audienceText),
     facts: list(entry.facts).map(factEntry),
     conditions: text(entry.conditions),
+    depositCap: capEntry(entry.depositCap),
     complexes,
     sources,
   };
@@ -126,6 +137,7 @@ export function applyDetail(notice, detail) {
     audienceText: detail.audienceText ?? notice.audienceText,
     facts: [...detail.facts, ...notice.facts],
     conditions: detail.conditions,
+    ...(detail.depositCap ? { depositCap: detail.depositCap } : {}),
     complexes: detail.complexes.map((complex) => ({
       name: complex.name,
       district: complex.district,

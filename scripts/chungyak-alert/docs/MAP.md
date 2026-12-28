@@ -514,6 +514,8 @@ items:
   2026-12-29 공고 기준 5개 구 × 6개월이라 30~60번(구·달마다 한두 쪽)이고, 한 번에 1.2초면 12~25초다.
   이번에 조회하지 못한 구(키 없음 포함)는 이전 배포의 비교를 이어 쓴다: 공고 id·단지·동·면적·보증금이 같고, 규칙의 판(`rule`, `RULE_VERSION`)이 같고, 처음 계산한 날(`asOf`)부터 31일까지. `carried: true`를 붙이고 `asOf`는 바꾸지 않는다. 화면은 계산한 날을 밝힌다. 이번에 거래가 부족하다고 나온 비교는 이어 쓰지 않는다.
   이어 쓴 단지 수는 `sources.jeonse.carried`와 로그의 `jeonse_carried=<n>`이고 `jeonse=<비교>/<대상>`에는 들지 않는다. 기간·면적·준공·건수 기준이나 계산을 바꾸면 `RULE_VERSION`을 올린다.
+  공식 발표와의 대조: `rentals.yaml`의 `depositCap`(예: 미리내집 9차 "주변 전세 시세의 80% 이하", 서울시)이 있는 공고는, 중간값이 `보증금 / share`보다 작으면 비교를 싣지 않는다(`jeonse: null`, 계산한 값은 확인용으로 `jeonseRejected`에만). 화면은 우리 비교가 없는 주택형이 있으면 발표 문구와 출처를 보여 준다.
+  로그에 맞은 주택형과 어긋난 주택형 수를 `official_agree=<n> official_contradict=<n>`으로 남기고(`sources.jeonse.official`), 어긋난 것도 `jeonse=<비교>/<대상>`의 비교에는 센다. 대조할 비교가 없으면 두 값은 나오지 않는다.
   건수(`totalCount`)가 없으면 덜 찬 쪽이 나올 때까지 받는다. 응답 태그 이름은 `map rentals aptrent tags=…` 한 줄로 남긴다.
 - 하남 임대 블록(`hanamBlocks`): 하남시 지구의 블록별 현황 중 임대 줄을 그대로 옮긴다.
 - 지하철역 거리(`station`)는 늘 null이다. 새 단지는 공동주택 목록에 없을 가능성이 크고 거리 값의 단위도 확인하지 못해 v1에서 뺐다.
@@ -537,6 +539,8 @@ notices:
     audienceText: 신혼부부·예비신혼부부   # 비우면 RSS의 신청자격 첫 문장
     facts: [{ label: 보증금, value: 주변 전세 시세의 80% 이하 }]
     conditions: 신청 조건 문장
+    # 선택: 기관이 발표한 '보증금은 주변 전세의 몇 % 이하'. 출처를 직접 읽은 공고에만. share는 0~1
+    depositCap: { share: 0.8, by: 서울시, source: { title: 서울시 내 손안에 서울, url: "https://…", date: "2026-12-21" } }
     complexes:
       - name: 단지 이름
         district: 강서구                 # 전세 비교에 필요. dong을 적으려면 district도 적는다
@@ -553,7 +557,7 @@ notices:
 
 `rentals: { asOf, sources: { sh, myhome, jeonse, excluded }, notices, hanamBlocks }`. 접수가 끝난 공고는 싣지 않는다.
 `notices[]`: `id`(`sh-<seq>`·`myhome-<pblancId>`), `agency`, `name`(짧은 이름), `title`, `type`, `tier`, `sizeOk`, `region`(서울·하남), `district`, `audience`(신혼부부·청년·일반, 모르면 빈 배열), `audienceText`, `households`, `householdsText`, `noticeDate`,
-`periods: [{ label, start, end, startTime?, endTime? }]`, `start`, `end`, `winnerDate`, `summary`, `facts`, `conditions`, `complexes: [{ name, district, dong, households, units: [{ area, deposit, rent, jeonse, jeonseReason }], station }]`, `url`(공고 원문), `sources`(그 밖의 출처). 해당할 때만 `carried`·`lastSeen`, `correction`, `clearedLabels`, `updates`, `replaces`.
+`periods: [{ label, start, end, startTime?, endTime? }]`, `start`, `end`, `winnerDate`, `summary`, `facts`, `conditions`, `complexes: [{ name, district, dong, households, units: [{ area, deposit, rent, jeonse, jeonseReason }], station }]`, `url`(공고 원문), `sources`(그 밖의 출처). 해당할 때만 `carried`·`lastSeen`, `correction`, `clearedLabels`, `updates`, `replaces`, `depositCap: { share, by, source }`.
 
 ## 로컬 실행
 

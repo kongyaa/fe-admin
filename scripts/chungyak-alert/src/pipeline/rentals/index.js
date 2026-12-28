@@ -68,7 +68,7 @@ function failedRentals({ today, projects, previous, kind }) {
         checked: 0, count: 0, carried: lh, skipped: kind, failed: ['서울', '하남'],
       },
       jeonse: {
-        complexes: 0, compared: 0, carried, calls: 0, seconds: 0, skipped: kind, errors: [],
+        complexes: 0, compared: 0, carried, official: { agree: 0, contradict: 0 }, calls: 0, seconds: 0, skipped: kind, errors: [],
       },
       excluded: 0,
     },
@@ -173,8 +173,10 @@ export function rentalsLine(rentals) {
   const skips = [['sh', sh.skipped], ['myhome', myhome.skipped], ['jeonse', jeonse.skipped]].filter(([, kind]) => kind);
   const kinds = [...new Set([...skips.map(([, kind]) => kind).filter((kind) => !EXPECTED_SKIPS.has(kind)), ...jeonse.errors])];
   const count = (tier) => rentals.notices.filter((notice) => notice.tier === tier).length;
+  const { agree, contradict } = jeonse.official;
+  const official = agree + contradict > 0 ? ` official_agree=${agree} official_contradict=${contradict}` : '';
   return `map rentals sh=${sh.count} carried=${sh.carried} myhome=${myhome.count}${myhome.carried ? ` myhome_carried=${myhome.carried}` : ''} main=${count(MAIN)} folded=${count(FOLDED)}`
-    + ` excluded=${excluded} jeonse=${jeonse.compared}/${jeonse.complexes}${jeonse.carried ? ` jeonse_carried=${jeonse.carried}` : ''} calls=${jeonse.calls} sec=${jeonse.seconds} errors=${kinds.length}`
+    + ` excluded=${excluded} jeonse=${jeonse.compared}/${jeonse.complexes}${jeonse.carried ? ` jeonse_carried=${jeonse.carried}` : ''}${official} calls=${jeonse.calls} sec=${jeonse.seconds} errors=${kinds.length}`
     + `${kinds.length ? ` kinds=${kinds.join(',')}` : ''}`
     + `${skips.length ? ` skipped=${skips.map(([name, kind]) => `${name}:${kind}`).join(',')}` : ''}`;
 }

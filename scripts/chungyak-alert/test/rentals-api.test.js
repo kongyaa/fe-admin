@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  BUDGET_MS, CONCURRENCY, REASONS, RULE_VERSION, attachJeonse, compareJeonse, createRentClient, parseRentXml,
+  BUDGET_MS, CONCURRENCY, REASONS, RULE_VERSION, agreesWithCap, attachJeonse, compareJeonse, createRentClient, parseRentXml,
 } from '../src/pipeline/rentals/jeonse.js';
 import {
   carryMyhome, collectMyhome, groupMyhome, parseMyhome, regionOf, toManwon, toWholeManwon,
@@ -254,7 +254,7 @@ test('비교 붙이기: 구·달마다 한 번만 부르고, 대상이 아닌 �
   assert.equal(JSON.stringify(notices), frozen);
   assert.deepEqual(calls, months.map((month) => `11500-${month}`));
   assert.deepEqual(stats, {
-    complexes: 2, compared: 1, carried: 0, calls: 6, seconds: stats.seconds, skipped: null, errors: [],
+    complexes: 2, compared: 1, carried: 0, official: { agree: 0, contradict: 0 }, calls: 6, seconds: stats.seconds, skipped: null, errors: [],
   });
   const [first, second, third] = out[0].complexes;
   assert.deepEqual(first.units.map((u) => [u.area, u.jeonse?.median ?? null, u.jeonseReason]), [[44, null, null], [59, 60000, null], [84, 80000, null]]);
@@ -523,4 +523,31 @@ test('마이홈 이어 싣기: 확인하지 못한 지역의 열린 공고만, �
   }
   const [odd] = carryMyhome({ previous: { notices: [{ ...good, url: 'javascript:alert(1)', complexes: [null, { name: '가', units: [{ deposit: 'x', rent: 3 }] }], sources: 3, audience: ['x'] }] }, today, failed: ['하남'] });
   assert.deepEqual([odd.url, odd.complexes[0].units[0].deposit, odd.complexes[0].units[0].rent, odd.sources, odd.audience], [null, null, 3, [], []]);
+});
+
+test('공식 발표(주변 전세의 80% 이하)와 어긋나는 비교는 싣지 않는다', async (t) => {
+  const cap = { share: 0.8, by: '서울시', source: { title: '서울시', url: 'https://example.com', date: null } };
+  // 미리내집 9차에서 옛 규칙으로 계산했던 값
+  assert.deepEqual([[61932, 78000], [64662, 85000], [48360, 49374], [42666, 38000], [60450, 54700]].map(([deposit, median]) => agreesWithCap(cap, deposit, median)), [true, true, false, false, false]);
+  assert.deepEqual([agreesWithCap(cap, 48000, 60000), agreesWithCap(cap, 48000, 59999), agreesWithCap(null, 48000, 1)], [true, false, null]);
+  // 중간값 60,000: 48,000은 맞고 50,000은 어긋난다
+  const notices = (extra) => [lease([complex('강서구', '마곡동', [59, 48000], [60, 50000], [44, null])], extra)];
+  const run = (list, extra = {}) => attachJeonse(list, {
+    fetch: async () => new Response(rentXml(['가', '나'].map((aptNm) => rentItem({ aptNm })))), key, today, sleep, ...extra,
+  });
+  const { notices: [out], stats } = await run(notices({ depositCap: cap }));
+  const [agree, contradict, unknown] = out.complexes[0].units;
+  assert.deepEqual([agree.jeonse.median, agree.jeonseReason, 'jeonseRejected' in agree], [60000, null, false]);
+  assert.deepEqual([contradict.jeonse, contradict.jeonseReason, contradict.jeonseRejected.median, contradict.jeonseRejected.samples], [null, REASONS.official, 60000, 12]);
+  assert.deepEqual([unknown.jeonse, unknown.jeonseReason], [null, null]);
+  assert.deepEqual([stats.compared, stats.official], [1, { agree: 1, contradict: 1 }]);
+  // 발표가 없는 공고는 그대로 싣는다
+  const plain = await run(notices());
+  assert.deepEqual([plain.notices[0].complexes[0].units[1].jeonse.median, plain.stats.official], [60000, { agree: 0, contradict: 0 }]);
+  // 이어 쓴 비교도 지금의 발표와 견준다. 싣지 않은 값은 다음 빌드로 이어지지 않는다
+  const down = { fetch: async () => { throw new Error('offline'); } };
+  const carried = await run(notices({ depositCap: cap }), { ...down, previous: plain.notices });
+  assert.deepEqual([carried.notices[0].complexes[0].units.map((u) => u.jeonse?.median ?? null), carried.stats.official], [[60000, null, null], { agree: 1, contradict: 1 }]);
+  const later = await run(notices(), { ...down, previous: [out] });
+  assert.deepEqual(later.notices[0].complexes[0].units.map((u) => u.jeonseReason), [null, REASONS.failed, null]);
 });

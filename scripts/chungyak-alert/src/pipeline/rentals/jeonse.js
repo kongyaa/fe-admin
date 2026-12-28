@@ -41,6 +41,7 @@ export const REASONS = {
   unmapped: '단지의 자치구를 찾지 못해 비교하지 않았습니다',
   failed: '전월세 실거래를 조회하지 못해 비교하지 않았습니다',
   few: '비슷한 신축 전세 거래가 부족해 비교하지 않았습니다',
+  official: '계산한 주변 전세 중간값이 공식 발표와 맞지 않아 싣지 않았습니다',
 };
 
 function readTag(xml, name) {
@@ -264,6 +265,11 @@ export function compareJeonse({
 const isTarget = (notice, complex, unit) => /전세/.test(notice.type ?? '') && Boolean(complex.district)
   && unit.area > 0 && unit.deposit > 0 && !(unit.rent > 0);
 
+// 공식 발표(보증금은 주변 전세의 share 이하)와 맞는지. 발표대로면 주변 전세는 보증금 / share 이상이다. 발표가 없으면 null
+export function agreesWithCap(cap, deposit, middle) {
+  return cap ? middle * cap.share >= deposit - 1e-6 : null;
+}
+
 const listOf = (value) => (Array.isArray(value) ? value : []);
 
 // 이전 배포의 비교를 이어 쓸 수 있으면 그 값(계산한 날 asOf는 그대로), 아니면 null. 규칙이 같고 계산한 지 31일 안일 때만
@@ -328,7 +334,8 @@ export function keepJeonse(notices, today) {
 /**
  * 공고들에 주변 전세 비교를 붙인다. 원래 객체는 바꾸지 않는다. 절대 throw하지 않는다(실패는 이유로 남긴다).
  * previous: 이전 배포의 공고들. 이번에 조회하지 못한 주택형만 그때의 비교를 이어 쓴다(carried, asOf). 거래가 부족하면 이어 쓰지 않는다.
- * 반환 { notices, stats: { complexes, compared, carried, calls, seconds, skipped, errors }, tagNames }. compared는 이번에 계산한 단지만 센다
+ * 공고에 공식 발표(depositCap)가 있고 중간값이 그와 어긋나면 비교를 싣지 않는다(jeonse null, 계산한 값은 jeonseRejected에 남긴다).
+ * 반환 { notices, stats: { complexes, compared, carried, official: { agree, contradict }(주택형 수), calls, seconds, skipped, errors }, tagNames }. compared는 이번에 계산한 단지만 센다
  */
 export async function attachJeonse(notices, {
   fetch, key, today, sleep, now, budgetMs, previous = [],
@@ -341,6 +348,7 @@ export async function attachJeonse(notices, {
   let complexCount = 0;
   let compared = 0;
   let carried = 0;
+  const official = { agree: 0, contradict: 0 };
 
   const codeOf = (notice, complex) => resolveAddress(`${notice.region === '하남' ? '경기' : notice.region} ${complex.district}`).code;
   if (client) {
@@ -378,7 +386,12 @@ export async function attachJeonse(notices, {
         const old = [REASONS.failed, REASONS.noKey].includes(reason) ? before.get(unitKey(notice, complex, unit)) : null;
         if (jeonse) hits += 1;
         if (old) kept += 1;
-        units.push({ ...unit, jeonse: jeonse ?? old ?? null, jeonseReason: old ? null : reason });
+        const found = jeonse ?? old ?? null;
+        const agrees = found ? agreesWithCap(notice.depositCap, unit.deposit, found.median) : null;
+        if (agrees !== null) official[agrees ? 'agree' : 'contradict'] += 1;
+        units.push(agrees === false
+          ? { ...unit, jeonse: null, jeonseReason: REASONS.official, jeonseRejected: found }
+          : { ...unit, jeonse: found, jeonseReason: found ? null : reason });
       }
       if (targets) complexCount += 1;
       if (hits) compared += 1;
@@ -391,7 +404,7 @@ export async function attachJeonse(notices, {
   return {
     notices: result,
     stats: {
-      complexes: complexCount, compared, carried, calls, seconds, skipped: client || complexCount === 0 ? null : 'no_key', errors,
+      complexes: complexCount, compared, carried, official, calls, seconds, skipped: client || complexCount === 0 ? null : 'no_key', errors,
     },
     tagNames: calls > 0 ? client.tagNames() : null,
   };

@@ -1745,6 +1745,12 @@ function rentJeonse(j, deposit, rent) {
   };
 }
 
+/** 기관이 발표한 보증금 상한(주변 전세의 몇 % 이하). 출처 주소가 없으면 쓰지 않는다 */
+function rentCap(cap) {
+  const [source] = cleanLinks([cap?.source]);
+  return source && positive(cap.share) && cap.share <= 1 && textOrNull(cap.by) ? { share: cap.share, by: textOrNull(cap.by), source } : null;
+}
+
 const moneyOrNull = (v) => (finite(v) && v >= 0 ? v : null);
 
 function rentComplex(c) {
@@ -1803,6 +1809,7 @@ export function cleanRentals(raw) {
       summary: textOrNull(n.summary),
       facts: entriesOf(n.facts).filter((f) => textOrNull(f.label) && textOrNull(f.value)).map((f) => ({ label: f.label.trim(), value: f.value.trim() })),
       conditions: textOrNull(n.conditions),
+      depositCap: rentCap(n.depositCap),
       complexes: entriesOf(n.complexes).map(rentComplex).filter((c) => c.name),
       sources: cleanLinks(n.sources).filter((s) => s.url !== url),
     }];
@@ -2061,7 +2068,8 @@ export function rentPlace(c) {
 }
 
 /**
- * 주변 전세와 비교 { lines: [{ head, text, basis }], reason }.
+ * 주변 전세와 비교 { lines: [{ head, text, basis }], official: { text, source } | null, reason }.
+ * official 은 기관의 발표('공고 보증금은 주변 전세의 80% 이하(서울시 발표)'). 비교를 싣지 못한 주택형이 있을 때만 보인다.
  * '공고 보증금이 주변 전세 중간값 6억 1,000만보다 21% 낮음', 근거는 '강서구 마곡동, 거래 12건, 2026-06~2026-11, 비교 단지 A·B'(없는 값은 뺀다).
  * 비교하지 못한 주택형이 있으면 reason 에 사유(일부만 못 했으면 어느 주택형인지도), 없으면 null
  */
@@ -2088,7 +2096,10 @@ export function rentCompare(n) {
   // 일부만 비교했으면 어느 주택형을 왜 못 했는지 함께 밝힌다
   const names = missed.map(({ c, u }) => `${c.name}${u.area !== null ? ` ${areaLabel(u.area)}` : ''}`);
   const which = lines.length && names.length ? `${names.slice(0, 3).join(', ')}${names.length > 3 ? ` 외 ${names.length - 3}개` : ''}: ` : '';
-  return { lines, reason: reasons.length ? `${which}${reasons.join(', ')}` : null };
+  const cap = n.depositCap;
+  const official = cap && units.some(({ u }) => !u.jeonse)
+    ? { text: `공고 보증금은 주변 전세의 ${Math.round(cap.share * 100)}% 이하(${cap.by} 발표)`, source: cap.source } : null;
+  return { lines, official, reason: reasons.length ? `${which}${reasons.join(', ')}` : null };
 }
 
 /** 비교 아래 붙는 단서. 준공연도 제한은 자료에 있을 때만 적는다(예전 자료) */
@@ -3747,9 +3758,10 @@ function rentDetail(n, missing) {
     rentWarnings(n).map((text) => h('p', { class: 'rwarn' }, text)),
     h('dl', { class: 'rfacts' }, rentFacts(n).map((f) => h('div', {}, h('dt', {}, f.label), h('dd', {}, f.value)))),
     table,
-    cmp.lines.length || cmp.reason ? h('div', { class: 'rcompare' },
+    cmp.lines.length || cmp.official || cmp.reason ? h('div', { class: 'rcompare' },
       h('h4', {}, '주변 전세와 비교'),
       cmp.lines.map((l) => h('p', {}, h('b', {}, l.head), h('span', {}, l.text), l.basis ? h('small', {}, l.basis) : null)),
+      cmp.official ? h('p', {}, h('b', {}, cmp.official.text), h('small', {}, '출처: ', extLink(cmp.official.source.url, rentSourceLabel(cmp.official.source)))) : null,
       cmp.reason ? h('p', {}, cmp.reason) : null,
       cmp.lines.length ? h('p', { class: 'rcaveat' }, rentCaveat(n)) : null) : null,
     h('div', { class: 'rpart' }, h('h4', {}, '신청 조건'), h('p', { class: 'rcond' }, conditions ?? '신청 조건은 공고문을 확인하세요.')),

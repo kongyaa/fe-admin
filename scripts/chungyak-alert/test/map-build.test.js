@@ -837,7 +837,7 @@ test('rentals: SH RSS, myhome, yaml details and jeonse comparison end up in proj
       checked: 1, count: 1, carried: 0, skipped: null, failed: [],
     },
     jeonse: {
-      complexes: 1, compared: 1, carried: 0, calls: 6, seconds: rentals.sources.jeonse.seconds, skipped: null, errors: [],
+      complexes: 1, compared: 1, carried: 0, official: { agree: 0, contradict: 0 }, calls: 6, seconds: rentals.sources.jeonse.seconds, skipped: null, errors: [],
     },
     excluded: 1,
   });
@@ -928,6 +928,20 @@ test('rentals: LH notices from the previous file survive a myhome outage, only f
   assert.deepEqual(half.rentals.notices.map((n) => [n.id, n.lastSeen]), [['myhome-500', '2026-12-28']]);
   // 다시 확인되면 표시가 사라진다
   assert.ok((await build(half.rentals, respond)).rentals.notices.every((n) => !('carried' in n)));
+});
+
+test('rentals: the log counts units that agree with and contradict the official deposit share', () => {
+  const line = (official) => rentalsLine({
+    notices: [],
+    sources: {
+      sh: { count: 1, carried: 0, skipped: null }, myhome: { count: 0, carried: 0, skipped: null }, excluded: 0,
+      jeonse: {
+        complexes: 6, compared: 4, carried: 0, official, calls: 40, seconds: 20, skipped: null, errors: [],
+      },
+    },
+  });
+  assert.match(line({ agree: 2, contradict: 3 }), / jeonse=4\/6 official_agree=2 official_contradict=3 calls=40 /);
+  assert.match(line({ agree: 0, contradict: 0 }), / jeonse=4\/6 calls=40 /);
 });
 
 test('rentals: a failed collector does not extend the 31 days of a kept comparison', async () => {
