@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -20,7 +20,10 @@ function small(dir, files) {
   const from = join(dir, 'site');
   mkdirSync(from);
   const base = { 'index.html': '<link rel="stylesheet" href="style.css"><script type="module" src="app.js"></script>', 'style.css': '', 'app.js': "import './a.js';\n", 'a.js': 'export const a = 1;\n' };
-  for (const [name, text] of Object.entries({ ...base, ...files })) writeFileSync(join(from, name), text);
+  for (const [name, text] of Object.entries({ ...base, ...files })) {
+    mkdirSync(dirname(join(from, name)), { recursive: true });
+    writeFileSync(join(from, name), text);
+  }
   return { from, out: join(dir, 'out'), version: 'abc1234' };
 }
 
@@ -60,6 +63,17 @@ test('stamp: a missed address, a missing file or a bad target fails', (t) => {
   assert.throws(run({ 'app.js': "import './none.js';\n" }), /none\.js 파일 없음/);
   assert.throws(run({ 'index.html': "<link rel='stylesheet' href='style.css'><script src=\"app.js\"></script>" }), /style\.css/);
   assert.throws(run({ 'index.html': '<p>x</p>' }), /주소가 없음/);
+  // 따옴표 없는 주소, 아래 폴더의 파일, CSS @import
+  const page = '<link rel="stylesheet" href="style.css"><script src="app.js"></script>';
+  assert.throws(run({ 'index.html': `${page}<script type=module src=a.js></script>` }), /index\.html: a\.js/);
+  assert.throws(run({ 'index.html': `${page}<link rel=stylesheet href=style.css>` }), /index\.html: style\.css/);
+  assert.doesNotThrow(run({ 'index.html': `${page}<script src=https://example.com/a.js></script>` }));
+  assert.throws(run({ 'parts/deep/b.js': '' }), /parts\/deep\/b\.js: 아래 폴더/);
+  assert.throws(run({ 'parts/b.css': '' }), /parts\/b\.css: 아래 폴더/);
+  assert.doesNotThrow(run({ 'img/a.svg': '<svg/>' }));
+  assert.throws(run({ 'style.css': '@import url("base.css");\n' }), /style\.css: @import/);
+  assert.throws(run({ 'style.css': "@import 'base.css';\n" }), /style\.css: @import/);
+  assert.doesNotThrow(run({ 'style.css': '/* @import 는 쓰지 않는다 */\nb { color: red }\n' }));
   assert.throws(run({}, { version: '' }), /--version/);
   assert.throws(run({}, { version: undefined }), /--version/);
   const inside = small(temp(t), {});

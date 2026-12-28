@@ -394,8 +394,9 @@ function ownerOf(mark, name, head, direct) {
   return head.dated || (separate && !direct) ? 'read' : 'unread';
 }
 
-const WINNERS = /당첨.*발표/;
-// 당첨자 발표 뒤의 '입주신청 기간', '입주자 신청기간'은 입주 절차다
+// 당첨자 발표와 서류심사 결과 발표. '서류심사대상자 발표'는 아니다(그 뒤에 접수가 있을 수 있다)
+const WINNERS = /(?:당첨|심사(?!대상)).*발표/;
+// 그 뒤의 '입주신청 기간', '입주자 신청기간'은 입주 절차다
 const MOVE_IN = /입주자?신청/;
 
 // 날짜 없는 줄이 항목 제목이면 새 항목, 아니면 지금 항목
@@ -550,6 +551,8 @@ export function readPeriods(rawLines, { noticeDate = null } = {}) {
   const periods = found.filter(({ full, start }) => !(announced && MOVE_IN.test(full) && start > announced));
   // '입주신청 기간'은 다른 접수 기간이 없을 때만 청약 접수로 본다(당첨 뒤의 입주 신청일 수 있다)
   if (periods.some(({ full, start, end }) => /입주신청/.test(full) && periods.some((other) => other.start !== start || other.end !== end))) unread += 1;
+  // 이름이 그냥 '접수'인 기간이 둘이면 하나는 다른 일정(주택공개 방문 신청 등)일 수 있다
+  if (new Set(periods.filter(({ label }) => label === '접수').map(({ start, end }) => `${start}~${end}`)).size > 1) unread += 1;
   if (unread > 0) return { periods: [], openStart: unread === 1 && found.length === 0 ? openStart : null };
   return { periods: mergePeriods(periods.map(({ full, ...period }) => period)), openStart: null };
 }

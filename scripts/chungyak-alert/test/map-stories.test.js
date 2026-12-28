@@ -125,6 +125,26 @@ test('buildHomeNews: with nothing recent, the latest few with their own dates', 
   assert.deepEqual(buildHomeNews([], PROJECTS, '2026-12-29'), []);
 });
 
+test('buildHomeNews: a notice carries its own reception dates, not another block\'s', () => {
+  const url = (no) => `https://www.applyhome.co.kr/x?houseManageNo=${no}`;
+  const notice = (name, no, announceDate, start, end) => ({ name, url: url(no), announceDate, end, stages: [{ name: '접수', start, end }] });
+  const town = { ...PROJECTS[1], notices: [
+    notice('가상 AC3', 1, '2026-12-28', '2026-12-18', '2026-12-20'), notice('가상 A9', 2, '2026-12-28', '2027-01-12', '2027-01-14'), notice('가상 A7', 3, '2026-12-29', '2027-01-18', '2027-01-20'),
+  ] };
+  const entry = (n) => news(n.announceDate, town.id, `청약홈 공고: ${n.name}`, { kind: '공고', source: { title: '청약홈', url: n.url, date: n.announceDate } });
+  const past = news('2026-12-28', town.id, 'A5 공공분양 본청약 공고 (500세대)', { kind: '일정' });
+  const article = news('2026-12-28', town.id, '도서관 짓는다');
+  const items = buildHomeNews(ordered([...town.notices.map(entry), past, article]), [town], '2026-12-29');
+  const by = Object.fromEntries(items.map((item) => [item.title, item.receipt]));
+  assert.deepEqual(by, {
+    '청약홈 공고: 가상 AC3': null,
+    '청약홈 공고: 가상 A9': { start: '2027-01-12', end: '2027-01-14' },
+    '청약홈 공고: 가상 A7': { start: '2027-01-18', end: '2027-01-20' },
+    'A5 공공분양 본청약 공고 (500세대)': null,
+    '도서관 짓는다': { start: '2027-01-12', end: '2027-01-14' },
+  });
+});
+
 test('newsKind and projectFacts', () => {
   assert.deepEqual(['뉴스', '공고', '단계', '접수'].map((kind) => newsKind({ kind, title: '' })), ['기사', '공고', '사업 진행', null]);
   assert.equal(newsKind({ kind: '일정', title: 'A2 공공분양 본청약 공고 (1,115세대)' }), '공고');
