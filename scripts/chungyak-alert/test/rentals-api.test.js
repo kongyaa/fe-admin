@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  BUDGET_MS, CONCURRENCY, REASONS, RULE_VERSION, agreesWithCap, attachJeonse, compareJeonse, createRentClient, parseRentXml,
+  BUDGET_MS, CONCURRENCY, MAX_DETAIL_COMPLEXES, REASONS, RULE_VERSION, agreesWithCap, attachJeonse, compareJeonse, createRentClient, parseRentXml,
 } from '../src/pipeline/rentals/jeonse.js';
 import {
   carryMyhome, collectMyhome, groupMyhome, parseMyhome, regionOf, toManwon, toWholeManwon,
@@ -174,7 +174,8 @@ test('주변 전세: 같은 동에 신축 2개 단지 10건 이상이면 동 중
   const rows = [58000, 59000, 60000, 61000, 62000].flatMap((deposit, i) => [row({ deposit, aptName: i < 3 ? '나' : '가' }), row({ deposit, aptName: '나' })]);
   assert.deepEqual(compare([...rows, ...many(30, { umd: '화곡동', deposit: 30000 })]), {
     jeonse: {
-      median: 60000, diffRate: 0.194, scope: 'dong', scopeLabel: '마곡동', samples: 10, complexes: ['나', '가'], period: '2026-06~2026-11', maxAge: 15, rule: RULE_VERSION, asOf: null,
+      median: 60000, p25: 59000, p75: 61000, diffRate: 0.194, scope: 'dong', scopeLabel: '마곡동', samples: 10, complexes: ['나', '가'],
+      byComplex: [{ name: '나', dong: '마곡동', buildYear: rows[0].buildYear, trades: 8, median: 59500 }, { name: '가', dong: '마곡동', buildYear: rows[0].buildYear, trades: 2, median: 61500 }], period: '2026-06~2026-11', maxAge: 15, rule: RULE_VERSION, asOf: null,
     },
     reason: null,
   });
@@ -193,6 +194,20 @@ test('주변 전세: 동이 부족하면 구 전체 3개 단지 20건, 그래도
   assert.deepEqual(compare(many(12, { aptName: '가' })), FEW);
   assert.deepEqual(compare(many(30, { umd: '화곡동', aptName: '가' })), FEW);
   assert.equal(compare([...many(12, { aptName: '가' }), row({ aptName: '나', umd: '화곡동' }), ...others(7, { aptName: '다' })]).jeonse.scope, 'district');
+});
+
+test('주변 전세: 원인을 찾을 수 있게 단지별 거래와 사분위를 남긴다', () => {
+  // 한 동에 두 가격대가 섞인 경우
+  const rows = [
+    ...many(6, { aptName: '공공(1단지)', deposit: 40000 }), ...many(4, { aptName: '민간', deposit: 80000, buildYear: 2018 }), ...many(2, { aptName: '공공(2단지)', deposit: 42000 }),
+  ];
+  const { jeonse } = compare(rows);
+  assert.deepEqual([jeonse.median, jeonse.p25, jeonse.p75], [41000, 40000, 80000]);
+  assert.deepEqual(jeonse.byComplex.map((c) => [c.name, c.trades, c.median]), [['공공(1단지)', 6, 40000], ['민간', 4, 80000], ['공공(2단지)', 2, 42000]]);
+  assert.equal(jeonse.byComplex[1].buildYear, 2018);
+  // 12곳까지, 거래가 많은 순서
+  const wide = compare(Array.from({ length: 20 }, (_, i) => many(i + 1, { aptName: `단지${i + 1}` })).flat()).jeonse;
+  assert.deepEqual([wide.byComplex.length, wide.byComplex[0].trades, wide.byComplex.at(-1).trades, wide.samples], [MAX_DETAIL_COMPLEXES, 20, 9, 210]);
 });
 
 test('주변 전세: 준공 15년 이내만 견주고, 준공연도를 모르면 쓰지 않는다', () => {
@@ -257,7 +272,7 @@ test('비교 붙이기: 구·달마다 한 번만 부르고, 대상이 아닌 �
     complexes: 2, compared: 1, carried: 0, official: { agree: 0, contradict: 0 }, calls: 6, seconds: stats.seconds, skipped: null, errors: [],
   });
   const [first, second, third] = out[0].complexes;
-  assert.deepEqual(first.units.map((u) => [u.area, u.jeonse?.median ?? null, u.jeonseReason]), [[44, null, null], [59, 60000, null], [84, 80000, null]]);
+  assert.deepEqual(first.units.map((u) => [u.area, u.jeonse, u.jeonseHeld?.median ?? null, u.jeonseReason]), [[44, null, null, null], [59, null, 60000, REASONS.unconfirmed], [84, null, 80000, REASONS.unconfirmed]]);
   assert.equal(second.units[0].jeonseReason, REASONS.few);
   assert.equal(third.units[0].jeonseReason, null);
   assert.equal(out[1].complexes[0].units[0].jeonseReason, null);
@@ -321,6 +336,7 @@ test('전월세 클라이언트: 건수가 없으면 덜 찬 쪽이 나올 때�
 });
 
 // 가짜 시계: 응답·대기·AbortSignal.timeout이 모두 이 시계로 흐른다. respond(params, 몇 번째 요청인지) → { ms, xml?, status? } | { stall: 'body' | 'connect' } | { broken: ms }
+const ANY_CAP = { share: 1, by: '서울시', source: null }; // 이 표본의 중간값(60,000)은 보증금 50,000과 맞는다
 async function simulate(t, districts, respond, extra = {}) {
   let clock = 0;
   let timers = [];
@@ -363,7 +379,7 @@ async function simulate(t, districts, respond, extra = {}) {
     return { ok: true, status: 200, headers: new Headers(), text };
   };
   let done = false;
-  const work = attachJeonse([lease(districts.map((district) => complex(district, '마곡동', [59, 50000])))], {
+  const work = attachJeonse([lease(districts.map((district) => complex(district, '마곡동', [59, 50000])), { depositCap: ANY_CAP })], {
     fetch, key, today, sleep: (ms) => new Promise((resolve) => { after(ms, resolve); }), now: () => clock, ...extra,
   }).finally(() => { done = true; });
   while (!done) {
@@ -406,10 +422,45 @@ test('전월세 서비스가 멈추면 두 구에서 확인하고 그만둔다',
   const down = await simulate(t, FIVE, () => ({ stall: 'body' }));
   assert.deepEqual([[...new Set(down.results)], down.stats.errors, down.calls, down.stats.calls], [[REASONS.failed], ['aptrent_timeout'], 9, 9]);
   assert.ok(down.stats.seconds <= 30, `${down.stats.seconds}`);
-  // 잠깐 끊겼다가 돌아오면 다음 구부터 계속한다
+  // 잠깐 끊겼다가 돌아오면 다음 구부터 계속하고, 남은 시간에 첫 구를 다시 받는다
   let nth = 0;
   const flaky = await simulate(t, FIVE, () => { nth += 1; return nth <= 7 ? { broken: 100 } : { ms: 1200 }; });
-  assert.deepEqual([flaky.results, flaky.stats.compared], [[REASONS.failed, 12, 12, 12, 12], 4]);
+  assert.deepEqual([flaky.results, flaky.stats.compared, flaky.stats.errors], [Array(5).fill(12), 5, []]);
+});
+
+test('못 받은 구는 15초 넘게 남았을 때 한 번만 더 받는다', async (t) => {
+  const idOf = (params) => `${params.get('LAWD_CD')}-${params.get('DEAL_YMD')}`;
+  // 마포구 한 달이 두 번 멈췄다가 세 번째에 온다. 받아 둔 달은 다시 받지 않는다
+  const asked = [];
+  const back = await simulate(t, FIVE, (params, nth) => {
+    asked.push(idOf(params));
+    return idOf(params) === '11440-202610' && nth <= 2 ? { stall: 'body' } : { ms: 1200 };
+  });
+  assert.deepEqual([back.results, back.stats.errors, back.stats.compared, back.stats.calls, back.calls], [Array(5).fill(12), [], 5, 32, 32]);
+  assert.equal(new Set(asked).size, 30);
+  assert.ok(back.stats.seconds <= 60, `${back.stats.seconds}`);
+  // 끝내 안 오면 한 번 더 받고 만다(요청 4번)
+  let stuck = 0;
+  const gone = await simulate(t, FIVE, (params) => {
+    if (idOf(params) !== '11440-202610') return { ms: 1200 };
+    stuck += 1;
+    return { broken: 300 };
+  });
+  assert.deepEqual([gone.results, stuck, gone.stats.errors], [[12, REASONS.failed, 12, 12, 12], 4, ['aptrent_network']]);
+  // 마포구가 18초를 쓴다. 예산이 33초면 15초가 안 남아 강서구를 다시 받지 않는다
+  for (const [budgetMs, expected] of [[BUDGET_MS, [12, 12]], [36000, [12, 12]], [33000, [REASONS.failed, 12]]]) {
+    let tries = 0; // 강서구의 첫 세 달이 두 번씩 끊긴다
+    const { results, stats } = await simulate(t, ['강서구', '마포구'], (params) => {
+      if (params.get('LAWD_CD') !== '11500') return { ms: 9000 };
+      tries += 1;
+      return tries <= 6 ? { broken: 100 } : { ms: 100 };
+    }, { budgetMs });
+    assert.deepEqual(results, expected, `${budgetMs}`);
+    assert.ok(stats.seconds * 1000 <= budgetMs);
+  }
+  // 다시 받아도 같을 오류(쪽 수 상한, 결과 코드)는 다시 받지 않는다
+  const coded = await simulate(t, ['강서구', '마포구'], (params) => ({ ms: 100, ...(params.get('LAWD_CD') === '11500' ? { xml: rentXml([rentItem()]).replace(/<resultCode>\d+</, '<resultCode>22<') } : {}) }));
+  assert.deepEqual([coded.results, coded.calls, coded.stats.errors], [[REASONS.failed, 12], 9, ['aptrent_result_22']]);
 });
 
 test('느린 서비스: 90초를 넘기지 않고, 동시 요청은 3개까지, 구마다 차례가 온다', async (t) => {
@@ -428,10 +479,10 @@ test('느린 서비스: 90초를 넘기지 않고, 동시 요청은 3개까지, 
   const slower = await simulate(t, FIVE, () => ({ ms: 9500 }));
   assert.ok(slower.stats.seconds <= BUDGET_MS / 1000);
   assert.ok(slower.calls >= 5 * CONCURRENCY); // 모든 구를 시도한다
-  // 첫 구만 느리면 그 구의 몫만 쓴다
+  // 첫 구만 느리면 그 구의 몫만 쓰고, 다른 구를 마친 뒤 남은 시간에 나머지 달을 받는다
   const first = await simulate(t, ['강서구', '마포구', '서초구'], (params) => ({ ms: params.get('LAWD_CD') === '11500' ? 9900 : 500, ...(params.get('LAWD_CD') === '11500' ? { xml: pages(9000)(params).xml } : {}) }));
-  assert.deepEqual(first.results, [REASONS.failed, 12, 12]);
-  assert.ok(first.stats.seconds <= 35, `${first.stats.seconds}`);
+  assert.deepEqual([first.results, first.stats.errors], [[54000, 12, 12], []]);
+  assert.ok(first.stats.seconds <= BUDGET_MS / 1000 && first.lastCall < BUDGET_MS, `${first.stats.seconds}`);
 });
 
 test('이전 비교 이어 쓰기: 조회하지 못한 구만, 같은 규칙·공고·단지·면적·보증금, 31일까지', async (t) => {
@@ -463,7 +514,7 @@ test('이전 비교 이어 쓰기: 조회하지 못한 구만, 같은 규칙·�
   for (const previous of [
     null, 'x', [null, { id: 'sh-1' }], before([first, null], { id: 'sh-2' }), before([{ ...first, area: 58 }, null]), before([{ ...first, deposit: 50001 }, null]),
     [lease([{ ...complex('강서구', '마곡동'), name: '다른 단지', units: [first] }])], [lease([{ ...complex('강서구', '방화동'), units: [first] }])],
-    change({ rule: RULE_VERSION + 1 }), change({ rule: undefined }), change({ asOf: undefined }), change({ asOf: '2026-12-30' }), change({ asOf: '2026-11-27' }), change({ median: 'x' }), change({ period: null }),
+    change({ rule: RULE_VERSION + 1 }), change({ rule: undefined }), change({ asOf: undefined }), change({ asOf: '2026-12-30' }), change({ asOf: '2026-11-27' }), change({ median: 'x' }), change({ period: null }), change({ p25: undefined }),
   ]) assert.deepEqual((await simulate(t, two, down, { previous })).stats.carried, 0, JSON.stringify(previous));
   // 키가 없어 조회하지 못한 때도 같다
   const noKey = await simulate(t, two, down, { key: null, previous: before(made.units) });
@@ -537,17 +588,22 @@ test('공식 발표(주변 전세의 80% 이하)와 어긋나는 비교는 싣�
   });
   const { notices: [out], stats } = await run(notices({ depositCap: cap }));
   const [agree, contradict, unknown] = out.complexes[0].units;
-  assert.deepEqual([agree.jeonse.median, agree.jeonseReason, 'jeonseRejected' in agree], [60000, null, false]);
-  assert.deepEqual([contradict.jeonse, contradict.jeonseReason, contradict.jeonseRejected.median, contradict.jeonseRejected.samples], [null, REASONS.official, 60000, 12]);
+  assert.deepEqual([agree.jeonse.median, agree.jeonseReason, 'jeonseHeld' in agree], [60000, null, false]);
+  assert.deepEqual([contradict.jeonse, contradict.jeonseReason, contradict.jeonseHeld.check, contradict.jeonseHeld.median, contradict.jeonseHeld.samples], [null, REASONS.official, 'contradict', 60000, 12]);
+  assert.deepEqual(contradict.jeonseHeld.byComplex.map((c) => [c.name, c.trades, c.median]), [['가', 6, 60000], ['나', 6, 60000]]);
   assert.deepEqual([unknown.jeonse, unknown.jeonseReason], [null, null]);
   assert.deepEqual([stats.compared, stats.official], [1, { agree: 1, contradict: 1 }]);
-  // 발표가 없는 공고는 그대로 싣는다
+  // 발표가 없는 공고는 계산해 남기되(확인하지 못한 값) 싣지 않는다
   const plain = await run(notices());
-  assert.deepEqual([plain.notices[0].complexes[0].units[1].jeonse.median, plain.stats.official], [60000, { agree: 0, contradict: 0 }]);
-  // 이어 쓴 비교도 지금의 발표와 견준다. 싣지 않은 값은 다음 빌드로 이어지지 않는다
+  const [held] = plain.notices[0].complexes[0].units;
+  assert.deepEqual([held.jeonse, held.jeonseReason, held.jeonseHeld.check, held.jeonseHeld.median], [null, REASONS.unconfirmed, 'unconfirmed', 60000]);
+  assert.deepEqual([plain.stats.compared, plain.stats.official], [1, { agree: 0, contradict: 0 }]);
+  // 이어 쓴 비교(싣지 않았던 것도)는 지금의 발표와 다시 견준다
   const down = { fetch: async () => { throw new Error('offline'); } };
   const carried = await run(notices({ depositCap: cap }), { ...down, previous: plain.notices });
-  assert.deepEqual([carried.notices[0].complexes[0].units.map((u) => u.jeonse?.median ?? null), carried.stats.official], [[60000, null, null], { agree: 1, contradict: 1 }]);
+  const units = carried.notices[0].complexes[0].units;
+  assert.deepEqual([units.map((u) => u.jeonse?.median ?? null), units[0].jeonse.carried, 'check' in units[0].jeonse, carried.stats.official], [[60000, null, null], true, false, { agree: 1, contradict: 1 }]);
+  assert.deepEqual([units[1].jeonseHeld.check, units[1].jeonseHeld.byComplex], ['contradict', contradict.jeonseHeld.byComplex]);
   const later = await run(notices(), { ...down, previous: [out] });
-  assert.deepEqual(later.notices[0].complexes[0].units.map((u) => u.jeonseReason), [null, REASONS.failed, null]);
+  assert.deepEqual(later.notices[0].complexes[0].units.map((u) => [u.jeonse, u.jeonseHeld?.check ?? null]), [[null, 'unconfirmed'], [null, 'unconfirmed'], [null, null]]);
 });

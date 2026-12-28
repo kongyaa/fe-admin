@@ -19,8 +19,12 @@ export const MIN_DONG = { trades: 10, complexes: 2 };
 export const MIN_DISTRICT = { trades: 20, complexes: 3 };
 export const MAX_COMPLEX_NAMES = 5;
 export const BUDGET_MS = 90 * 1000;
-// 비교 규칙(기간·면적·준공·건수 기준, 중간값 계산)의 판. 규칙을 바꾸면 올린다: 다른 판으로 계산한 이전 비교는 이어 쓰지 않는다
-export const RULE_VERSION = 1;
+// 비교 규칙(기간·면적·준공·건수 기준, 중간값 계산)과 남기는 값의 판. 바꾸면 올린다: 다른 판으로 계산한 이전 비교는 이어 쓰지 않는다
+// 2: 단지별 거래(byComplex)와 사분위(p25, p75)를 함께 남긴다
+export const RULE_VERSION = 2;
+export const MAX_DETAIL_COMPLEXES = 12;
+// 못 받은 구를 한 번 더 받으려면 전체 예산이 이만큼 남아 있어야 한다
+export const RETRY_LEFT_MS = 15 * 1000;
 // 이번에 조회하지 못한 구는 이전 배포의 비교를 이만큼까지 이어 쓴다(처음 계산한 날부터)
 export const MAX_CARRY_DAYS = 31;
 export const CONCURRENCY = 3;
@@ -33,6 +37,8 @@ const BACKOFF_MS = 500;
 const TIMEOUT_MS = 10000;
 // 남은 시간이 이보다 짧으면 부르지 않는다
 const MIN_TIMEOUT_MS = 1000;
+// 잠깐의 연결 문제로 볼 수 있는 실패
+const TRANSIENT = /^aptrent_(?:network|timeout|http_(?:429|5\d\d))$/;
 const NUM_OF_ROWS = 1000;
 const MAX_PAGES = 20;
 
@@ -42,6 +48,7 @@ export const REASONS = {
   failed: '전월세 실거래를 조회하지 못해 비교하지 않았습니다',
   few: '비슷한 신축 전세 거래가 부족해 비교하지 않았습니다',
   official: '계산한 주변 전세 중간값이 공식 발표와 맞지 않아 싣지 않았습니다',
+  unconfirmed: '계산한 주변 전세를 확인할 공식 발표가 없어 아직 비교하지 않습니다',
 };
 
 function readTag(xml, name) {
@@ -76,14 +83,14 @@ export function parseRentXml(xml) {
  * 전월세 조회(구·달마다 한 번만). 구는 차례로, 한 구의 달은 3개까지 함께 받는다. 시간 예산(90초)을 넘기지 않는다.
  * 남은 예산은 남은 구끼리 고르게 나눠, 앞의 구가 느려도 마지막 구까지 차례가 온다(prefetch).
  * 응답 본문이 멈추거나 끊겨도 요청 실패와 똑같이 한 번 다시 받는다. 한 달을 못 받으면 그 구만 비우고,
- * 성공 없이 실패만 이어지면(서비스가 멈춤) 그 뒤로는 부르지 않는다. calls는 다시 받은 것까지 센 실제 요청 수다.
+ * 성공 없이 실패만 이어지면(서비스가 멈춤) 그 뒤로는 부르지 않는다. 모두 돌고 시간이 남으면 못 받은 구를 한 번 더 받는다. calls는 다시 받은 것까지 센 실제 요청 수다.
  * 활용신청 전(401·403, 게이트웨이 20·30)이나 응답 형식이 다르면 바로 멈춘다. 오류는 종류만 남긴다.
  */
 export function createRentClient({
   fetch, key, sleep = defaultSleep, now = Date.now, budgetMs = BUDGET_MS,
 }) {
   const cache = new Map();
-  const errors = new Set();
+  const errors = new Map(); // 구 코드 → 오류 종류. 다시 받아 채운 구의 오류는 지운다
   const tagNames = new Set();
   let calls = 0;
   let failures = 0;
@@ -96,6 +103,9 @@ export function createRentClient({
     startedAt ??= now();
     return startedAt + budgetMs - now();
   };
+
+  // 성공 없이 두 구 이상에서 실패만 이어지고 있는지
+  const failing = () => failures >= DOWN_FAILURES && failedCodes.size > 1;
 
   // 요청 하나를 본문까지 받는다(실패하면 한 번 더)
   async function request(url, lawdCode, deadline) {
@@ -123,13 +133,13 @@ export function createRentClient({
       } catch (error) {
         const kind = safeError(error);
         if (['aptrent_http_401', 'aptrent_http_403'].includes(kind)) throw new AppError('aptrent_not_approved');
-        if (!/^aptrent_(?:network|timeout|http_(?:429|5\d\d))$/.test(kind)) throw error;
+        if (!TRANSIENT.test(kind)) throw error;
         // 남은 시간에 맞춰 줄인 제한에 걸린 첫 시도는 서비스 탓인지 알 수 없다
         if (kind === 'aptrent_timeout' && attempt === 0 && timeoutMs < TIMEOUT_MS) throw new AppError('aptrent_budget');
         failed = kind;
         failures += 1;
         failedCodes.add(lawdCode);
-        if (failures >= DOWN_FAILURES && failedCodes.size > 1 && now() - (answeredAt ?? startedAt) >= DOWN_MS) stopped = true;
+        if (failing() && now() - (answeredAt ?? startedAt) >= DOWN_MS) stopped = true;
         if (stopped || attempt >= RETRIES) throw error;
       }
       await sleep(Math.max(BACKOFF_MS * 2 ** attempt, Math.min(retryAfter * 1000, TIMEOUT_MS)));
@@ -179,7 +189,7 @@ export function createRentClient({
           cache.set(keyOf(dealYm), await fetchMonth(lawdCode, dealYm, deadline));
         } catch (error) {
           const kind = safeError(error);
-          errors.add(kind);
+          errors.set(lawdCode, (errors.get(lawdCode) ?? new Set()).add(kind));
           cache.set(keyOf(dealYm), null);
           // 이 구의 몫만 다 썼으면 다음 구는 계속한다
           if (['aptrent_not_approved', 'aptrent_parse'].includes(kind) || timeLeft() <= 0) stopped = true;
@@ -188,7 +198,19 @@ export function createRentClient({
     };
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker));
     const rows = months.map((dealYm) => cache.get(keyOf(dealYm)));
-    return rows.every(Boolean) ? rows.flat() : null;
+    if (!rows.every(Boolean)) return null;
+    errors.delete(lawdCode);
+    return rows.flat();
+  }
+
+  // 못 받은 구를 남은 시간으로 한 번만 더 받는다(받아 둔 달은 다시 받지 않는다). 서비스가 멈춘 것 같거나 다시 받아도 같을 오류면 하지 않는다
+  async function retryFailed(lawdCodes, months) {
+    const again = lawdCodes.filter((code) => errors.has(code) && [...errors.get(code)].every((kind) => TRANSIENT.test(kind) || kind === 'aptrent_budget'));
+    for (const [i, lawdCode] of again.entries()) {
+      if (stopped || failing() || timeLeft() < RETRY_LEFT_MS) return;
+      for (const dealYm of months) if (cache.get(`${lawdCode}-${dealYm}`) === null) cache.delete(`${lawdCode}-${dealYm}`);
+      await getTrades(lawdCode, months, now() + timeLeft() / (again.length - i));
+    }
   }
 
   return {
@@ -198,8 +220,9 @@ export function createRentClient({
         const share = timeLeft() / (lawdCodes.length - i);
         await getTrades(lawdCode, months, now() + share);
       }
+      await retryFailed(lawdCodes, months);
     },
-    stats: () => ({ calls, seconds: startedAt === null ? 0 : Math.round((now() - startedAt) / 1000), errors: [...errors] }),
+    stats: () => ({ calls, seconds: startedAt === null ? 0 : Math.round((now() - startedAt) / 1000), errors: [...new Set([...errors.values()].flatMap((kinds) => [...kinds]))] }),
     tagNames: () => formatTagNames(tagNames),
   };
 }
@@ -230,6 +253,26 @@ function complexNames(rows) {
   return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ko')).slice(0, MAX_COMPLEX_NAMES).map(([name]) => name);
 }
 
+// 사분위(사이 값은 비례로)
+function quantile(values, share) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const at = (sorted.length - 1) * share;
+  const low = Math.floor(at);
+  return sorted[low] + ((sorted[low + 1] ?? sorted[low]) - sorted[low]) * (at - low);
+}
+
+// 원인을 찾기 위한 단지별 거래 { name, dong, buildYear, trades, median }: 거래가 많은 순서로 12곳까지. 신고된 이름 그대로 나눈다
+function complexDetail(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const id = JSON.stringify([row.aptName, row.umd, row.buildYear]);
+    groups.set(id, [...(groups.get(id) ?? []), row]);
+  }
+  return [...groups.values()].map((group) => ({
+    name: group[0].aptName, dong: group[0].umd, buildYear: group[0].buildYear, trades: group.length, median: Math.round(median(group.map((row) => row.deposit))),
+  })).sort((a, b) => b.trades - a.trades || a.name.localeCompare(b.name, 'ko')).slice(0, MAX_DETAIL_COMPLEXES);
+}
+
 /**
  * 주택형 하나의 비교. name은 공고 단지 이름. 준공연도의 기준은 가장 최근 달의 연도다. 반환 { jeonse, reason }.
  * diffRate = 1 - 공고 보증금 / 중간값(양수면 공고 보증금이 낮다). 값은 만원.
@@ -243,15 +286,19 @@ export function compareJeonse({
   const useDong = sameDong !== null;
   const picked = sameDong ?? pool(near, name, MIN_DISTRICT);
   if (!picked) return { jeonse: null, reason: REASONS.few };
-  const middle = median(picked.map((row) => row.deposit));
+  const deposits = picked.map((row) => row.deposit);
+  const middle = median(deposits);
   return {
     jeonse: {
       median: Math.round(middle),
+      p25: Math.round(quantile(deposits, 0.25)),
+      p75: Math.round(quantile(deposits, 0.75)),
       diffRate: Math.round((1 - deposit / middle) * 1000) / 1000,
       scope: useDong ? 'dong' : 'district',
       scopeLabel: useDong ? dong : district,
       samples: picked.length,
       complexes: complexNames(picked),
+      byComplex: complexDetail(picked),
       period: monthsPeriod(months),
       maxAge: MAX_BUILDING_AGE,
       rule: RULE_VERSION,
@@ -270,21 +317,44 @@ export function agreesWithCap(cap, deposit, middle) {
   return cap ? middle * cap.share >= deposit - 1e-6 : null;
 }
 
+/**
+ * 계산한 비교를 화면에 실을지 정하는 한 곳. 화면은 jeonse만 보여 주고, 싣지 않는 계산은 jeonseHeld에 check와 함께 남긴다.
+ * 공식 발표(depositCap)가 있고 그와 맞을 때만 싣는다. 발표가 없으면 확인하지 못한 값(unconfirmed), 어긋나면 contradict.
+ * 기준을 풀려면 여기만 고친다.
+ */
+export function placeJeonse(unit, cap, found) {
+  const { jeonseHeld, ...rest } = unit;
+  const agrees = agreesWithCap(cap, unit.deposit, found.median);
+  if (agrees) return { ...rest, jeonse: found, jeonseReason: null };
+  const check = agrees === null ? 'unconfirmed' : 'contradict';
+  return {
+    ...rest, jeonse: null, jeonseReason: agrees === null ? REASONS.unconfirmed : REASONS.official, jeonseHeld: { ...found, check },
+  };
+}
+
 const listOf = (value) => (Array.isArray(value) ? value : []);
 
 // 이전 배포의 비교를 이어 쓸 수 있으면 그 값(계산한 날 asOf는 그대로), 아니면 null. 규칙이 같고 계산한 지 31일 안일 때만
 function carriedJeonse(old, today) {
   const asOf = typeof old?.asOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(old.asOf) ? normalizeDate(old.asOf) : null;
   if (!asOf || old.rule !== RULE_VERSION || asOf > today || asOf < addDays(today, -MAX_CARRY_DAYS)) return null;
-  if (!(old.median > 0) || !Number.isFinite(old.median) || !Number.isFinite(old.diffRate) || !Number.isInteger(old.samples)
+  if (!(old.median > 0) || ![old.median, old.p25, old.p75, old.diffRate].every(Number.isFinite) || !Number.isInteger(old.samples)
     || !['dong', 'district'].includes(old.scope) || typeof old.scopeLabel !== 'string' || !/^\d{4}-\d{2}~\d{4}-\d{2}$/.test(old.period)) return null;
   return {
     median: old.median,
+    p25: old.p25,
+    p75: old.p75,
     diffRate: old.diffRate,
     scope: old.scope,
     scopeLabel: old.scopeLabel,
     samples: old.samples,
     complexes: listOf(old.complexes).filter((name) => typeof name === 'string').slice(0, MAX_COMPLEX_NAMES),
+    byComplex: listOf(old.byComplex).filter((row) => typeof row?.name === 'string' && typeof row.dong === 'string' && [row.buildYear, row.trades, row.median].every(Number.isFinite))
+      .slice(0, MAX_DETAIL_COMPLEXES).map(({
+        name, dong, buildYear, trades, median: middle,
+      }) => ({
+        name, dong, buildYear, trades, median: middle,
+      })),
     period: old.period,
     maxAge: MAX_BUILDING_AGE,
     rule: RULE_VERSION,
@@ -301,7 +371,7 @@ function previousJeonse(previous, today) {
   for (const notice of listOf(previous)) {
     for (const complex of listOf(notice?.complexes)) {
       for (const unit of listOf(complex?.units)) {
-        const jeonse = carriedJeonse(unit?.jeonse, today);
+        const jeonse = carriedJeonse(unit?.jeonse ?? unit?.jeonseHeld, today);
         if (jeonse) found.set(unitKey(notice, complex, unit), jeonse);
       }
     }
@@ -320,11 +390,13 @@ export function keepJeonse(notices, today) {
     complexes: notice.complexes.map((complex) => {
       if (!Array.isArray(complex?.units)) return complex;
       const units = complex.units.map((unit) => {
-        if (!unit?.jeonse) return unit;
-        const jeonse = carriedJeonse(unit.jeonse, today);
-        return { ...unit, jeonse, jeonseReason: jeonse ? null : REASONS.failed };
+        if (!unit?.jeonse && !unit?.jeonseHeld) return unit;
+        const found = carriedJeonse(unit.jeonse ?? unit.jeonseHeld, today);
+        if (found) return placeJeonse(unit, notice.depositCap, found);
+        const { jeonseHeld, ...rest } = unit;
+        return { ...rest, jeonse: null, jeonseReason: REASONS.failed };
       });
-      if (units.some((unit) => unit?.jeonse)) carried += 1;
+      if (units.some((unit) => unit?.jeonse || unit?.jeonseHeld)) carried += 1;
       return { ...complex, units };
     }),
   } : notice));
@@ -334,7 +406,7 @@ export function keepJeonse(notices, today) {
 /**
  * 공고들에 주변 전세 비교를 붙인다. 원래 객체는 바꾸지 않는다. 절대 throw하지 않는다(실패는 이유로 남긴다).
  * previous: 이전 배포의 공고들. 이번에 조회하지 못한 주택형만 그때의 비교를 이어 쓴다(carried, asOf). 거래가 부족하면 이어 쓰지 않는다.
- * 공고에 공식 발표(depositCap)가 있고 중간값이 그와 어긋나면 비교를 싣지 않는다(jeonse null, 계산한 값은 jeonseRejected에 남긴다).
+ * 공식 발표로 확인한 비교만 jeonse에, 나머지 계산은 jeonseHeld에 싣는다(placeJeonse).
  * 반환 { notices, stats: { complexes, compared, carried, official: { agree, contradict }(주택형 수), calls, seconds, skipped, errors }, tagNames }. compared는 이번에 계산한 단지만 센다
  */
 export async function attachJeonse(notices, {
@@ -387,11 +459,14 @@ export async function attachJeonse(notices, {
         if (jeonse) hits += 1;
         if (old) kept += 1;
         const found = jeonse ?? old ?? null;
-        const agrees = found ? agreesWithCap(notice.depositCap, unit.deposit, found.median) : null;
-        if (agrees !== null) official[agrees ? 'agree' : 'contradict'] += 1;
-        units.push(agrees === false
-          ? { ...unit, jeonse: null, jeonseReason: REASONS.official, jeonseRejected: found }
-          : { ...unit, jeonse: found, jeonseReason: found ? null : reason });
+        if (!found) {
+          units.push({ ...unit, jeonse: null, jeonseReason: reason });
+          continue;
+        }
+        const placed = placeJeonse(unit, notice.depositCap, found);
+        if (placed.jeonse) official.agree += 1;
+        else if (placed.jeonseHeld.check === 'contradict') official.contradict += 1;
+        units.push(placed);
       }
       if (targets) complexCount += 1;
       if (hits) compared += 1;

@@ -279,12 +279,16 @@ test('주변 전세 comparison: computed from the two amounts, no blank parts, r
 test('official deposit share: shown with its source when a unit has no comparison of ours, never next to a contradicting one', () => {
   const source = { title: '서울시 내 손안에 서울', url: 'https://mediahub.seoul.go.kr/archives/2020433', date: '2026-12-21' };
   const jeonse = { median: 78000, scopeLabel: '마곡동', samples: 12 };
-  const rejected = { area: 59, deposit: 48360, jeonse: null, jeonseReason: '공식 발표와 맞지 않음', jeonseRejected: { median: 49374, samples: 12 } };
+  const rejected = { area: 59, deposit: 48360, jeonse: null, jeonseReason: '공식 발표와 맞지 않음', jeonseHeld: { median: 49374, samples: 12, check: 'contradict' } };
   const cmp = (units, depositCap = { share: 0.8, by: '서울시', source }) => app.rentCompare(one({ depositCap, complexes: [{ name: '마곡', units }] }));
   const mixed = cmp([{ area: 84, deposit: 61932, jeonse }, rejected]);
   assert.deepEqual([mixed.lines.map((l) => l.head), mixed.official.text, mixed.official.source.url, mixed.reason], [['마곡 84㎡ 6억 1,932만'], '공고 보증금은 주변 전세의 80% 이하(서울시 발표)', source.url, '마곡 59㎡: 공식 발표와 맞지 않음']);
   assert.ok(!JSON.stringify(mixed).includes('49'));
   assert.equal(app.rentUnitLines(one({ complexes: [{ name: 'x', units: [rejected] }] }).complexes[0].units)[0].diff, null);
+  // 공식 발표가 없어 확인하지 못한 비교: 비율과 금액 없이 한 줄만
+  const plain = one({ complexes: [{ name: '마곡', units: [{ ...rejected, jeonseReason: '아직 비교하지 않습니다', jeonseHeld: { median: 60000, samples: 12, check: 'unconfirmed' } }] }] });
+  assert.deepEqual(app.rentCompare(plain), { lines: [], official: null, reason: '아직 비교하지 않습니다' });
+  assert.ok(!JSON.stringify(plain).includes('60000'));
   // 모두 맞으면 우리 비교만, 하나도 없으면 발표만
   assert.equal(cmp([{ area: 84, deposit: 61932, jeonse }]).official, null);
   assert.equal(cmp([{ area: 84, deposit: 61932 }]).official.text, '공고 보증금은 주변 전세의 80% 이하(서울시 발표)');

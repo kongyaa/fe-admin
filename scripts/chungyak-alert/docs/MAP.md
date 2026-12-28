@@ -509,12 +509,14 @@ items:
   최근 완결 6개월, 월세 0, 갱신 제외(구분이 비면 남김), 전용면적 ±10%. 같은 법정동에 2개 단지 10건 이상이면 동, 아니면 구 전체 3개 단지 20건 이상의 중간값. 그보다 적으면 비교하지 않는다.
   공고 단지 자신의 거래는 비교 거래의 절반을 넘을 때만 뺀다(이름이 같은 단지). 층과 정확한 준공연도는 맞추지 않은 단순 중간값이고, 공공임대 전세 계약이 섞일 수 있다.
   `diffRate = 1 - 보증금 / 중간값`(양수면 공고가 낮음), `maxAge: 15`. 부족하거나 실패하면 `jeonse: null`과 이유(`jeonseReason`).
+  원인을 찾을 수 있게 계산마다 `p25`·`p75`(비교 거래 전체의 사분위)와 `byComplex: [{ name, dong, buildYear, trades, median }]`(신고된 단지 이름·법정동·준공연도별 거래 수와 중간값, 거래가 많은 순서로 12곳까지)을 남긴다. 화면에는 쓰지 않는다.
   구는 차례로, 한 구의 달은 3개까지 함께 받는다. 전체 90초를 넘기지 않고, 남은 시간은 남은 구끼리 고르게 나눠 앞의 구가 느려도 마지막 구까지 차례가 온다. 한 달이라도 못 받은 구는 비교하지 않는다(그 구만).
-  요청은 본문을 다 받을 때까지를 하나로 보고, 멈추거나(10초) 끊기거나 429·5xx면 한 번 다시 받는다. 마지막 성공 뒤로 실패만 두 구 이상에서 6번 이상, 10초 넘게 이어지면 서비스가 멈춘 것으로 보고 그만둔다. `calls`는 다시 받은 것까지 센 요청 수다.
+  요청은 본문을 다 받을 때까지를 하나로 보고, 멈추거나(10초) 끊기거나 429·5xx면 한 번 다시 받는다. 마지막 성공 뒤로 실패만 두 구 이상에서 6번 이상, 10초 넘게 이어지면 서비스가 멈춘 것으로 보고 그만둔다. 모든 구를 돈 뒤 15초 이상 남으면 못 받은 구를 한 번만 더 받는다(받아 둔 달은 그대로 쓴다). 실패만 이어지는 중이거나 다시 받아도 같을 오류(결과 코드, 쪽 수 상한)면 하지 않는다. 다시 받아 채운 구의 오류는 로그에 남지 않는다. `calls`는 다시 받은 것까지 센 요청 수다.
   2026-12-29 공고 기준 5개 구 × 6개월이라 30~60번(구·달마다 한두 쪽)이고, 한 번에 1.2초면 12~25초다.
   이번에 조회하지 못한 구(키 없음 포함)는 이전 배포의 비교를 이어 쓴다: 공고 id·단지·동·면적·보증금이 같고, 규칙의 판(`rule`, `RULE_VERSION`)이 같고, 처음 계산한 날(`asOf`)부터 31일까지. `carried: true`를 붙이고 `asOf`는 바꾸지 않는다. 화면은 계산한 날을 밝힌다. 이번에 거래가 부족하다고 나온 비교는 이어 쓰지 않는다.
-  이어 쓴 단지 수는 `sources.jeonse.carried`와 로그의 `jeonse_carried=<n>`이고 `jeonse=<비교>/<대상>`에는 들지 않는다. 기간·면적·준공·건수 기준이나 계산을 바꾸면 `RULE_VERSION`을 올린다.
-  공식 발표와의 대조: `rentals.yaml`의 `depositCap`(예: 미리내집 9차 "주변 전세 시세의 80% 이하", 서울시)이 있는 공고는, 중간값이 `보증금 / share`보다 작으면 비교를 싣지 않는다(`jeonse: null`, 계산한 값은 확인용으로 `jeonseRejected`에만). 화면은 우리 비교가 없는 주택형이 있으면 발표 문구와 출처를 보여 준다.
+  이어 쓴 단지 수는 `sources.jeonse.carried`와 로그의 `jeonse_carried=<n>`이고 `jeonse=<비교>/<대상>`에는 들지 않는다. 싣지 않았던 계산(`jeonseHeld`)도 이어 쓰고, 그때마다 지금의 공식 발표와 다시 견준다. 기간·면적·준공·건수 기준, 계산, 남기는 값을 바꾸면 `RULE_VERSION`을 올린다.
+  화면에 싣는 기준(`placeJeonse` 한 곳): `rentals.yaml`에 출처를 확인한 `depositCap`(예: 미리내집 9차 "주변 전세 시세의 80% 이하", 서울시)이 있고 중간값이 `보증금 / share` 이상일 때만 `jeonse`에 싣는다. 실제 자료로 대조해 보니 어긋나는 주택형이 더 많아(2026-12-29, 6개 중 4개) 발표로 확인하지 못한 비율은 보여 주지 않는다.
+  나머지 계산은 `jeonse: null`에 `jeonseHeld: { …, check }`로 남긴다. `check`는 `contradict`(발표와 어긋남) 또는 `unconfirmed`(발표가 없음). 화면은 이유 한 줄만 적고, 발표가 있으면 발표 문구와 출처를 보여 준다.
   로그에 맞은 주택형과 어긋난 주택형 수를 `official_agree=<n> official_contradict=<n>`으로 남기고(`sources.jeonse.official`), 어긋난 것도 `jeonse=<비교>/<대상>`의 비교에는 센다. 대조할 비교가 없으면 두 값은 나오지 않는다.
   건수(`totalCount`)가 없으면 덜 찬 쪽이 나올 때까지 받는다. 응답 태그 이름은 `map rentals aptrent tags=…` 한 줄로 남긴다.
 - 하남 임대 블록(`hanamBlocks`): 하남시 지구의 블록별 현황 중 임대 줄을 그대로 옮긴다.
@@ -557,7 +559,7 @@ notices:
 
 `rentals: { asOf, sources: { sh, myhome, jeonse, excluded }, notices, hanamBlocks }`. 접수가 끝난 공고는 싣지 않는다.
 `notices[]`: `id`(`sh-<seq>`·`myhome-<pblancId>`), `agency`, `name`(짧은 이름), `title`, `type`, `tier`, `sizeOk`, `region`(서울·하남), `district`, `audience`(신혼부부·청년·일반, 모르면 빈 배열), `audienceText`, `households`, `householdsText`, `noticeDate`,
-`periods: [{ label, start, end, startTime?, endTime? }]`, `start`, `end`, `winnerDate`, `summary`, `facts`, `conditions`, `complexes: [{ name, district, dong, households, units: [{ area, deposit, rent, jeonse, jeonseReason }], station }]`, `url`(공고 원문), `sources`(그 밖의 출처). 해당할 때만 `carried`·`lastSeen`, `correction`, `clearedLabels`, `updates`, `replaces`, `depositCap: { share, by, source }`.
+`periods: [{ label, start, end, startTime?, endTime? }]`, `start`, `end`, `winnerDate`, `summary`, `facts`, `conditions`, `complexes: [{ name, district, dong, households, units: [{ area, deposit, rent, jeonse, jeonseReason, jeonseHeld? }], station }]`, `url`(공고 원문), `sources`(그 밖의 출처). 해당할 때만 `carried`·`lastSeen`, `correction`, `clearedLabels`, `updates`, `replaces`, `depositCap: { share, by, source }`.
 
 ## 로컬 실행
 

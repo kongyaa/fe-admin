@@ -844,7 +844,10 @@ test('rentals: SH RSS, myhome, yaml details and jeonse comparison end up in proj
   // 접수가 빠른 순서
   assert.deepEqual(rentals.notices.map((n) => [n.id, n.start]), [['myhome-500', '2027-01-05'], ['sh-900002', '2027-01-11'], ['sh-900001', '2027-01-14']]);
   const lease = rentals.notices[2];
-  assert.deepEqual([lease.sizeOk, lease.summary, lease.complexes[0].units[0].jeonse.diffRate], [true, '보증금만 내는 임대', 0.2]);
+  assert.deepEqual([lease.sizeOk, lease.summary], [true, '보증금만 내는 임대']);
+  // 공식 발표가 없는 공고의 비교는 확인하지 못한 값으로만 남긴다
+  const [unit] = lease.complexes[0].units;
+  assert.deepEqual([unit.jeonse, unit.jeonseReason, unit.jeonseHeld.check, unit.jeonseHeld.diffRate, unit.jeonseHeld.byComplex.length], [null, REASONS.unconfirmed, 'unconfirmed', 0.2, 2]);
   assert.deepEqual(rentals.hanamBlocks, [{
     town: '하남교산', block: 'A20', type: '통합공공임대', households: 249, status: '사업승인', statusDate: '2025-11-24', plan: null, sources: [{ title: '기사', url: 'https://example.com/b', date: null }],
   }]);
@@ -946,12 +949,13 @@ test('rentals: the log counts units that agree with and contradict the official 
 
 test('rentals: a failed collector does not extend the 31 days of a kept comparison', async () => {
   const jeonse = {
-    median: 60000, diffRate: 0.194, scope: 'dong', scopeLabel: '마곡동', samples: 10, complexes: ['가'], period: '2026-05~2026-10', maxAge: 15, rule: RULE_VERSION, asOf: '2026-11-28',
+    median: 60000, p25: 58000, p75: 62000, diffRate: 0.194, scope: 'dong', scopeLabel: '마곡동', samples: 10, complexes: ['가'],
+    byComplex: [{ name: '가', dong: '마곡동', buildYear: 2020, trades: 10, median: 60000 }], period: '2026-05~2026-10', maxAge: 15, rule: RULE_VERSION, asOf: '2026-11-28',
   };
   const previous = {
     asOf: '2026-12-28',
     notices: [{
-      id: 'sh-900001', title: LEASE_ITEM.title, type: '장기전세', periods: [], end: '2027-01-19', complexes: [{ name: '단지', district: '강서구', dong: '마곡동', units: [{ area: 59, deposit: 48360, jeonse, jeonseReason: null }] }],
+      id: 'sh-900001', title: LEASE_ITEM.title, type: '장기전세', depositCap: { share: 0.9, by: '서울시', source: null }, periods: [], end: '2027-01-19', complexes: [{ name: '단지', district: '강서구', dong: '마곡동', units: [{ area: 59, deposit: 48360, jeonse, jeonseReason: null }] }],
     }],
   };
   const fail = (date, from) => collectRentals({
@@ -961,6 +965,10 @@ test('rentals: a failed collector does not extend the 31 days of a kept comparis
   const first = await fail('2026-12-29', previous); // 31일째
   assert.deepEqual([unitOf(first).jeonse, first.rentals.sources.jeonse.carried], [{ ...jeonse, carried: true }, 1]);
   assert.match(rentalsLine(first.rentals), / jeonse=0\/0 jeonse_carried=1 calls=0 /);
+  // 공식 발표가 없으면 이어 온 비교도 싣지 않고, 싣지 않은 값도 같은 기준으로 잇는다
+  const uncapped = await fail('2026-12-29', { ...previous, notices: [{ ...previous.notices[0], depositCap: undefined }] });
+  assert.deepEqual([unitOf(uncapped).jeonse, unitOf(uncapped).jeonseReason, unitOf(uncapped).jeonseHeld], [null, REASONS.unconfirmed, { ...jeonse, carried: true, check: 'unconfirmed' }]);
+  assert.deepEqual([unitOf(await fail('2026-12-29', uncapped.rentals)).jeonseHeld, 'jeonseHeld' in unitOf(await fail('2026-12-30', uncapped.rentals))], [unitOf(uncapped).jeonseHeld, false]);
   const second = await fail('2026-12-30', first.rentals);
   assert.deepEqual([unitOf(second).jeonse, unitOf(second).jeonseReason, second.rentals.sources.jeonse.carried], [null, REASONS.failed, 0]);
 });
