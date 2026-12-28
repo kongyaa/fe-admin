@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { buildMap, summaryLines } from '../src/pipeline/build-map.js';
 import {
-  buildHomeMarket, calendarRange, deadlineFetch, memoFetch, rateNotices, rentalEntries, saleEntry, saleNotices,
+  buildHomeMarket, calendarRange, deadlineFetch, memoFetch, homeLine, rateNotices, rentalEntries, saleEntry, saleHeld, saleNotices,
 } from '../src/pipeline/home-price.js';
+import { REASONS } from '../src/pipeline/block-performance.js';
 import { seoulFixture } from './map-fixtures.js';
 
 const today = '2026-12-29'; // 화요일
@@ -46,6 +47,13 @@ test('saleEntry: price and estimate with its basis, nothing without an estimate'
   assert.equal(saleEntry(item, { representative: { area: 84, topPrice: 1 }, market: { now: { estimate: null, reason: 'x' } } }), null);
   assert.equal(saleEntry(item, { representative: null, market: null }), null);
   assert.equal(saleEntry(item, null), null);
+  // 서울에서 구 전체로 잰 값은 싣지 않는다. 신도시 블록은 시 전체 비교를 받는다
+  const wide = { representative: { area: 84, topPrice: 1 }, market: { now: { ...now, scope: '시군구' } } };
+  assert.equal(saleHeld({ project: { region: '서울' } }, wide), 'wide_scope');
+  assert.equal(saleHeld({ project: { region: '경기' } }, wide), null);
+  const why = (reason) => saleHeld(item, { representative: {}, market: { now: { estimate: null, reason } } });
+  assert.deepEqual([why(REASONS.lowConfidence), why(REASONS.tradesFailed), why(REASONS.noEstimate)], ['low_confidence', 'trades_failed', 'no_estimate']);
+  assert.equal(saleHeld(item, { representative: {}, market: null, marketReason: '신혼희망타운은 …' }), 'restricted');
 });
 
 const jeonse = (median, diffRate, extra = {}) => ({
@@ -172,15 +180,17 @@ test('buildHomeMarket: sale and rental together, cheapest first, the rest only c
     notices: ['s1', 's2'].map((key) => hanam(key, { stages: [stage('1순위 해당', '2027-01-04')] })),
     rentals: [
       rental([{ name: '단지', units: [{ area: 84, deposit: 60000, jeonse: jeonse(80000, 0.25) }] }]),
-      rental([], { id: 'sh-2' }), rental([], { id: 'sh-3', start: null, end: null }), rental([], { id: 'sh-4', start: '2027-03-01', end: '2027-03-02' }),
+      rental([], { id: 'sh-2' }), rental([], { id: 'sh-5', type: '사회주택' }), rental([], { id: 'sh-3', start: null, end: null }), rental([], { id: 'sh-4', start: '2027-03-01', end: '2027-03-02' }),
     ],
   });
   assert.deepEqual(result.price.map((entry) => [entry.kind, entry.noticeId, entry.price]), [['분양', 's1', 64000], ['임대', 'sh-1', 60000]]);
   const [sale] = result.price;
   assert.deepEqual([sale.area, sale.basis.scopeLabel, sale.basis.complexes, sale.basis.confidence, sale.basis.period], [85, '하남시', 3, '중', '2026-06~2026-11']);
   assert.equal(sale.diffRate, Math.round((1 - 64000 / sale.compare) * 1000) / 1000);
-  // s2(분양가 없음)와 sh-2(비교 없음). 기간을 모르거나 달력 밖인 임대는 세지 않는다
+  // s2(분양가 없음)와 sh-2(비교 없음). 기간을 모르거나 달력 밖인 임대, 사회주택은 세지 않는다
   assert.equal(result.priceSkipped, 2);
+  assert.deepEqual(result.stats.salesHeld, { no_price: 1 });
+  assert.match(homeLine({ ...result, news: [] }, result.stats), / sales=1\/2 rentals=1\/2 skipped_notices=2 rates=0\/0 calls=14\+0 .* errors=0 sales_held=no_price:1$/);
   // 매매 6달, 분양권 6달, 주택형 2번. 공고일 기준 추정은 하지 않는다
   assert.equal(log.length, 14);
   assert.deepEqual([result.stats.priceCalls, result.stats.ratesCalls, result.stats.errors], [14, 0, []]);
@@ -206,7 +216,7 @@ test('buildHomeMarket: rates are 청약홈 1순위 only, highest first, checked 
   ]);
   assert.deepEqual([rates[0].price, rates[0].area, rates[0].market.estimate, rates[1].market], [72000, 85, 90000, null]);
   assert.deepEqual([rates[1].applicants, rates[1].households, rates[1].announceDate], [1000, 50, '2026-11-10']);
-  assert.deepEqual([stats.rates, stats.ratesFound], [3, 6]);
+  assert.deepEqual([stats.rates, stats.ratesFound, stats.ratesHeld], [3, 6, { partial: 1, mismatch: 1, missing: 1 }]);
   assert.equal(log.filter((url) => new URL(url).hostname === 'apis.data.go.kr').length, 0);
 });
 
