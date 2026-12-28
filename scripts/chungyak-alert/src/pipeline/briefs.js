@@ -117,6 +117,7 @@ function latestNaver(all) {
  * 서울 구 하나의 브리핑. 사업이 없는 구는 null.
  * stats는 districtStats의 값, seoulAsOf는 서울 자료 기준 달, today는 수집일.
  * newsSearched: 네이버 검색이 성공한 사업 id(Set). null이면 이번 빌드에서 관련 소식을 모으지 않은 것이라 기사 문장과 각주를 빼고,
+ * 가장 최근 기사가 이번에 검색하지 못한 사업의 것(이전 배포에서 이은 기사)이면 더 새 기사가 있을 수 있어 기사 문장을 뺀다.
  * 이 구의 사업이 하나도 검색되지 않았으면 '모은 기사가 없다'고 말하지 않는다. 평가·전망 없이 수만 적는다.
  */
 export function districtBrief(district, stats, { seoulAsOf = null, today = null, newsSearched = null } = {}) {
@@ -163,11 +164,11 @@ export function districtBrief(district, stats, { seoulAsOf = null, today = null,
     p3.push(T('최근 청약홈 공고는 '), B(notice.notice.name), T(`(${notice.project.name}, ${dayLabel(notice.notice.announceDate)})였습니다. `));
   }
   const naver = searched ? latestNaver(st.all) : null;
-  if (naver) {
+  if (naver && searched.has(naver.project.id)) {
     const when = naver.item.date.slice(5).replace('-', '.');
     const meta = naver.item.outlet ? `${naver.item.outlet}, ${when}` : when;
     p3.push(T(`최근 2주 기사 중에는 ${naver.project.name} 관련 소식(${meta})이 가장 최근입니다.`));
-  } else if (searched && st.all.some((p) => searched.has(p.id))) p3.push(T('최근 2주 사이 모은 기사는 없습니다.'));
+  } else if (!naver && searched && st.all.some((p) => searched.has(p.id))) p3.push(T('최근 2주 사이 모은 기사는 없습니다.'));
 
   const collected = /^\d{4}-\d{2}-\d{2}$/.test(String(today ?? '')) ? ` (${today.slice(5)} 수집)` : '';
   return {

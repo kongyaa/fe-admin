@@ -22,7 +22,7 @@
    연결된 공고(`notices[]`)에는 청약홈 접수 단계 `stages: [{ name, start, end }]`(특별공급, 1순위 해당·경기·기타, 2순위 …, 무순위 접수 등)와 `winnerDate`(당첨자 발표일, 없으면 null)도 남긴다.
 5. 손으로 고른 기사: `curated-news.js`가 `data/news.yaml`을 읽고 검사해 사업에 잇는다(아래 `data/news.yaml` 편집). 형식이 틀리면 멈추므로 아래 API 단계보다 먼저 읽는다.
 6. 분양 성과: 블록별 분양 지구에서 공고가 난 분양 블록의 분양가, 경쟁률, 주변 시세 비교를 블록별 현황 줄에 붙인다(아래 "분양 성과"). 실패해도 빌드는 계속한다.
-7. 관련 소식: `NAVER_CLIENT_ID`와 `NAVER_CLIENT_SECRET`이 모두 있으면 `news.js`가 대상 사업마다 네이버 뉴스를 검색해 최근 14일 기사 5건까지 `news`로 붙인다(아래 "사업별 최근 뉴스"). 키가 없으면 건너뛰고(`skipped=no_key`), 실패해도 빌드는 계속한다.
+7. 관련 소식: `NAVER_CLIENT_ID`와 `NAVER_CLIENT_SECRET`이 모두 있으면 `news.js`가 대상 사업마다 네이버 뉴스를 검색해 최근 14일 기사 5건까지 `news`로 붙인다(아래 "사업별 최근 뉴스"). PR 빌드(`skipped=pull_request`)와 키가 없을 때(`skipped=no_key`)는 검색하지 않고, 실패해도 빌드는 계속한다. 검색하지 못한 사업은 이전 배포의 14일 안 기사를 잇는다.
 8. 단계 변경: `previous.js`가 지금 배포된 `projects.json`(기본 `https://kongyaa.github.io/fe-admin/projects.json`, 환경 변수 `MAP_PREVIOUS_URL`로 바꿈, CLI `--previous <파일>`)을 받아(실패하면 한 번 더) 사업별 단계를 비교한다. 10MB를 넘는 자료는 읽지 않는다(`previous_too_large`).
    받지 못하면(`previous_http_404`, `previous_network`, `previous_json`, `previous_shape`, `previous_too_large` 등) `changes`를 `{ since: null, items: [] }`로 두고 `sources.previous.skipped`와 로그(`previous skipped=<종류>`)에 종류만 남긴 채 계속한다.
    이때 이전 `feed`에서 이어 오던 단계 소식도 읽지 못해 이번 빌드부터 사라진다(되살리지 않는다). 하루 두 번 도는 빌드에서 드문 일이라 받아들인 손실이다.
@@ -34,7 +34,7 @@
 공고 연결 실패는 `notices.skipped`에 오류 종류만 남기고 계속한다. 키가 없으면 `skipped=no_key`.
 
 로그 예: `map seoul=496 skipped=0 asOf=2026-06 towns=3 notices checked=812 linked=4 feed=72 calendar=11 changes=0 curated=23`(건너뛴 행이 있으면 `skipped=stage:1,duplicate:2`), 이어서 구간별·단계별 건수,
-관련 소식(네이버) 건수 `map news checked=122 matched=40 projects=122 errors=0 stopped=none`(키가 없으면 `map news skipped=no_key`, 오류가 있으면 끝에 `kinds=news_http_500,…`),
+관련 소식(네이버) 건수 `map news checked=122 matched=40 carried=0 projects=122 errors=0 stopped=none`(`carried`는 이전 배포의 기사를 이은 사업 수. 키가 없으면 `map news skipped=no_key carried=<n>`, PR 빌드면 `skipped=pull_request`, 오류가 있으면 끝에 `kinds=news_http_500,…`),
 임대 건수 `map rentals sh=6 carried=0 myhome=3 main=3 folded=3 excluded=12 jeonse=3/4 calls=24 sec=12 errors=0`(전세 비교의 호출 수와 걸린 초, 오류가 있으면 `kinds=<종류>,…`, 못 읽은 자료가 있으면 `skipped=sh:<종류>,myhome:<종류>`, 이어 온 LH 공고가 있으면 `myhome_carried=<n>`),
 그다음 분양 성과 건수 `map performance blocks=4 priced=4 estimated=2 competition=3 calls=60 errors=0`(키가 없으면 끝에 `skipped=no_key`).
 이전 배포를 못 받으면 `changes=skipped:<종류>`, `news.yaml`이 없으면 `curated=skipped:news_missing`. 서울 자료에서 빠진 사업의 손으로 고른 기사는 `curated unmatched=<n>` 줄로 센다. 끝에 연결 실패의 원인 코드와 건수를 `map network_causes <호출 종류>:<코드>:<건수>,…` 한 줄로 남긴다(없으면 `none`, 빌드가 실패해도 남긴다). 로그에는 건수와 오류 종류만 남는다.
@@ -62,7 +62,7 @@
     분양 이력(`history`)은 같은 블록·같은 분양/임대·같은 공고일의 연결 공고가 없을 때만 한 건(`A-1 행복주택 입주자 모집 공고 (609세대)`). 달까지만 아는 이력은 뺀다.
   - `뉴스`: 두 출처를 합친다.
     - 손으로 고른 기사(`data/news.yaml`, `curated-news.js`): 제목은 우리 한 줄 요약(`kind: 일정`으로 적은 기사는 일정). 출처 제목은 매체 이름, `local`은 지역지. 지구 기사는 날짜와 관계없이 계속 남는다.
-    - 네이버 관련 소식(이번 빌드의 사업 `news`, `naverItems`): 제목은 언론사 제목 그대로, 출처 제목은 언론사(모르면 빈 글자), `source.provider: "naver"`.
+    - 네이버 관련 소식(사업 `news`, `naverItems`): 제목은 언론사 제목 그대로, 출처 제목은 언론사(모르면 빈 글자), `source.provider: "naver"`.
       이번 빌드가 받은 기사 중 오늘 기준 14일(`NEWS_PUBLISH_DAYS`) 안의 것만 쓰고 이전 배포의 `feed`에서 잇지 않는다(보관 기간을 늘리지 않는다. 이어 오는 것은 `단계` 소식뿐).
       공공주택지구 기사는 제목이 그 지구의 블록을 분명히 말할 때만(공고명과 같은 `parseBlock`으로 읽은 이름이 블록별 현황에 있을 때) 그 블록, 아니면 `block: null`(지구 전체). 서울 사업은 늘 null.
   - `단계`: 이전 배포 대비 단계가 바뀐 사업(오늘 날짜, 제목 `단계 변경: 조합설립 → 사업시행인가`). 다음 빌드에서 비교 대상이 바뀌어도 사라지지 않게 이전 `feed`의 단계 소식을 최근 90일까지 이어 둔다(지금도 있는 사업만, 필드는 다시 검사).
@@ -76,11 +76,11 @@
 - 지구 화면(`#t=`)은 블록별 분양 지구와, 분양 전이라도 출처가 있는 블록이 있는 공공주택지구(광명시흥)에 쓴다(`isTownView`). 그 밖은 사업 화면(`#p=`).
 - `briefs`: 지역 브리핑(`src/pipeline/briefs.js`). `{ "<구 이름>": brief, "<지구 사업 id>": brief }`, brief는 `{ headline, paras: [[{ t, b?, note? }]], foot: [{ label, url|null }], basis }`(`b` 굵게, `note` 각주 번호 조각).
   서울 구(사업이 있는 구)는 정해진 틀에 숫자만 넣고 평가·전망 문장은 쓰지 않는다: 1년 안·1~3년 사이 수와 1년 안 순위(더 많은 구 수 + 1, 같은 수의 구가 있으면 '공동'), 관리처분인가 이후·초기 단계 수, 1년 안 중 세대가 가장 큰 곳과 예상 시기가 가장 이른 곳, 도시정비형 수 또는 모두 재건축, 가장 최근 청약홈 공고, 가장 최근 네이버 기사(`<사업> 관련 소식(<언론사>, <MM.DD>)`, 약관상 제목은 옮기지 않는다).
-  네이버 기사 문장은 이번 빌드에서 그 구의 사업을 실제로 검색했을 때만 쓴다(`collectNews`의 `searched`, 출력에는 싣지 않음). 모으지 않았으면(키 없음 등) 기사 문장과 네이버 각주를 빼고, 검색했지만 기사가 없을 때만 '모은 기사는 없습니다'라고 적는다.
+  네이버 기사 문장은 이번 빌드에서 그 구의 사업을 실제로 검색했을 때만 쓴다(`collectNews`의 `searched`, 출력에는 싣지 않음). 모으지 않았으면(키 없음 등) 기사 문장과 네이버 각주를 빼고, 검색했지만 기사가 없을 때만 '모은 기사는 없습니다'라고 적는다. 구에서 가장 최근 기사가 이번에 검색하지 못한 사업의 것(이은 기사)이면 더 새 기사가 있을 수 있어 문장을 뺀다.
   공공주택지구는 watchlist에서 추적 중인 곳만, newtowns.yaml·news.yaml의 출처 있는 사실로 쓰고 문장마다 출처 번호를 단다: 1문단 가장 최근 본청약(같은 날 공고된 블록은 함께, 블록별 세대·경쟁률, 경쟁률 출처와 다른 같은 블록의 분양가 기사. 제목에 블록 이름이 있으면 제목 대신 유형), 2문단 공고 전 계획(기간이 지난 계획은 뒤에 '시기가 지났다')과 사전청약만 한 블록의 최근 기사, 3문단 지구 전체 기사 최근 2건. 블록이 없는 지구는 지정·계획 세대와 첫 청약 예상(보도된 계획 또는 규칙, 한 해 1~12월이면 `2029년`) 두 문단.
   사이트는 지역 현황에서 구나 관심 지구 칸을 고르면 사업 목록 위에 보인다(관심 지구 칸은 고르면 브리핑과 지구 화면 링크가 펼쳐진다). 모든 글자는 textContent, 각주 주소는 safeHttpUrl.
 - `watchlist`: 지역 현황의 신도시 칸. `[{ name, kind, region, tracked, projectId }]`(`data/newtowns.yaml`의 `watchlist`). `tracked: false`인 지구에는 아무 사실도 싣지 않는다(화면은 '아직 추적하지 않음').
-- `sources.curatedNews`: 손으로 고른 기사 `{ asOf, count, skipped, unmatched }`. `sources.news`: 네이버 관련 소식 수집 결과 `{ checked, matched, projects, skipped, errors, stopped }`(아래 "사업별 최근 뉴스"). `sources.performance`: 분양 성과(아래). `sources.previous`: `{ skipped }`.
+- `sources.curatedNews`: 손으로 고른 기사 `{ asOf, count, skipped, unmatched }`. `sources.news`: 네이버 관련 소식 수집 결과 `{ checked, matched, carried, projects, skipped, errors, stopped, next }`(아래 "사업별 최근 뉴스"). `sources.performance`: 분양 성과(아래). `sources.previous`: `{ skipped }`.
 
 사이트에서 두 뉴스 출처가 보이는 곳:
 
@@ -165,7 +165,8 @@
 - 키: `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET`(GitHub Secrets, 워크플로가 빌드 단계에 넘긴다). 둘 중 하나라도 비어 있으면 뉴스 단계를 건너뛴다(`sources.news.skipped: no_key`, 호출 없음). Actions에서는 두 값을 `::add-mask::`로 가린다. `NAVER_NEWS_ENDPOINT`는 비밀이 아닌 설정이라 저장소 Variables(`vars.NAVER_NEWS_ENDPOINT`)에서 읽는다. `hub`(기본, 네이버 API 허브 `naverapihub.apigw.ntruss.com/search/v1/news`, 헤더 `X-NCP-APIGW-API-KEY-ID`/`X-NCP-APIGW-API-KEY`) 또는 `legacy`(developers.naver.com `openapi.naver.com/v1/search/news.json`, 헤더 `X-Naver-Client-Id`/`X-Naver-Client-Secret`). 키는 헤더로만 보내 주소와 오류 문구에 남지 않는다. 키가 없으면 `news_no_key`, 다른 값이면 `news_endpoint`.
 - 대상(`newsTargets`): 공공주택지구 전부 + 서울 정비사업 중 `live`·`soon`·`mid`. 서울은 `live` > `soon` > `mid`, 같은 구간은 예상 시기 시작이 이른 순으로 150개까지(`maxSeoul`).
   사업 하나에 검색 한 번이라 호출 수는 대상 수와 같다(5xx·시간 초과는 한 번 재시도, 429도 한 번 재시도 후 멈춤). 2026-06 서울 자료(공고 연결 없이)로는 공공주택지구 3 + 서울 `soon`·`mid` 119 = 122건이고, 상한은 공공주택지구 수 + 150이다. 하루 한도(25,000건)보다 훨씬 적다.
-  예약 실행(하루 두 번) 말고도 `main` push와 PR 실행마다 같은 수만큼 부른다(PR은 같은 저장소 브랜치일 때만 Secrets가 넘어간다). PR 실행에서도 일부러 켜 둔다: 실행당 약 120건은 하루 한도에 비해 작고, PR에서 실제 자료로 결과를 확인할 수 있다.
+  예약 실행(하루 두 번)과 `main` push, 손으로 돌린 실행만 부른다. PR 실행은 부르지 않는다(`skipped: pull_request`): 워크플로가 키를 넘기지 않고, 코드도 `GITHUB_EVENT_NAME`이 `pull_request`면 건너뛴다.
+  처음에는 PR에서도 켰는데, 2026-12-29에 PR 실행이 이어진 뒤 첫 호출부터 429가 나와 배포본의 네이버 기사가 모두 사라졌다(하루 한도인지 짧은 시간의 한도인지는 로그로 알 수 없다).
 - 시간 한도: 호출 하나는 10초(`NEWS_TIMEOUT_MS`)에 끊고(`news_timeout`) 한 번 재시도하므로 사업 하나에 약 20초를 넘지 않는다. 뉴스 단계 전체는 8분(`NEWS_BUDGET_MS = 480000`, `collectNews`의 `budgetMs`)이 한도다.
   처음엔 3분이었으나 첫 예약 실행이 113곳 중 92곳에서 `news_budget`으로 멈췄다(빌드 단계 3분 23초. 같은 시간대 PR 실행은 약 2분 20초에 다 봤고, 뉴스 없이는 약 30초).
   다음 사업을 검색하기 전에 시계(`now`, 테스트에서 바꿔 끼움)로 재어 넘었으면 `stopped: news_budget`으로 멈추고 그때까지 모은 기사는 싣는다. 진행 중인 호출은 끝까지 기다리므로 실제 상한은 8분 20초 남짓이고, 나머지 약 1분을 더해도 지도 빌드 작업 시간 한도(15분)를 넘기지 않는다.
@@ -185,19 +186,22 @@
 - 14일 규칙: 약관의 서버 보관 한도는 21일(`NEWS_MAX_AGE_DAYS`)이다. 한 번 실린 기사가 다음 빌드까지 배포본에 더 남는 기간을 7일(`MAP_REBUILD_DAYS`)로 잡고,
   싣는 기사는 14일(`NEWS_PUBLISH_DAYS = 21 - 7`, `collectNews`의 `maxAgeDays` 기본값)까지로 잡아 배포본에 있는 동안 21일을 넘지 않게 한다. 그래서 사이트 안내도 "최근 2주"다.
   7일은 주 1회 빌드 때 잡은 값이다. 지금은 하루 두 번(07:00·19:00 KST) 다시 만들어 실제로는 반나절쯤이라, 7일은 넉넉한 여유(빌드가 며칠 실패해도 한도 안)로 그대로 둔다.
-  새 소식(`feed`)의 네이버 기사도 이번 빌드의 `news`에서만 만들고 이전 배포에서 잇지 않아 같은 한도를 지킨다.
+- 이전 배포에서 잇기(`carryNews`): 이번에 검색이 성공하지 않은 대상 사업(PR 빌드, 키 없음, 429, 시간 한도, 네트워크 오류)은 이전 `projects.json`의 그 사업 `news`를 잇는다. 검색이 성공한 사업은 새 결과만 쓰고, 기사가 없으면 없는 대로 둔다.
+  이은 기사도 날짜를 바꾸지 않고 같은 14일 기준으로 거르므로, 여러 번 이어도 위 21일 계산은 그대로다. 네 값만 옮기면서 다시 검사한다(제목, http(s) 주소, `YYYY-MM-DD` 날짜, 미래 제외, 사업당 5건). 이전 배포를 못 받으면 잇지 못한다.
+  제목의 관련성(`relevant`)은 다시 보지 않는다. 새 소식(`feed`)의 네이버 기사는 이 `news`에서 만들고, 이전 배포의 `feed`에서는 잇지 않는다.
   빌드가 7일 넘게 실패하면(서울 자료 실패 등) 이전 배포가 남아 이 계산이 깨진다. 사이트는 화면에서 21일이 지난 기사를 한 번 더 숨기지만(`newsItems`, `visibleFeed`) 파일에서는 빠지지 않으니, 빌드가 며칠 넘게 실패하면 손으로 다시 돌린다.
 - 저장하는 값: `{ title, outlet, date, url }`뿐이다. 제목은 `<b>` 태그를 지우고 엔티티(`&quot;`, `&amp;` 등)를 푼 값, 언론사는 원문 주소 호스트로 정한다(알려진 언론사는 이름, 아니면 `www.`를 뗀 호스트). 날짜는 `pubDate`(RFC 1123)의 한국 날짜, 링크는 원문(`originallink`)이 http(s)면 원문, 아니면 네이버 뉴스 링크다. 네이버 뉴스 링크로 대신할 때는 언론사를 알 수 없어 `outlet: null`이고 사이트는 날짜만 보여 준다(`네이버 뉴스`는 언론사가 아니라 쓰지 않는다). 날짜를 읽지 못한 기사는 보관 기간을 지킬 수 없어 뺀다. 요약(`description`)과 본문은 저장하지 않는다.
 - 약관(2026-09 개정 보도 기준): 출처와 원문 링크를 함께 보여 주고, 서버 보관은 21일 이내, AI 학습·답변 생성·재판매에 쓰지 않는다. 사이트에는 언론사 이름과 원문 링크를 함께 보여 줘야 한다.
 - 실패: 사업 하나의 실패는 `errors`에 kind만 남기고 다음 사업으로 간다. `401`·`403`·`429`, 키 없음, 잘못된 endpoint는 `stopped`에 kind를 두고 바로 멈춘다(호출을 더 보내지 않음).
   시간 초과(`news_timeout`)·네트워크 오류(`news_network`)는 한 번은 넘어가고, 연달아 2번(`NEWS_NETWORK_STOP_AFTER`)이면 `stopped`에 그 kind를 두고 멈춘다(성공하거나 다른 오류가 나면 다시 센다). 늘 시간 초과인 API면 2사업 x 2번 = 4번 부르고 멈춘다.
   시간 한도를 넘으면 `stopped: news_budget`. 사업 사이에 200ms 쉰다.
-- 결과(`collectNews`): `{ byId: { [사업 id]: [...] }, checked, matched, errors, failed, stopped }`. 기사가 남은 사업만 `byId`에 있다.
+  중간에 멈추면 `next`에 이어서 시작할 사업 id를 남기고, 다음 실행이 그 사업부터 한 바퀴 돈다(`resumeFrom`). 늘 뒤쪽 사업만 빠지지 않게 하려는 것이다. 검색을 하지 않은 빌드는 이전 값을 그대로 넘기고, 끝까지 돌면 `null`이다.
+- 결과(`collectNews`): `{ byId: { [사업 id]: [...] }, searched, checked, matched, errors, failed, stopped, next }`. 기사가 남은 사업만 `byId`에 있다.
 - 연결(`build-map.js` `collectMapNews`): 공고 연결·블록별 현황·`bucketOf` 뒤, `toPublic` 전에 `newsTargets`를 부른다(구간이 필요하고, `toPublic`이 `noticeMatch`를 지운다).
   기사가 남은 사업에만 `news: [{ title, outlet, date, url }]`(최신순 5건까지)를 붙이고, 기사가 없는 사업에는 `news` 필드가 없다. `toPublic`은 이 네 값만 남기고 주소는 `safeHttpUrl`을 거친다.
-  어떤 실패도 지도 빌드를 멈추지 않는다. 사업별 실패는 `errors`에 kind로, 단계 전체 예외는 `news_failed`(AppError면 그 kind)로 남기고 뉴스만 비운다.
-- 출력 `sources.news`: `{ checked, matched, projects, skipped, errors, stopped }`. `projects`는 검색 대상 사업 수(`newsTargets`), `checked`는 실제로 검색한 수(멈추면 더 적음), `matched`는 기사가 남은 사업 수, `errors`는 오류 종류(중복 없이), `stopped`는 멈춘 이유(kind) 또는 `null`.
-  로그는 한 줄 `map news checked=… matched=… projects=… errors=<종류 수> stopped=<kind|none>`(오류가 있으면 끝에 `kinds=…`), 키가 없으면 `map news skipped=no_key`. 제목·주소·키는 찍지 않는다.
+  어떤 실패도 지도 빌드를 멈추지 않는다. 사업별 실패는 `errors`에 kind로, 단계 전체 예외는 `news_failed`(AppError면 그 kind)로 남긴다.
+- 출력 `sources.news`: `{ checked, matched, carried, projects, skipped, errors, stopped, next }`. `carried`는 이전 배포의 기사를 이은 사업 수. `projects`는 검색 대상 사업 수(`newsTargets`), `checked`는 실제로 검색한 수(멈추면 더 적음), `matched`는 기사가 남은 사업 수, `errors`는 오류 종류(중복 없이), `stopped`는 멈춘 이유(kind) 또는 `null`.
+  로그는 한 줄 `map news checked=… matched=… carried=… projects=… errors=<종류 수> stopped=<kind|none>`(오류가 있으면 끝에 `kinds=…`), 검색하지 않았으면 `map news skipped=<no_key|pull_request> carried=…`. 제목·주소·키는 찍지 않는다.
 - 사이트: 사업의 `news`를 따로 그리지 않고 `feed`의 네이버 소식(`source.provider: "naver"`)으로 보여 준다(위 "사이트에서 두 뉴스 출처가 보이는 곳").
   사업 화면 "이 사업 소식"에 기사 제목, 원문 링크(새 탭, `rel="noopener noreferrer"`)인 `언론사 · 날짜`, 작은 `검색: NAVER`를 보이고,
   밑에 `네이버 뉴스 검색 결과에서 제목에 사업명이 들어간 최근 2주 기사만 보여 줍니다. 출처: 각 언론사`를 붙인다(네이버 로고는 쓰지 않는다).
@@ -580,7 +584,7 @@ npx serve site                        # 또는 아무 정적 서버로 site/ 열
 ```
 
 `DATA_GO_KR_KEY`가 없으면 공고 연결과 분양 성과의 청약홈·국토부 조회를 건너뛴다(공고·접수 소식과 달력도 비고, 보도된 경쟁률만 붙음). 임대의 LH 공고와 전세 비교도 건너뛴다. 이전 배포 비교는 기본으로 배포된 주소를 받는다(`MAP_PREVIOUS_URL`로 바꿈).
-`NAVER_CLIENT_ID`·`NAVER_CLIENT_SECRET`이 없으면 관련 소식을 건너뛴다(`map news skipped=no_key`, 새 소식에는 손으로 고른 기사만). developers.naver.com 키면 `NAVER_NEWS_ENDPOINT=legacy`도 넣는다(Actions에서는 Secrets가 아니라 Variables).
+`NAVER_CLIENT_ID`·`NAVER_CLIENT_SECRET`이 없으면 관련 소식을 검색하지 않는다(`map news skipped=no_key`, 이전 배포의 14일 안 기사만 잇는다). developers.naver.com 키면 `NAVER_NEWS_ENDPOINT=legacy`도 넣는다(Actions에서는 Secrets가 아니라 Variables).
 분양 성과의 경쟁률은 data.go.kr 15098905에 따로 활용신청해야 한다(같은 키). 승인 전이면 `competition_http_401/403` 하나만 남기고 보도 값으로 넘어간다.
 
 ## 배포
