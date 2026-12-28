@@ -305,7 +305,8 @@ body.sheet-open { overflow: hidden; }
 .cal-dow, .cal-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .is-wide .cal-dow, .is-wide .cal-week { grid-template-columns: repeat(5, minmax(0, 1fr)) repeat(2, minmax(0, .4fr)); }
 .cal-dow { font-size: .8125rem; color: var(--muted); border-bottom: 2px solid var(--ink); }
-.cal-dow span { padding: 0 8px 6px; }
+.cal-dow span { padding: 0 2px 6px; }
+.is-wide .cal-dow span { padding: 0 8px 6px; }
 .cal-dow span:last-child { color: var(--bound); }
 .cal-week { border-bottom: 1px solid var(--rule); }
 .cal-day { padding: 4px 6px; font-size: .875rem; min-width: 0; }
@@ -323,6 +324,7 @@ a.cal-bar:hover { text-decoration: underline; }
 .cal-more a { display: inline-flex; align-items: center; min-height: 44px; }
 .cal-tight { border-bottom: 1px solid var(--rule); }
 .cal-tight .cal-week { border-bottom: 0; }
+.cal-tight .cal-day { padding: 4px 2px; letter-spacing: -.05em; } /* 360px 에서 '12/29'가 칸을 넘지 않게 */
 .cal-tight .cal-today, .cal-tight .cal-holiday { display: none; }
 .cal-band { height: 8px; margin: 0 2px 3px; }
 .cal-rows { list-style: none; margin: 0; padding: 2px 0 4px; }
@@ -734,7 +736,7 @@ a.cal-row:hover { text-decoration: underline; }
   .bcard-src { display: flex; flex-wrap: wrap; align-items: center; column-gap: 4px; }
   .sched-body > a, .story-body > a.big, .cand-name > a, .gp-name > a, .ended-card > a, .far-grid a, .price-top a, .plain-list a { display: inline-block; padding: 10px 0; }
   .rate-name a { display: inline-block; padding: 12px 0; }
-  .all-link a, .rcompare small a, .answer p a, .foot-note a { display: inline-flex; align-items: center; min-height: 44px; vertical-align: middle; }
+  .all-link a, .page-lead > .sub > a, .rcompare small a, .answer p a, .foot-note a { display: inline-flex; align-items: center; min-height: 44px; vertical-align: middle; }
   .news-title { padding: 10px 0; margin: -10px 0; }
   .town-grid a, .brief-foot a, .story-body .sub.block a, .price-foot a { display: inline-flex; align-items: center; min-height: 44px; }
   .skip, .rcal-bar { min-height: 44px; }

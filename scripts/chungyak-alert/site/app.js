@@ -50,6 +50,7 @@ export const PAGE_PARTS = Object.freeze([
 
 /** 화면과 스크립트의 판이 다를 때의 안내. 스스로 새로고침하지 않는다(같은 일이 되풀이될 수 있다) */
 function showOutdated() {
+  if ($('stamp')) $('stamp').textContent = ''; // '자료를 불러오는 중…'이 남지 않게
   const button = h('button', { type: 'button', class: 'btn' }, '새로고침');
   button.addEventListener('click', () => location.reload());
   const box = $('status') ?? document.body.insertBefore(h('div', { id: 'status' }), document.body.firstChild);
