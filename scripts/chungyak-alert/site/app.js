@@ -1765,7 +1765,7 @@ export function rentArea(n) {
 
 /**
  * projects.json 의 rentals 를 화면용으로. 자료가 없거나 모양이 다르면 null, 틀린 공고·기간·단지는 그 항목만 뺀다.
- * { asOf, carried(SH 지난 수집분이 있는지), sources: { sh, myhome }, lhFailed, notices, hanam }. sources 값은 'ok' | 'skipped' | 'unknown',
+ * { asOf, carried(지난 수집분이 있는 기관: 'SH'·'LH'), sources: { sh, myhome }, lhFailed, notices, hanam }. sources 값은 'ok' | 'skipped' | 'unknown',
  * lhFailed 는 LH 공고를 다 확인하지 못한 지역(지역별 기록이 없는 예전 자료면 실패했을 때 둘 다)
  */
 export function cleanRentals(raw) {
@@ -1795,6 +1795,8 @@ export function cleanRentals(raw) {
       // 이번 수집에서는 못 보고 지난 자료에서 이어 온 공고, 정정·변경 글이 올라온 공고
       carried: n.carried === true,
       lastSeen: n.carried === true ? realYmd(n.lastSeen) : null,
+      // 접수일은 그대로인 추가 안내(발표일·서류·일부 단지 변경 등)
+      updates: cleanLinks(n.updates).filter((s) => textOrNull(s.title) && s.url !== url),
       correction: textOrNull(n.correction?.title) ? { title: textOrNull(n.correction.title), date: realYmd(n.correction.date) } : null,
       summary: textOrNull(n.summary),
       facts: entriesOf(n.facts).filter((f) => textOrNull(f.label) && textOrNull(f.value)).map((f) => ({ label: f.label.trim(), value: f.value.trim() })),
@@ -1807,7 +1809,7 @@ export function cleanRentals(raw) {
   const lh = raw.sources?.myhome;
   return {
     asOf: realYmd(raw.asOf),
-    carried: positive(raw.sources?.sh?.carried),
+    carried: [['SH', raw.sources?.sh], ['LH', lh]].filter(([, s]) => positive(s?.carried)).map(([name]) => name),
     sources: { sh: source(raw.sources?.sh), myhome: source(lh) },
     lhFailed: source(lh) === 'ok' ? [] : Array.isArray(lh?.failed) && lh.failed.length ? stringIds(lh.failed) : ['서울', '하남'],
     notices,
@@ -1821,7 +1823,7 @@ export function rentStampText(rentals) {
   const ok = names.filter(([, s]) => s === 'ok').map(([n]) => n);
   const bad = names.filter(([, s]) => s !== 'ok').map(([n]) => n);
   const head = ok.length && rentals?.asOf ? `${ok.join('·')} 공고 ${rentals.asOf.slice(5)} 기준` : null;
-  const kept = bad.includes('SH') && rentals?.carried ? '(지난 수집분을 보여 줍니다)' : '';
+  const kept = bad.some((n) => (rentals?.carried ?? []).includes(n)) ? '(지난 수집분을 보여 줍니다)' : '';
   // LH 는 서울과 하남을 따로 확인한다. 한쪽만 실패했으면 그 지역만 밝힌다
   const part = rentals?.lhFailed?.length === 1 ? ` ${rentals.lhFailed[0]}` : '';
   const labels = bad.map((n) => (n === 'LH' ? `LH${part}` : n));
@@ -1920,6 +1922,11 @@ export function rentPeriodText(p) {
   return `${mdw(p.start)}${from ? `${from}부터` : to ? `${to}까지` : ''}`;
 }
 
+/** 지난 자료에서 이어 온 공고의 표시. SH 는 최신 글 목록에서 밀려난 것이고, LH 는 이번에 조회하지 못한 것이다 */
+export function rentCarriedText(n) {
+  return n.agency && n.agency !== 'SH' ? `${n.agency} 목록을 이번에 확인하지 못함` : '최근 SH 목록에서는 확인되지 않음';
+}
+
 /** 공고를 그대로 믿기 전에 볼 안내 [문장]: 정정·변경 글이 올라온 공고, 이번 SH 목록에 없는 공고 */
 export function rentWarnings(n) {
   const out = [];
@@ -1927,7 +1934,7 @@ export function rentWarnings(n) {
     const at = n.correction.date ? `(${md(n.correction.date)})` : '';
     out.push(n.periods.length ? `정정·변경 공고${at}의 접수일입니다. 원문을 확인하세요.` : `정정·변경 공고${at}가 올라왔습니다. 바뀐 접수일은 원문을 확인하세요.`);
   }
-  if (n.carried) out.push(`최근 ${n.agency ?? 'SH'} 목록에서는 확인되지 않음${n.lastSeen ? `(마지막 확인 ${md(n.lastSeen)})` : ''}, 원문 확인`);
+  if (n.carried) out.push(`${rentCarriedText(n)}${n.lastSeen ? `(마지막 확인 ${md(n.lastSeen)})` : ''}, 원문 확인`);
   return out;
 }
 
@@ -2111,8 +2118,10 @@ export function rentHanamRows(blocks, today) {
 /** 하남 구역의 첫 문장. LH 공고를 확인하지 못했으면 '없다'고 하지 않는다. shown 은 지금 필터로 보이는 하남 공고 수, total 은 전체 */
 export function rentHanamText({ total, shown, checked, towns = [] }) {
   let head;
-  if (total > 0) head = shown > 0 ? `하남 공고 ${shown}건은 위 목록에 있습니다.` : `고른 대상에 맞는 하남 공고가 없습니다(전체 ${total}건).`;
-  else head = checked ? 'LH 공고 기준으로 지금 접수하는 하남 공고는 찾지 못했습니다.' : 'LH 공고를 이번에 확인하지 못해 지금 접수하는 하남 공고가 있는지 알 수 없습니다.';
+  if (total > 0) {
+    head = shown > 0 ? `하남 공고 ${shown}건은 위 목록에 있습니다.` : `고른 대상에 맞는 하남 공고가 없습니다(전체 ${total}건).`;
+    if (!checked) head += ' LH 공고를 이번에 확인하지 못해 빠진 공고가 있을 수 있습니다.';
+  } else head = checked ? 'LH 공고 기준으로 지금 접수하는 하남 공고는 찾지 못했습니다.' : 'LH 공고를 이번에 확인하지 못해 지금 접수하는 하남 공고가 있는지 알 수 없습니다.';
   return towns.length ? `${head} ${towns.join('·')}에 임대로 계획된 블록입니다.` : head;
 }
 
@@ -2120,6 +2129,12 @@ export function rentHanamText({ total, shown, checked, towns = [] }) {
 export function rentSourceLabel(s) {
   const title = textOrNull(s.outlet) ?? textOrNull(s.title);
   return [title && title.length <= 20 ? title : sourceOutlet(s), isYmd(s.date) ? s.date.slice(5) : null].filter(Boolean).join(' ');
+}
+
+/** 추가 안내 글의 이름: 공고 이름을 뺀 제목과 날짜. '당첨자 발표일 변경 안내 12-28' */
+export function rentUpdateLabel(s) {
+  const title = s.title.replace(/^.*모집\s*공고(?:문)?\s*(?:\([^)]*\))?\s*(?:(?:중|관련)\s+)?(?=\S)/, '');
+  return [title, isYmd(s.date) ? s.date.slice(5) : null].filter(Boolean).join(' ');
 }
 
 /** 요약판 칸: 장기 거주형 중 접수 중·곧 접수 { open, soon, total, items: ['미리내집 9차 D-6', …], more } */
@@ -3686,7 +3701,7 @@ function rentList(groups, main, current, foldOpen) {
     n.audienceText || n.audience.length ? h('span', { class: 'ritem-who' }, n.audienceText ?? n.audience.join('·')) : null,
     n.sizeOk === null ? h('span', { class: 'ritem-size' }, '면적 확인 안 됨') : null,
     n.correction ? h('span', { class: 'ritem-size' }, '정정·변경 공고 있음') : null,
-    n.carried ? h('span', { class: 'ritem-size' }, `최근 ${n.agency ?? 'SH'} 목록에서는 확인되지 않음`) : null));
+    n.carried ? h('span', { class: 'ritem-size' }, rentCarriedText(n)) : null));
   const block = (title, list) => (list.length ? [h('h3', {}, title), h('ul', { class: 'rlist' }, list.map(item))] : []);
   return h('section', { class: 'rent-list', 'aria-label': '임대 공고 목록' },
     block('접수 중', groups.open), block('곧 접수', groups.soon), block('일정 확인 필요', groups.unknown),
@@ -3736,7 +3751,8 @@ function rentDetail(n, missing) {
       cmp.lines.length ? h('p', { class: 'rcaveat' }, rentCaveat(n)) : null) : null,
     h('div', { class: 'rpart' }, h('h4', {}, '신청 조건'), h('p', { class: 'rcond' }, conditions ?? '신청 조건은 공고문을 확인하세요.')),
     n.sizeOk === null && !n.folded ? h('p', { class: 'rwarn' }, `단지별 면적을 아직 넣지 않아 ${RENT_MIN_AREA}㎡ 이상이 있는지 확인되지 않은 공고입니다.`) : null,
-    links.length ? h('p', { class: 'rsrc' }, links.flatMap((a, i) => (i ? [' · ', a] : [a]))) : null);
+    links.length ? h('p', { class: 'rsrc' }, links.flatMap((a, i) => (i ? [' · ', a] : [a]))) : null,
+    n.updates.length ? h('p', { class: 'rsrc' }, '추가 안내: ', n.updates.flatMap((s, i) => [i ? ' · ' : null, extLink(s.url, rentUpdateLabel(s), { title: s.title })])) : null);
 }
 
 function rentHanam() {

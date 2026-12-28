@@ -44,7 +44,7 @@ test('#rent / #rent=<id>: parse, format, route, and old hashes keep their shape'
 
 test('cleanRentals: missing or wrong shapes give null; bad rows are dropped one by one', () => {
   for (const bad of [undefined, null, 'x', 5, []]) assert.equal(app.cleanRentals(bad), null);
-  assert.deepEqual(app.cleanRentals({}), { asOf: null, carried: false, sources: { sh: 'unknown', myhome: 'unknown' }, lhFailed: ['서울', '하남'], notices: [], hanam: [] });
+  assert.deepEqual(app.cleanRentals({}), { asOf: null, carried: [], sources: { sh: 'unknown', myhome: 'unknown' }, lhFailed: ['서울', '하남'], notices: [], hanam: [] });
   const r = app.cleanRentals({
     asOf: '2026-13-40', sources: 'x', hanamBlocks: [null, {}, { block: 'A20' }],
     notices: [null, 3, {}, { id: 'a' }, { id: 'a', name: '이름' }, { id: 'a', name: '같은 id' },
@@ -113,7 +113,13 @@ test('carried and corrected notices say so; old JSON without the fields does not
   assert.deepEqual(app.rentWarnings(one()), []);
   assert.deepEqual(app.rentWarnings(one({ carried: true, lastSeen: '2026-12-28' })), ['최근 SH 목록에서는 확인되지 않음(마지막 확인 12/28), 원문 확인']);
   assert.deepEqual(app.rentWarnings(one({ carried: true, lastSeen: 'x' })), ['최근 SH 목록에서는 확인되지 않음, 원문 확인']);
+  assert.deepEqual(app.rentWarnings(one({ agency: 'LH', carried: true, lastSeen: '2026-12-28' })), ['LH 목록을 이번에 확인하지 못함(마지막 확인 12/28), 원문 확인']);
   assert.deepEqual(app.rentWarnings(one({ carried: 'yes', correction: 'x' })), []);
+  // 접수와 상관없는 추가 안내는 경고가 아니라 주소로만 보인다
+  const updates = [{ title: '제61차 장기전세주택 당첨자 발표일 변경 안내', url: 'https://e.com/u', date: '2026-12-28' }, { title: '주소 없음' }, { url: 'https://e.com/v' }, { title: 'x', url: 'javascript:alert(1)' }, null];
+  assert.deepEqual([one({ updates }).updates.map((u) => u.url), app.rentWarnings(one({ updates })), one().updates, one({ updates: 'x' }).updates], [['https://e.com/u'], [], [], []]);
+  assert.equal(app.rentUpdateLabel(updates[0]), '제61차 장기전세주택 당첨자 발표일 변경 안내 12-28');
+  assert.equal(app.rentUpdateLabel({ title: '제61차 장기전세주택 입주자 모집공고(2026.12.21. 공고) 중 고덕강일 공급 취소 안내', date: null }), '고덕강일 공급 취소 안내');
   const correction = { title: '접수기간 변경 안내', url: 'https://e.com', date: '2026-12-24' };
   assert.deepEqual(app.rentWarnings(one({ periods: [], correction })), ['정정·변경 공고(12/24)가 올라왔습니다. 바뀐 접수일은 원문을 확인하세요.']);
   assert.deepEqual(app.rentWarnings(one({ correction: { title: 't' } })), ['정정·변경 공고의 접수일입니다. 원문을 확인하세요.']);
@@ -277,6 +283,9 @@ test('stamp and 하남 text never claim more than what was checked', () => {
   assert.equal(stamp({ sh: ok, myhome: ok }), 'SH·LH 공고 12-29 기준');
   assert.equal(stamp({ sh: ok, myhome: { skipped: 'no_key' } }), 'SH 공고 12-29 기준, LH 공고는 이번에 확인하지 못했습니다');
   assert.equal(stamp({ sh: { skipped: 'sh_timeout', carried: 3 }, myhome: ok }), 'LH 공고 12-29 기준, SH 공고는 이번에 확인하지 못했습니다(지난 수집분을 보여 줍니다)');
+  assert.equal(stamp({ sh: ok, myhome: { skipped: 'myhome_network', carried: 2 } }), 'SH 공고 12-29 기준, LH 공고는 이번에 확인하지 못했습니다(지난 수집분을 보여 줍니다)');
+  // SH 가 확인됐으면 밀려난 SH 공고가 있어도 LH 의 지난 자료라고 하지 않는다
+  assert.equal(stamp({ sh: { skipped: null, carried: 1 }, myhome: { skipped: 'no_key', carried: 0 } }), 'SH 공고 12-29 기준, LH 공고는 이번에 확인하지 못했습니다');
   // LH 는 지역마다 따로 확인한다
   assert.equal(stamp({ sh: ok, myhome: { skipped: 'myhome_timeout', failed: ['서울'] } }), 'SH 공고 12-29 기준, LH 서울 공고는 이번에 확인하지 못했습니다');
   const failed = (myhome) => app.cleanRentals({ sources: { myhome } }).lhFailed;
@@ -285,6 +294,7 @@ test('stamp and 하남 text never claim more than what was checked', () => {
   assert.equal(t(), 'LH 공고 기준으로 지금 접수하는 하남 공고는 찾지 못했습니다. 하남교산에 임대로 계획된 블록입니다.');
   assert.match(t({ checked: false }), /확인하지 못해 .* 알 수 없습니다/);
   assert.equal(t({ total: 2, shown: 1, towns: [] }), '하남 공고 1건은 위 목록에 있습니다.');
+  assert.equal(t({ total: 2, shown: 1, towns: [], checked: false }), '하남 공고 1건은 위 목록에 있습니다. LH 공고를 이번에 확인하지 못해 빠진 공고가 있을 수 있습니다.');
   assert.match(t({ total: 2 }), /^고른 대상에 맞는 하남 공고가 없습니다\(전체 2건\)/);
 });
 

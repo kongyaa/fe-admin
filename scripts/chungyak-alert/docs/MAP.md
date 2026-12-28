@@ -35,9 +35,9 @@
 
 로그 예: `map seoul=496 skipped=0 asOf=2026-06 towns=3 notices checked=812 linked=4 feed=72 calendar=11 changes=0 curated=23`(건너뛴 행이 있으면 `skipped=stage:1,duplicate:2`), 이어서 구간별·단계별 건수,
 관련 소식(네이버) 건수 `map news checked=122 matched=40 projects=122 errors=0 stopped=none`(키가 없으면 `map news skipped=no_key`, 오류가 있으면 끝에 `kinds=news_http_500,…`),
-임대 건수 `map rentals sh=6 carried=0 myhome=3 main=3 folded=3 excluded=12 jeonse=3/4 calls=24 sec=12 errors=0`(전세 비교의 호출 수와 걸린 초, 오류가 있으면 `kinds=<종류>,…`, 못 읽은 자료가 있으면 `skipped=sh:<종류>,myhome:<종류>`),
+임대 건수 `map rentals sh=6 carried=0 myhome=3 main=3 folded=3 excluded=12 jeonse=3/4 calls=24 sec=12 errors=0`(전세 비교의 호출 수와 걸린 초, 오류가 있으면 `kinds=<종류>,…`, 못 읽은 자료가 있으면 `skipped=sh:<종류>,myhome:<종류>`, 이어 온 LH 공고가 있으면 `myhome_carried=<n>`),
 그다음 분양 성과 건수 `map performance blocks=4 priced=4 estimated=2 competition=3 calls=60 errors=0`(키가 없으면 끝에 `skipped=no_key`).
-이전 배포를 못 받으면 `changes=skipped:<종류>`, `news.yaml`이 없으면 `curated=skipped:news_missing`. 서울 자료에서 빠진 사업의 손으로 고른 기사는 `curated unmatched=<n>` 줄로 센다. 로그에는 건수와 오류 종류만 남는다.
+이전 배포를 못 받으면 `changes=skipped:<종류>`, `news.yaml`이 없으면 `curated=skipped:news_missing`. 서울 자료에서 빠진 사업의 손으로 고른 기사는 `curated unmatched=<n>` 줄로 센다. 끝에 연결 실패의 원인 코드와 건수를 `map network_causes <호출 종류>:<코드>:<건수>,…` 한 줄로 남긴다(없으면 `none`, 빌드가 실패해도 남긴다). 로그에는 건수와 오류 종류만 남는다.
 
 ## `projects.json`의 소식·달력·지역 현황
 
@@ -483,20 +483,24 @@ items:
 - 접수 기간(`sh-periods.js`, 표는 `sh-text.js`): 이 날짜를 보고 신청하므로 확실히 읽은 것만 싣고, 아니면 `periods: []`로 둔다(화면은 "공고문 확인"과 원문 링크).
   - 인터넷·방문·순위별로 나누고 같은 기간은 이름을 합친다(`인터넷·방문`). 시각을 알면 `startTime`·`endTime`(HH:MM)을 붙인다. 방법마다 시각이 다르면 시각은 뺀다.
   - 구분은 물결표·줄표·`부터 … 까지`, 끝은 `1. 6.`·`6.(수)`·`6일`도 읽는다. 구분 기호에서 끊긴 줄은 다음 줄과 잇는다. 표는 날짜 칸을 머리글과 짝짓는다.
-  - 비우는 경우: 끝이 날짜가 아님(`마감 시까지`, 시작일만 `접수 시작` 항목으로 남긴다), 60일 초과, 연도 없는 시작일, 적힌 요일이 날짜와 다름, 날짜 나열, `변경`·`당초`처럼 바뀐 일정 표시, 공고일과 맞지 않는 연도.
+  - 접수 줄은 줄 전체가 `아는 이름 + 날짜 + (시각·덧붙임)`의 되풀이일 때만 읽는다. 모르는 구분 기호(`─`, `내지`), 날짜 뒤에 적은 이름(`1. 14. ~ 1. 15.(1순위)`), 이름 없는 다른 날짜, 모르는 말(`방문접수 사전신청`), 400자를 넘는 줄은 읽지 못한 줄이다.
+  - 연도 없는 `1. 11.(월) ~ 1. 13.(수)`는 공고일부터 180일 안이고 시작과 끝의 요일이 모두 맞을 때만 연도를 정한다.
+  - 비우는 경우: 끝이 날짜가 아님(`마감 시까지`, 시작일만 `접수 시작` 항목으로 남긴다), 60일 초과, 연도를 정할 수 없는 시작일, 적힌 요일이 날짜와 다름, 날짜 나열, `변경`·`당초`처럼 바뀐 일정 표시, 공고일과 맞지 않는 연도.
     접수 줄 하나라도 못 읽으면 나머지 기간도 비운다(마감이 앞당겨 보이거나 순위가 빠지지 않게).
-  - 한 줄에서 접수 이름 하나에 기간 하나만 읽는다. 서류·계약·입주·발표·공개·취소·대출·추첨·산정·예약·관람 등의 날짜는 접수로 읽지 않고, 그런 줄이 나오면 접수 항목은 끝난 것으로 본다.
+  - 한 줄에서 접수 이름 하나에 기간 하나만 읽는다. 서류·계약·입주·발표·공개·취소·대출·추첨·산정·예약·관람·연습·통장·출력·경쟁률·현황 등의 날짜는 접수로 읽지 않고, 그런 줄이 나오면 접수 항목은 끝난 것으로 본다.
 - 이어 싣기: RSS에는 최신 글 약 29건만 있다. 이전 배포의 `rentals.notices` 중 접수가 안 끝난 SH 공고(기간을 모르면 공고일 45일 안)를 RSS에 없을 때와 RSS를 못 받았을 때 이어 싣는다(`carried`).
   이어 온 공고에는 `carried: true`와 마지막으로 RSS에서 본 빌드의 날짜 `lastSeen`을 붙이고, 화면은 "최근 SH 목록에서는 확인되지 않음, 원문 확인"을 보여 준다.
   RSS에 있는 글은 RSS가 기준이다. 상세와 전세 비교는 이어 오지 않고 빌드마다 다시 붙인다.
   임대 자료를 만들다가 예외가 나면(`rentals_failed`) 이전 배포의 열린 공고를 모두 그대로 싣는다. 이전 배포를 못 받으면 밀려난 공고는 빠지고 되살리지 못한다(받아들인 손실. RSS에 있는 공고는 그대로 나온다).
-- 정정·변경·연기·취소 글: 날짜·괄호·바뀐 내용을 뺀 이름이 같거나 유형과 차수가 같은 앞 공고에 반영한다.
-  - 접수 기간을 확실히 읽은 정정공고는 앞 공고를 대신한다(`replaces`에 원래 id, `rentals.yaml` 상세는 원래 `seq`로 잇는다). 안내 글은 앞 공고의 접수 이름을 모두 담았을 때만 기간을 바꾼다.
-  - 읽지 못하면 앞 공고의 기간을 지우고 주소를 새 글로 바꾼다(`correction: { title, url, date }`). 이런 공고는 정정 글의 날짜부터 45일 동안 보인다.
-  - 모집 취소 글이면 앞 공고를 뺀다. `계약취소세대 모집`이나 `일부 단지 공급 취소`는 취소로 보지 않는다.
-  - 같은 글의 제목이 바뀌어 분류에서 빠지면 사라지지 않게 이전 공고를 기간 없이 남긴다.
+- 정정·변경·연기·취소 글: 날짜·괄호·바뀐 내용을 뺀 이름이 같거나 유형·차수·연도가 같은 앞 공고에 반영한다. 제목에 연도가 없으면 120일 안에 낸 공고의 접수 일정을 바꾸는 글만 잇고, 잔여세대·추가모집 글은 그런 공고끼리만 잇는다.
+  - 접수·청약·모집 일정을 바꾼 글과 정정공고·재공고만 앞 공고의 기간에 영향을 준다. 발표일·서류·계약·붙임파일·소득기준·일부 단지 취소 등은 기간과 원문 주소를 두고 새 글을 `updates: [{ title, url, date }]`에 붙인다(화면의 "추가 안내").
+  - 접수 기간을 확실히 읽었고 앞 공고의 접수 이름(순위·방법)을 모두 담은 정정공고는 앞 공고를 대신한다(`replaces`에 원래 id, `rentals.yaml` 상세는 원래 `seq`로 잇는다). 안내 글은 같은 조건에서 기간만 바꾼다.
+  - 읽지 못했거나 바뀐 순위만 적었으면 앞 공고의 기간을 지우고 주소를 새 글로 바꾼다(`correction: { title, url, date }`). 이런 공고는 정정 글의 날짜부터 45일 동안 보인다. 지운 접수 이름은 `clearedLabels`에 남겨 다음 글과 견준다.
+  - 모집 전체를 취소한 글이고 이름이 같을 때만 앞 공고를 뺀다. `계약취소세대 모집`은 취소가 아니고, `… 중 고덕강일 공급 취소`처럼 일부만 취소한 글은 주소만 붙인다.
+  - 같은 글의 제목이 바뀌어 분류에서 빠지면 사라지지 않게 이전 공고를 기간 없이 남긴다. 같은 글을 고치면서 바뀐 순위만 남겼을 때도 기간을 비운다.
 - LH 공고(`myhome.js`): 마이홈 모집공고 API로 서울 전체와 하남을 받아 `pblancId`로 묶는다. 하남은 시군구 코드로 물어보고, 하남 행이 없으면 경기 전체를 받아 이름으로 거른다. 정정공고가 가리키는 앞 공고와 취소공고는 뺀다. 금액은 원 → 만원(보증금은 만원 단위, 월세는 소수 첫째 자리). 이 자료에는 전용면적이 없다(`area: null`).
   전체 60초 안에서 서울과 하남을 따로 조회한다. 한쪽이 실패하거나 쪽 수 상한(10쪽)에 걸려도 읽은 쪽은 쓰고, `sources.myhome.skipped`에 첫 실패 종류, `failed`에 다 확인하지 못한 지역을 남긴다.
+  확인하지 못한 지역은 이전 배포의 LH 공고 중 접수가 안 끝난 것을 이어 싣는다(`carried`·`lastSeen`, 건수는 `sources.myhome.carried`). 확인한 지역의 공고와, 이번 응답에 나온 공고(정정으로 바뀐 앞 공고, 취소공고 포함)는 되살리지 않는다.
 - 주변 전세(`jeonse.js`): 보증금만 내는 공고(유형에 전세)에서 자치구·면적·보증금을 아는 주택형만 비교한다. 마이홈(LH) 공고는 비교하지 않는다.
   공고 단지는 새 아파트라 준공 15년 이내(가장 최근 달의 연도 - 15년 이후 준공) 단지의 거래만 쓴다. 준공연도가 없는 거래는 쓰지 않는다. 오래된 단지와 섞으면 새 단지의 보증금이 비싸 보인다.
   최근 완결 6개월, 월세 0, 갱신 제외(구분이 비면 남김), 전용면적 ±10%. 같은 법정동에 2개 단지 10건 이상이면 동, 아니면 구 전체 3개 단지 20건 이상의 중간값. 그보다 적으면 비교하지 않는다.
@@ -542,7 +546,7 @@ notices:
 
 `rentals: { asOf, sources: { sh, myhome, jeonse, excluded }, notices, hanamBlocks }`. 접수가 끝난 공고는 싣지 않는다.
 `notices[]`: `id`(`sh-<seq>`·`myhome-<pblancId>`), `agency`, `name`(짧은 이름), `title`, `type`, `tier`, `sizeOk`, `region`(서울·하남), `district`, `audience`(신혼부부·청년·일반, 모르면 빈 배열), `audienceText`, `households`, `householdsText`, `noticeDate`,
-`periods: [{ label, start, end, startTime?, endTime? }]`, `start`, `end`, `winnerDate`, `summary`, `facts`, `conditions`, `complexes: [{ name, district, dong, households, units: [{ area, deposit, rent, jeonse, jeonseReason }], station }]`, `url`(공고 원문), `sources`(그 밖의 출처). 해당할 때만 `carried`·`lastSeen`, `correction`, `replaces`.
+`periods: [{ label, start, end, startTime?, endTime? }]`, `start`, `end`, `winnerDate`, `summary`, `facts`, `conditions`, `complexes: [{ name, district, dong, households, units: [{ area, deposit, rent, jeonse, jeonseReason }], station }]`, `url`(공고 원문), `sources`(그 밖의 출처). 해당할 때만 `carried`·`lastSeen`, `correction`, `clearedLabels`, `updates`, `replaces`.
 
 ## 로컬 실행
 
