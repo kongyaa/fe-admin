@@ -10,7 +10,11 @@ const units = (value) => notice(`    complexes: [{ name: 가, district: 강서�
 test('저장소의 rentals.yaml: 승인된 화면의 두 공고', () => {
   const { asOf, notices } = loadRentals(DEFAULT_RENTALS);
   assert.equal(asOf, '2026-12-29');
-  assert.deepEqual(notices.map((n) => [n.seq, n.complexes.length, n.sources.length]), [['315160', 6, 2], ['315155', 4, 2]]);
+  assert.deepEqual(notices.map((n) => [n.seq, n.complexes.length, n.sources.length]), [['315160', 6, 3], ['315155', 5, 2]]);
+  // 신규 단지의 물량 합계가 공고의 신규 물량과 맞는다
+  assert.deepEqual(notices.map((n) => n.complexes.reduce((sum, c) => sum + c.households, 0)), [387, 149]);
+  assert.deepEqual(notices[0].complexes.flatMap((c) => c.units.map((u) => u.deposit)), [42666, 48360, 61932, 49686, 64662, 74022, 62258, 73320, 41808, 68094, 60450]);
+  assert.ok(notices[1].complexes.every((c) => c.district && c.units.every((u) => u.deposit === null)));
   assert.deepEqual(notices[0].complexes[0], {
     name: '마곡엠밸리 16단지', district: '강서구', dong: '마곡동', households: 240, units: [{ area: 51, deposit: 42666 }, { area: 59, deposit: 48360 }, { area: 84, deposit: 61932 }], sources: [],
   });

@@ -13,10 +13,12 @@ import { isOpen, overall } from './sh-rss.js';
 export const MYHOME_URL = 'https://apis.data.go.kr/1613000/HWSPR02/rsdtRcritNtcList';
 export const NUM_OF_ROWS = 100;
 export const MAX_PAGES = 10;
+export const BUDGET_MS = 60 * 1000;
+const TIMEOUT_MS = 15000;
 export const NOT_APPROVED = 'myhome_not_approved';
 
 const HANAM = '하남시';
-// 하남 시군구 코드는 법정동코드 41450을 시도 41 + 시군구 450으로 나눈 값으로 본다(실호출 미확인). 비면 경기 전체를 받아 이름으로 거른다.
+// 하남 시군구 코드는 법정동코드 41450을 시도 41 + 시군구 450으로 나눈 값으로 본다. 비면 경기 전체를 받아 이름으로 거른다.
 export const QUERIES = {
   seoul: { brtcCode: '11' },
   hanam: { brtcCode: '41', signguCode: '450' },
@@ -51,30 +53,43 @@ export function parseMyhome(body) {
   return { rows: usable, received: rows.length, total: parseNumber(response.body?.totalCount) };
 }
 
-async function fetchRows({ fetch, key, sleep, query }) {
+// 한 지역의 행. 도중에 실패하거나 쪽 수 상한에 걸려도 그때까지 읽은 쪽은 쓴다. 반환 { rows, error }
+async function fetchRows({ deadline, now, ...request }) {
   const rows = [];
-  let received = 0;
-  for (let pageNo = 1; pageNo <= MAX_PAGES; pageNo += 1) {
-    const params = new URLSearchParams({
-      serviceKey: key, ...query, pageNo: String(pageNo), numOfRows: String(NUM_OF_ROWS),
-    });
-    let body;
-    try {
-      const response = await fetchWithRetry(fetch, `${MYHOME_URL}?${params}`, {}, {
-        kind: 'myhome', retries: 1, timeoutMs: 15000, sleep,
-      });
-      body = await response.text();
-    } catch (error) {
-      if (['myhome_http_401', 'myhome_http_403'].includes(error?.kind)) throw new AppError(NOT_APPROVED);
-      if (error instanceof AppError) throw error;
-      throw new AppError(error?.name === 'TimeoutError' ? 'myhome_timeout' : 'myhome_network');
+  try {
+    let received = 0;
+    for (let pageNo = 1; pageNo <= MAX_PAGES; pageNo += 1) {
+      const left = deadline - now();
+      if (left <= 0) throw new AppError('myhome_budget');
+      const page = await fetchPage({ ...request, pageNo, timeoutMs: Math.max(1000, Math.min(TIMEOUT_MS, left)) });
+      rows.push(...page.rows);
+      received += page.received ?? 0;
+      if (!page.received || (page.total === null ? page.received < NUM_OF_ROWS : received >= page.total)) return { rows, error: null };
     }
-    const page = parseMyhome(body);
-    rows.push(...page.rows);
-    received += page.received ?? 0;
-    if (!page.received || received >= (page.total ?? Infinity)) return rows;
+    throw new AppError('myhome_page_limit');
+  } catch (error) {
+    return { rows, error: error instanceof AppError ? error.kind : 'myhome_failed' };
   }
-  throw new AppError('myhome_page_limit');
+}
+
+async function fetchPage({
+  fetch, key, sleep, query, pageNo, timeoutMs,
+}) {
+  const params = new URLSearchParams({
+    serviceKey: key, ...query, pageNo: String(pageNo), numOfRows: String(NUM_OF_ROWS),
+  });
+  let body;
+  try {
+    const response = await fetchWithRetry(fetch, `${MYHOME_URL}?${params}`, {}, {
+      kind: 'myhome', retries: 1, timeoutMs, sleep,
+    });
+    body = await response.text();
+  } catch (error) {
+    if (['myhome_http_401', 'myhome_http_403'].includes(error?.kind)) throw new AppError(NOT_APPROVED);
+    if (error instanceof AppError) throw error;
+    throw new AppError(error?.name === 'TimeoutError' ? 'myhome_timeout' : 'myhome_network');
+  }
+  return parseMyhome(body);
 }
 
 // 조회 조건과 상관없이 응답의 지역 이름으로 다시 거른다. 시군구가 빈 경기 행(도 전체 공고)은 하남이 적힌 것만 남긴다.
@@ -86,10 +101,16 @@ export function regionOf(row) {
   return place.includes('하남') ? '하남' : null;
 }
 
-// 원 → 만원(소수 첫째 자리). 0이나 빈 값은 모르는 값이다.
+// 월세: 원 → 만원(소수 첫째 자리). 0이나 빈 값은 모르는 값이다.
 export function toManwon(value) {
   const won = parseNumber(value);
   return won > 0 ? Math.round(won / 1000) / 10 : null;
+}
+
+// 보증금: 원 → 만원 단위로 반올림
+export function toWholeManwon(value) {
+  const won = parseNumber(value);
+  return won > 0 ? Math.round(won / 10000) || null : null;
 }
 
 const positive = (value) => {
@@ -109,7 +130,7 @@ function complexesOf(rows) {
       });
     }
     const unit = {
-      area: null, deposit: toManwon(row.rentGtn), rent: toManwon(row.mtRntchrg), jeonse: null, jeonseReason: null,
+      area: null, deposit: toWholeManwon(row.rentGtn), rent: toManwon(row.mtRntchrg), jeonse: null, jeonseReason: null,
     };
     const { units } = complexes.get(key);
     const known = unit.deposit !== null || unit.rent !== null;
@@ -187,22 +208,32 @@ export function groupMyhome(rows) {
 }
 
 /**
- * 서울 전체와 하남을 조회한다. 절대 throw하지 않는다. 한쪽만 받으면 받은 것은 쓰고 skipped에 실패 종류를 남긴다.
- * 반환 { notices, checked(받은 행 수), excluded, skipped }
+ * 서울 전체와 하남을 따로 조회한다. 절대 throw하지 않는다. 한쪽이 실패해도 다른 쪽은 조회하고, 받은 것은 쓴다.
+ * 전체 60초. 서울이 느려도 하남의 몫(절반)은 남긴다.
+ * 반환 { notices, checked(받은 행 수), excluded, skipped(첫 실패 종류), failed(다 확인하지 못한 지역) }
  */
-export async function collectMyhome({ fetch, key, today, sleep }) {
-  if (!key) return { notices: [], checked: 0, excluded: 0, skipped: 'no_key' };
-  const rows = [];
-  let skipped = null;
-  try {
-    rows.push(...await fetchRows({ fetch, key, sleep, query: QUERIES.seoul }));
-    const hanam = await fetchRows({ fetch, key, sleep, query: QUERIES.hanam });
-    rows.push(...(hanam.some((row) => regionOf(row) === '하남') ? hanam : await fetchRows({ fetch, key, sleep, query: QUERIES.gyeonggi })));
-  } catch (error) {
-    skipped = error instanceof AppError ? error.kind : 'myhome_failed';
+export async function collectMyhome({
+  fetch, key, today, sleep, now = Date.now, budgetMs = BUDGET_MS,
+}) {
+  if (!key) {
+    return {
+      notices: [], checked: 0, excluded: 0, skipped: 'no_key', failed: ['서울', '하남'],
+    };
   }
+  const startedAt = now();
+  const read = (query, deadline) => fetchRows({
+    fetch, key, sleep, query, now, deadline,
+  });
+  const seoul = await read(QUERIES.seoul, startedAt + budgetMs / 2);
+  let hanam = await read(QUERIES.hanam, startedAt + budgetMs);
+  if (!hanam.error && !hanam.rows.some((row) => regionOf(row) === '하남')) hanam = await read(QUERIES.gyeonggi, startedAt + budgetMs);
+  const rows = [...seoul.rows, ...hanam.rows];
   const { notices, excluded } = groupMyhome(rows);
   return {
-    notices: notices.filter((notice) => isOpen(notice, today)), checked: rows.length, excluded, skipped,
+    notices: notices.filter((notice) => isOpen(notice, today)),
+    checked: rows.length,
+    excluded,
+    skipped: seoul.error ?? hanam.error,
+    failed: [seoul.error && '서울', hanam.error && '하남'].filter(Boolean),
   };
 }

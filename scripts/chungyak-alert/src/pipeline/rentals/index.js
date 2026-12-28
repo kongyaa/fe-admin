@@ -6,7 +6,7 @@ import { attachJeonse } from './jeonse.js';
 import { collectMyhome } from './myhome.js';
 import { applyDetail } from './rentals-yaml.js';
 import {
-  decodeFeed, fetchShFeed, mergeShNotices, parseFeed,
+  decodeFeed, fetchShFeed, keepPrevious, mergeShNotices, parseFeed,
 } from './sh-rss.js';
 
 // 임대 메뉴 자료(projects.json의 rentals). SH RSS + 마이홈(LH) 공고, 손으로 정리한 상세(data/rentals.yaml), 주변 전세 비교,
@@ -49,19 +49,32 @@ async function readSh(sh, { fetch, readFile, sleep }) {
   }
 }
 
-const emptyRentals = (today, projects, kind) => ({
-  asOf: today,
-  sources: {
-    sh: { count: 0, carried: 0, skipped: kind },
-    myhome: { checked: 0, count: 0, skipped: kind },
-    jeonse: {
-      complexes: 0, compared: 0, calls: 0, skipped: kind, errors: [],
+// 만들다가 실패했을 때: 이전 배포의 열린 공고는 그대로 이어 싣는다
+function failedRentals({ today, projects, previous, kind }) {
+  const attempt = (make) => {
+    try {
+      return make();
+    } catch {
+      return [];
+    }
+  };
+  const notices = attempt(() => keepPrevious({ previous, today }));
+  return {
+    asOf: today,
+    sources: {
+      sh: { count: 0, carried: notices.length, skipped: kind },
+      myhome: {
+        checked: 0, count: 0, skipped: kind, failed: ['서울', '하남'],
+      },
+      jeonse: {
+        complexes: 0, compared: 0, calls: 0, seconds: 0, skipped: kind, errors: [],
+      },
+      excluded: 0,
     },
-    excluded: 0,
-  },
-  notices: [],
-  hanamBlocks: hanamBlocks(projects),
-});
+    notices,
+    hanamBlocks: attempt(() => hanamBlocks(projects)),
+  };
+}
 
 /**
  * sh: { url? } | { file } | null(읽지 않음). api가 false면 마이홈·전월세 API를 부르지 않는다.
@@ -74,13 +87,15 @@ export async function collectRentals({
   try {
     const key = api ? decodeServiceKey(env.DATA_GO_KR_KEY) || null : null;
     const feed = await readSh(sh, { fetch, readFile, sleep });
-    const merged = mergeShNotices({ items: feed.items, previous: previous?.notices, today });
+    const merged = mergeShNotices({
+      items: feed.items, previous: previous?.notices, previousAsOf: previous?.asOf, today,
+    });
     const myhome = await collectMyhome({
-      fetch, key, today, sleep,
+      fetch, key, today, sleep, ...(now ? { now } : {}),
     });
     const bySeq = new Map((details?.notices ?? []).map((detail) => [`sh-${detail.seq}`, detail]));
     const sized = [...merged.notices, ...myhome.notices].map((notice) => {
-      const detailed = applyDetail(notice, bySeq.get(notice.id));
+      const detailed = applyDetail(notice, bySeq.get(notice.id) ?? bySeq.get(notice.replaces));
       return { ...detailed, ...applySize(detailed) };
     }).sort(compareNotices);
     const jeonse = await attachJeonse(sized, {
@@ -91,7 +106,7 @@ export async function collectRentals({
         asOf: today,
         sources: {
           sh: { count: merged.count, carried: merged.carried, skipped: feed.skipped },
-          myhome: { checked: myhome.checked, count: myhome.notices.length, skipped: myhome.skipped },
+          myhome: { checked: myhome.checked, count: myhome.notices.length, skipped: myhome.skipped, failed: myhome.failed },
           jeonse: jeonse.stats,
           excluded: merged.excluded + myhome.excluded,
         },
@@ -101,7 +116,13 @@ export async function collectRentals({
       tagNames: jeonse.tagNames,
     };
   } catch (error) {
-    return { rentals: emptyRentals(today, projects, error instanceof AppError ? error.kind : 'rentals_failed'), tagNames: null };
+    const kind = error instanceof AppError ? error.kind : 'rentals_failed';
+    return {
+      rentals: failedRentals({
+        today, projects, previous, kind,
+      }),
+      tagNames: null,
+    };
   }
 }
 
@@ -146,7 +167,7 @@ export function rentalsLine(rentals) {
   const kinds = [...new Set([...skips.map(([, kind]) => kind).filter((kind) => !EXPECTED_SKIPS.has(kind)), ...jeonse.errors])];
   const count = (tier) => rentals.notices.filter((notice) => notice.tier === tier).length;
   return `map rentals sh=${sh.count} carried=${sh.carried} myhome=${myhome.count} main=${count(MAIN)} folded=${count(FOLDED)}`
-    + ` excluded=${excluded} jeonse=${jeonse.compared}/${jeonse.complexes} errors=${kinds.length}`
+    + ` excluded=${excluded} jeonse=${jeonse.compared}/${jeonse.complexes} calls=${jeonse.calls} sec=${jeonse.seconds} errors=${kinds.length}`
     + `${kinds.length ? ` kinds=${kinds.join(',')}` : ''}`
     + `${skips.length ? ` skipped=${skips.map(([name, kind]) => `${name}:${kind}`).join(',')}` : ''}`;
 }
