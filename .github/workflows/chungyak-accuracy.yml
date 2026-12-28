@@ -1,0 +1,60 @@
+name: chungyak-accuracy
+
+on:
+  schedule:
+    # 매주 월요일 09:00 KST(00:00 UTC). 07:00 지도 빌드가 배포된 뒤다.
+    - cron: '0 0 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'scripts/chungyak-alert/src/accuracy/**'
+      - 'scripts/chungyak-alert/test/accuracy*'
+      - 'scripts/chungyak-alert/docs/ACCURACY.md'
+      - '.github/workflows/chungyak-accuracy.yml'
+
+# actions: read는 지난 main 실행의 기록(아티팩트)을 받는 데만 쓴다. 비밀 값은 쓰지 않는다.
+permissions:
+  contents: read
+  actions: read
+
+# main 실행은 기록을 이어받으므로 하나씩 끝까지 돈다. PR은 브랜치마다 따로 돌고 새 커밋이 오면 이전 실행을 취소한다.
+concurrency:
+  group: chungyak-accuracy-${{ github.event_name == 'pull_request' && github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TZ: Asia/Seoul
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: scripts/chungyak-alert
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - run: npm ci
+
+      # 배포된 projects.json과 지난 main 실행의 기록을 읽어 점검하고, 요약을 작업 요약에 쓴다.
+      # 정확도가 낮아도 성공으로 끝난다. 자료나 기록을 확인하지 못했을 때만 실패하고, 실패한 실행의 기록은 이어받지 않는다.
+      - name: Check accuracy
+        run: node src/accuracy/run.js --out accuracy-out
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      # main에서 예약이나 수동으로 돈 실행만 기록 이름으로 올린다. PR과 다른 브랜치는 이름이 달라 다음 실행이 이어받지 않는다.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && 'chungyak-accuracy-history' || 'chungyak-accuracy-preview' }}
+          path: scripts/chungyak-alert/accuracy-out
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true

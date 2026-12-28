@@ -1,0 +1,94 @@
+import { AppError, addDays, normalizeDate } from '../util.js';
+
+// 정확도 점검의 기록: 주마다의 결과, 아직 맞춰 보지 못한 예측, 맞춰 본 결과.
+// 예측(open)은 답이 나올 때까지 나이와 상관없이 이어 가고, 주별 결과와 맞춰 본 결과(cases)는 60주까지만 둔다.
+// 공개 저장소의 아티팩트로 남으므로 공개된 이름과 숫자만 담는다.
+
+export const HISTORY_SCHEMA = 1;
+export const MAX_WEEKS = 60;
+// 기록을 만든 실행의 종류. main 실행은 main에서 만든 기록만 이어받는다
+export const MAIN_ORIGIN = 'main';
+export const PREVIEW_ORIGIN = 'preview';
+
+export function emptyHistory(today, origin = PREVIEW_ORIGIN) {
+  return {
+    schema: HISTORY_SCHEMA,
+    origin,
+    startedAt: today,
+    updatedAt: null,
+    weeks: [],
+    prices: { open: {}, done: {}, cases: [] },
+    windows: { open: {}, done: {}, cases: [] },
+  };
+}
+
+export const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+export const isDay = (value) => typeof value === 'string' && value.length === 10 && normalizeDate(value) === value;
+
+const isMonth = (value) => typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+const isEntry = (entry) => isObject(entry) && isDay(entry.since) && isDay(entry.until)
+  && (entry.far === true || (isMonth(entry.from) && isMonth(entry.to)));
+
+const VALID = {
+  week: (week) => isObject(week) && isDay(week.date) && isObject(week.parts) && Object.values(week.parts).every(isObject),
+  openPrice: (item) => isObject(item) && item.estimate > 0 && item.area > 0 && isDay(item.asOf),
+  openWindow: (item) => isObject(item) && Array.isArray(item.known) && Array.isArray(item.entries) && item.entries.length > 0 && item.entries.every(isEntry),
+  done: (item) => isObject(item) && isDay(item.at),
+  priceCase: (item) => isObject(item) && isDay(item.recordedAt) && (Number.isFinite(item.error) || typeof item.reason === 'string'),
+  windowCase: (item) => isObject(item) && isDay(item.recordedAt)
+    && (typeof item.reason === 'string' || (typeof item.inside === 'boolean' && Number.isFinite(item.missMonths))),
+};
+
+/**
+ * 읽은 기록의 꼴 검사. 큰 틀이 다르면 던진다(history_shape, 모르는 판이면 history_version).
+ * 항목 하나가 깨졌으면 그것만 빼고 몇 개인지 돌려준다(조용히 사라지지 않게 보고서에 적는다).
+ */
+export function checkHistory(data) {
+  if (!isObject(data)) throw new AppError('history_shape');
+  if (data.schema !== HISTORY_SCHEMA) throw new AppError('history_version');
+  const { prices, windows } = data;
+  const sections = [prices, windows].every((part) => isObject(part) && isObject(part.open) && isObject(part.done) && Array.isArray(part.cases));
+  if (!isDay(data.startedAt) || !Array.isArray(data.weeks) || !sections) throw new AppError('history_shape');
+  let dropped = 0;
+  const list = (items, valid) => {
+    const kept = items.filter(valid);
+    dropped += items.length - kept.length;
+    return kept;
+  };
+  const map = (items, valid) => Object.fromEntries(list(Object.entries(items), ([, item]) => valid(item)));
+  const history = {
+    schema: HISTORY_SCHEMA,
+    origin: data.origin === MAIN_ORIGIN ? MAIN_ORIGIN : PREVIEW_ORIGIN,
+    startedAt: data.startedAt,
+    updatedAt: isDay(data.updatedAt) ? data.updatedAt : null,
+    weeks: list(data.weeks, VALID.week),
+    prices: { open: map(prices.open, VALID.openPrice), done: map(prices.done, VALID.done), cases: list(prices.cases, VALID.priceCase) },
+    windows: { open: map(windows.open, VALID.openWindow), done: map(windows.done, VALID.done), cases: list(windows.cases, VALID.windowCase) },
+  };
+  return { history, dropped };
+}
+
+export function parseHistory(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new AppError('history_json');
+  }
+  return checkHistory(data);
+}
+
+// 이번 주 결과를 더하고 오래된 것을 뺀다. 같은 날 다시 돌리면 그날 결과를 바꾼다. open과 done은 줄이지 않는다
+export function closeWeek(history, { today, week, origin }) {
+  const oldest = addDays(today, -7 * MAX_WEEKS);
+  const recent = (part) => ({ ...part, cases: part.cases.filter((item) => item.recordedAt > oldest) });
+  return {
+    ...history,
+    origin,
+    updatedAt: today,
+    weeks: [...history.weeks.filter((item) => item.date !== today), week].filter((item) => item.date > oldest)
+      .sort((a, b) => a.date.localeCompare(b.date)).slice(-MAX_WEEKS),
+    prices: recent(history.prices),
+    windows: recent(history.windows),
+  };
+}

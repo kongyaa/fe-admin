@@ -1,0 +1,189 @@
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parse } from 'yaml';
+import { AppError, kstToday, safeError } from '../util.js';
+import { DEFAULT_NEWTOWNS } from '../pipeline/build-map.js';
+import { loadNewtowns } from '../pipeline/newtowns.js';
+import { DEFAULT_PREVIOUS_URL, loadPrevious } from '../pipeline/previous.js';
+import { checkCompetition } from './competition.js';
+import {
+  MAIN_ORIGIN, PREVIEW_ORIGIN, closeWeek, emptyHistory, isDay, isObject,
+} from './history.js';
+import { createArtifactStore, createFileStore } from './history-store.js';
+import { checkPrices } from './prices.js';
+import {
+  checkAudienceKnown, checkAudienceText, checkDates, checkDeposits,
+} from './rentals.js';
+import { historyNotes, renderMarkdown, statusOf } from './report.js';
+import { checkWindows } from './windows.js';
+
+// 지금 배포된 지도 자료와 지난 기록으로 정확도를 점검한다. 자료를 고치지 않고, 공공 API도 부르지 않는다.
+// 점검 자체를 못 하면(자료나 기록을 확인하지 못함, 코드 오류) 1로 끝난다. 정확도가 낮은 것은 '살펴볼 것'이지 실패가 아니다.
+
+// 사이트는 하루 두 번 다시 만든다. 이보다 오래된 자료면 알린다
+const MAX_SITE_AGE_DAYS = 3;
+
+/**
+ * 사이트 자료 읽기. 받기와 꼴 검사는 previous.js가 하고, 그것이 돌려주지 않는 값(rentals, sources)은 같은 글을 한 번 더 읽어 얻는다.
+ * 못 읽으면 던진다.
+ */
+export async function loadSite({ fetch, url = DEFAULT_PREVIOUS_URL, file = null, sleep }) {
+  let raw = null;
+  const { data, skipped } = await loadPrevious({
+    url,
+    file,
+    sleep,
+    fetch: async (...args) => {
+      const response = await fetch(...args);
+      const text = response.text.bind(response);
+      response.text = async () => {
+        raw = await text();
+        return raw;
+      };
+      return response;
+    },
+    readFile: (path) => {
+      raw = readFileSync(path);
+      return raw;
+    },
+  });
+  if (!data) throw new AppError(skipped);
+  const { rentals, sources } = JSON.parse(String(raw));
+  return {
+    generatedAt: data.generatedAt,
+    projects: data.projects,
+    rentals: isObject(rentals) ? rentals : null,
+    sources: isObject(sources) ? sources : {},
+  };
+}
+
+// newtowns.yaml과, 경쟁률을 적지 않아 읽을 때 접수/세대로 채워지는 항목들
+export function loadPress(path = DEFAULT_NEWTOWNS) {
+  const towns = loadNewtowns(path);
+  if (!towns) return { towns: null, computed: new Set() };
+  const { towns: rows } = parse(readFileSync(path, 'utf8'));
+  const computed = rows.flatMap((town) => (town.history ?? []).filter((entry) => entry.competition && (entry.competition.rate ?? null) === null)
+    .map((entry) => `town-${town.id}|${entry.block}|${entry.noticeDate}`));
+  return { towns, computed: new Set(computed) };
+}
+
+const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+
+// 한 항목의 코드 오류는 어느 항목인지 알 수 있게 이름을 붙여 던진다
+function named(id, check) {
+  try {
+    return check();
+  } catch {
+    throw new AppError(`accuracy_check_${id}`);
+  }
+}
+
+// 순수 함수: 사이트 자료 + 기록 → 보고서와 다음 기록
+export function buildReport({
+  site, press, loaded, today, origin,
+}) {
+  const before = loaded.history ?? emptyHistory(today, origin);
+  const siteDate = isDay(site.generatedAt?.slice(0, 10)) ? site.generatedAt.slice(0, 10) : null;
+  // 예측은 사이트가 만들어진 날의 것으로 적는다
+  const date = siteDate ?? today;
+  const prices = named('price', () => checkPrices(site, before.prices, date));
+  const windows = named('window', () => checkWindows(site, before.windows, date));
+  const parts = [
+    named('deposit', () => checkDeposits(site)),
+    prices.part,
+    windows.part,
+    ...named('rate', () => checkCompetition(site, press.towns, press.computed)),
+    ...named('rental', () => [checkDates(site), checkAudienceKnown(site), checkAudienceText(site)]),
+  ];
+  const week = {
+    date: today,
+    siteDate,
+    parts: Object.fromEntries(parts.filter((part) => !part.missing).map((part) => [part.id, {
+      checked: part.checked, matched: part.matched, notCheckable: part.notCheckable.total, waiting: part.waiting,
+    }])),
+  };
+  const history = closeWeek({ ...before, prices: prices.state, windows: windows.state }, { today, week, origin });
+  const ageDays = siteDate ? daysBetween(siteDate, today) : null;
+  const notes = historyNotes(loaded);
+  if (ageDays === null) notes.push('사이트 자료에 만든 시각이 없습니다.');
+  else if (ageDays > MAX_SITE_AGE_DAYS) notes.push(`사이트 자료가 ${ageDays}일 전 것입니다. 지도 빌드가 멈췄는지 확인하세요.`);
+  const report = {
+    today,
+    site: { generatedAt: site.generatedAt, ageDays },
+    history: {
+      state: loaded.state, detail: loaded.detail, dropped: loaded.dropped, startedAt: history.startedAt, weeks: history.weeks.length,
+    },
+    previous: before.weeks.filter((item) => item.date !== today).at(-1) ?? null,
+    notes,
+    parts: parts.map((part) => ({ ...part, status: statusOf(part) })),
+  };
+  return { report, history };
+}
+
+// 로그에는 건수와 상태 종류만 남긴다
+export function logLines({ report }) {
+  return [
+    `accuracy history=${report.history.state}${report.history.detail ? `:${report.history.detail}` : ''} dropped=${report.history.dropped} weeks=${report.history.weeks} site_age_days=${report.site.ageDays ?? 'unknown'}`,
+    ...report.parts.map((part) => `accuracy ${part.id} ${part.missing ? 'missing'
+      : `checked=${part.checked} matched=${part.matched} not_checkable=${part.notCheckable.total} waiting=${part.waiting} look=${part.items.length}`}`),
+  ];
+}
+
+export function parseArgs(argv) {
+  const args = { out: 'accuracy-out', site: null, history: null };
+  for (let i = 0; i < argv.length; i += 2) {
+    const key = { '--out': 'out', '--site': 'site', '--history': 'history' }[argv[i]];
+    if (!key || !argv[i + 1] || argv[i + 1].startsWith('--')) throw new AppError('accuracy_args');
+    args[key] = argv[i + 1];
+  }
+  return args;
+}
+
+// GitHub에서 돌면 지난 main 실행의 아티팩트, 아니면 --history 파일(없으면 기록 없이)
+function storeFor(args, env, { fetch, sleep }) {
+  if (args.history || !env.GITHUB_ACTIONS) return createFileStore({ from: args.history, dir: args.out });
+  if (!env.GITHUB_TOKEN || !/^[\w.-]+\/[\w.-]+$/.test(env.GITHUB_REPOSITORY ?? '')) throw new AppError('history_env');
+  return createArtifactStore({
+    fetch, sleep, token: env.GITHUB_TOKEN, repository: env.GITHUB_REPOSITORY, runId: env.GITHUB_RUN_ID, dir: args.out, ...(env.GITHUB_API_URL ? { apiUrl: env.GITHUB_API_URL } : {}),
+  });
+}
+
+export const originOf = (env) => (env.GITHUB_REF === 'refs/heads/main' && ['schedule', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME)
+  ? MAIN_ORIGIN : PREVIEW_ORIGIN);
+
+export async function run({
+  argv = [], env = process.env, fetch = globalThis.fetch, log = console.log, today = kstToday(), newtownsFile = DEFAULT_NEWTOWNS, sleep, store = null,
+} = {}) {
+  const summary = (text) => {
+    if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, text);
+  };
+  try {
+    const args = parseArgs(argv);
+    const from = store ?? storeFor(args, env, { fetch, sleep });
+    const site = await loadSite({ fetch, sleep, file: args.site });
+    const loaded = await from.load();
+    const result = buildReport({
+      site, press: loadPress(newtownsFile), loaded, today, origin: originOf(env),
+    });
+    const markdown = renderMarkdown(result.report);
+    mkdirSync(args.out, { recursive: true });
+    writeFileSync(join(args.out, 'report.json'), `${JSON.stringify(result.report, null, 2)}\n`);
+    writeFileSync(join(args.out, 'summary.md'), markdown);
+    await from.save(result.history);
+    summary(markdown);
+    for (const line of logLines(result)) log(line);
+    return 0;
+  } catch (error) {
+    const kind = safeError(error);
+    log(`accuracy failed=${kind}`);
+    summary(`# 청약 지도 정확도 점검\n\n점검을 하지 못했습니다(${kind}). 지난 기록은 그대로 두었고 다음 실행이 이어받습니다.\n`);
+    return 1;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  run({ argv: process.argv.slice(2) }).then((code) => {
+    process.exitCode = code;
+  });
+}
