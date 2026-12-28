@@ -58,7 +58,6 @@ test('cleanRentals: missing or wrong shapes give null; bad rows are dropped one 
   assert.equal(r.hanam.length, 1);
   // 자료가 없어도 화면 함수는 그대로 쓸 수 있다
   assert.deepEqual(app.rentGroups(undefined, TODAY), { open: [], soon: [], unknown: [], folded: [] });
-  assert.equal(app.rentTile(null, TODAY), null);
   assert.equal(app.rentStampText(null), 'SH·LH 공고는 이번에 확인하지 못했습니다');
 });
 
@@ -100,7 +99,6 @@ test('times: the last day names the closing hour only when it is known and the s
   assert.equal(last(T(P('인터넷', '2027-01-04', '2027-01-06'), '10:00', '17:00'), T(P('방문', '2027-01-05', '2027-01-06'), '10:00', '17:00')), '오늘 17시 마감');
   assert.equal(last(T(P('인터넷', '2027-01-04', '2027-01-06'), '10:00', '17:00'), T(P('방문', '2027-01-05', '2027-01-06'), '10:00', '16:00')), '오늘 마감, 시각은 공고문 확인');
   assert.equal(last(T(P('인터넷', '2027-01-04', '2027-01-06'), '10:00', '17:00'), P('방문', '2027-01-05', '2027-01-06')), '오늘 마감, 시각은 공고문 확인');
-  assert.deepEqual(app.rentTile({ notices: [one()] }, '2027-01-06').items, ['미리내집 9차 오늘 마감']);
   const text = (p, startTime, endTime) => app.rentPeriodText(one({ periods: [T(p, startTime, endTime)] }).periods[0]);
   assert.equal(text(P(null, '2027-01-04', '2027-01-06'), '10:00', '17:00'), '1/4(월) 10시~1/6(수) 17시');
   assert.equal(text(P(null, '2027-01-04', '2027-01-06')), '1/4(월)~1/6(수)');
@@ -143,10 +141,6 @@ test('rentGroups: open, soon, unknown and folded, each in order; closed notices 
   assert.equal(g.folded.length, 2);
   assert.equal(app.rentFoldKinds(g.folded), '매입임대, 청년 전용');
   assert.equal(app.rentFoldKinds(clean(raw({ tier: 'folded', type: '국민임대', sizeOk: false }))), '49㎡ 미만');
-  const tile = app.rentTile({ notices: list }, TODAY);
-  assert.deepEqual([tile.open, tile.soon, tile.total], [1, 2, 3]);
-  assert.deepEqual([tile.items, tile.more], [['접수 중 마감 D-1', '빠른 곧 D-6', '늦은 곧 D-16'], 0]);
-  assert.equal(app.rentTile({ notices: list.slice(3, 4) }, TODAY), null);
 });
 
 test('filters: 지역, 대상 (general notices also show for newlyweds, unknown audience is never hidden)', () => {
@@ -241,7 +235,11 @@ test('unit lines: money, monthly rent, unknown areas, LH rows without an area', 
 
 test('주변 전세 comparison: computed from the two amounts, no blank parts, reason when there is none', () => {
   const j = { median: 61000, diffRate: 0.9, scope: 'dong', scopeLabel: '마곡동', samples: 12, complexes: ['가', '나'], period: '2026-06~2026-11' };
-  const cmp = (...units) => app.rentCompare(one({ complexes: [{ name: '마곡 16단지', units }] }));
+  // 비율은 기관이 보증금 상한을 발표한 공고에만 싣는다
+  const depositCap = { share: 0.8, by: '서울시', source: { title: '서울시', url: 'https://e.com/cap', date: '2026-12-21' } };
+  const full = (...units) => app.rentCompare(one({ depositCap, complexes: [{ name: '마곡 16단지', units }] }));
+  const cmp = (...units) => (({ lines, reason }) => ({ lines, official: null, reason }))(full(...units));
+  const bare = (...units) => app.rentCompare(one({ complexes: [{ name: '마곡 16단지', units }] }));
   assert.deepEqual(cmp({ area: 59, deposit: 48360, rent: null, jeonse: j }), {
     lines: [{
       head: '마곡 16단지 59㎡ 4억 8,360만', text: '공고 보증금이 주변 전세 중간값 6억 1,000만보다 21% 낮음',
@@ -260,20 +258,28 @@ test('주변 전세 comparison: computed from the two amounts, no blank parts, r
   assert.equal(text(48000, { scopeLabel: '마곡동', asOf: 'x', carried: true }).basis, '마곡동');
   // 준공연도 제한은 자료에 있을 때만 적는다
   assert.equal(text(48000, { scopeLabel: '마곡동', maxAge: 15 }).basis, '마곡동 준공 15년 이내');
-  const caveat = (jeonse) => app.rentCaveat(one({ complexes: [{ name: 'x', units: [{ area: 59, deposit: 48360, jeonse }] }] }));
+  const caveat = (jeonse) => app.rentCaveat(one({ depositCap, complexes: [{ name: 'x', units: [{ area: 59, deposit: 48360, jeonse }] }] }));
   assert.equal(caveat({ ...j, maxAge: 15 }), '전월세 신고 자료의 전세 계약 중 준공 15년 이내 단지만 골라 계산했습니다. 층과 정확한 준공연도는 맞추지 않았고 공공임대 전세 계약이 섞일 수 있습니다.');
   assert.equal(caveat(j), '전월세 신고 자료의 전세 계약으로 계산했습니다. 층·준공연도는 맞추지 않았고 공공임대 전세 계약이 섞일 수 있습니다.');
   // 일부 주택형만 비교했으면 못 한 것을 밝히고, 보증금을 모르는 전세 공고는 그 이유를 적는다
-  assert.equal(cmp({ area: 59, deposit: 48360, jeonse: j }, { area: 51, deposit: 42666, jeonse: null, jeonseReason: '거래 부족' }).reason, '마곡 16단지 51㎡: 거래 부족');
+  assert.deepEqual(full({ area: 59, deposit: 48360, jeonse: j }, { area: 51, deposit: 42666, jeonse: null, jeonseReason: '거래 부족' }).unchecked,
+    [{ names: '마곡 16단지 51㎡', text: '비교할 거래가 부족해 확인하지 못했습니다' }]);
   assert.equal(cmp({ area: 59, deposit: null }).reason, '단지별 보증금을 확인하지 못해 비교하지 않았습니다');
   assert.equal(app.rentCompare(one({ type: '행복주택', complexes: [{ name: 'x', units: [{ area: 59, deposit: null }] }] })).reason, null);
   for (const l of [text(66000), text(59900)]) assert.ok(!/\(\)|\[|null|undefined|NaN/.test(l.text + l.basis));
-  assert.deepEqual(cmp({ area: 59, deposit: 48360, jeonse: null, jeonseReason: '거래 부족' }, { area: 84, deposit: 1, jeonse: null, jeonseReason: '거래 부족' }), { lines: [], official: null, reason: '거래 부족' });
+  assert.deepEqual(bare({ area: 59, deposit: 48360, jeonse: null, jeonseReason: '거래 부족' }, { area: 84, deposit: 1, jeonse: null, jeonseReason: '거래 부족' }), { lines: [], official: null, unchecked: [], reason: '거래 부족' });
   assert.deepEqual(cmp({ area: 59, deposit: 48360, jeonse: null }), { lines: [], official: null, reason: null });
   assert.deepEqual(cmp({ area: 59, deposit: 48360, rent: 20, jeonse: j }).lines, []); // 월세가 있으면 전세와 견주지 않는다
   assert.deepEqual(cmp({ area: 59, deposit: 48360, jeonse: { median: 0 } }).lines, []);
-  const unit = one({ complexes: [{ name: 'x', units: [{ area: 59, deposit: 48360, jeonse: j }] }] }).complexes[0].units;
+  const unit = one({ depositCap, complexes: [{ name: 'x', units: [{ area: 59, deposit: 48360, jeonse: j }] }] }).complexes[0].units;
   assert.equal(app.rentUnitLines(unit)[0].diff, '주변 전세보다 21% 낮음');
+  // 상한 발표가 없는 공고(예전 자료 포함)는 비율도 비교 금액도 싣지 않는다
+  const old = one({ complexes: [{ name: '마곡 16단지', units: [{ area: 59, deposit: 48360, jeonse: j }] }] });
+  assert.deepEqual(app.rentCompare(old).lines, []);
+  assert.equal(app.rentUnitLines(old.complexes[0].units)[0].diff, null);
+  assert.equal(app.capNote(old.depositCap), null);
+  assert.equal(app.capNote(one({ depositCap }).depositCap), '서울시가 확인한 것은 주변 전세보다 20% 이상 낮다는 것까지이고, 정확한 비율은 이 사이트가 계산한 값입니다.');
+  assert.ok(read('page-rent.js').includes('capNote(n.depositCap)') && read('page-home.js').includes('capNote('));
 });
 
 test('official deposit share: shown with its source when a unit has no comparison of ours, never next to a contradicting one', () => {
@@ -282,16 +288,22 @@ test('official deposit share: shown with its source when a unit has no compariso
   const rejected = { area: 59, deposit: 48360, jeonse: null, jeonseReason: '공식 발표와 맞지 않음', jeonseHeld: { median: 49374, samples: 12, check: 'contradict' } };
   const cmp = (units, depositCap = { share: 0.8, by: '서울시', source }) => app.rentCompare(one({ depositCap, complexes: [{ name: '마곡', units }] }));
   const mixed = cmp([{ area: 84, deposit: 61932, jeonse }, rejected]);
-  assert.deepEqual([mixed.lines.map((l) => l.head), mixed.official.text, mixed.official.source.url, mixed.reason], [['마곡 84㎡ 6억 1,932만'], '공고 보증금은 주변 전세의 80% 이하(서울시 발표)', source.url, '마곡 59㎡: 공식 발표와 맞지 않음']);
+  assert.deepEqual([mixed.lines.map((l) => l.head), mixed.official.text, mixed.official.source.url, mixed.unchecked, mixed.reason],
+    [['마곡 84㎡ 6억 1,932만'], '서울시 발표: 주변 전세의 80% 이하', source.url, [{ names: '마곡 59㎡', text: '이 사이트 계산으로는 확인하지 못했습니다' }], null]);
+  // 까닭이 다르면 나눠 적고, 조회 실패를 거래 부족이라고 하지 않는다. 보증금을 모르거나 월세가 있으면 견주지 않는다
+  assert.deepEqual(cmp([rejected, { ...rejected, area: 51 }, { area: 73, deposit: 7, jeonseReason: '전월세 실거래를 조회하지 못해 비교하지 않았습니다' }, { area: 74, deposit: 7 }, { area: 75 }, { area: 76, deposit: 7, rent: 3 }]).unchecked, [
+    { names: '마곡 51·59㎡', text: '이 사이트 계산으로는 확인하지 못했습니다' }, { names: '마곡 73㎡', text: '실거래를 조회하지 못해 확인하지 못했습니다' },
+    { names: '마곡 74㎡', text: '비교할 거래가 부족해 확인하지 못했습니다' },
+  ]);
   assert.ok(!JSON.stringify(mixed).includes('49'));
   assert.equal(app.rentUnitLines(one({ complexes: [{ name: 'x', units: [rejected] }] }).complexes[0].units)[0].diff, null);
   // 공식 발표가 없어 확인하지 못한 비교: 비율과 금액 없이 한 줄만
   const plain = one({ complexes: [{ name: '마곡', units: [{ ...rejected, jeonseReason: '아직 비교하지 않습니다', jeonseHeld: { median: 60000, samples: 12, check: 'unconfirmed' } }] }] });
-  assert.deepEqual(app.rentCompare(plain), { lines: [], official: null, reason: '아직 비교하지 않습니다' });
+  assert.deepEqual(app.rentCompare(plain), { lines: [], official: null, unchecked: [], reason: '아직 비교하지 않습니다' });
   assert.ok(!JSON.stringify(plain).includes('60000'));
   // 모두 맞으면 우리 비교만, 하나도 없으면 발표만
   assert.equal(cmp([{ area: 84, deposit: 61932, jeonse }]).official, null);
-  assert.equal(cmp([{ area: 84, deposit: 61932 }]).official.text, '공고 보증금은 주변 전세의 80% 이하(서울시 발표)');
+  assert.equal(cmp([{ area: 84, deposit: 61932 }]).official.text, '서울시 발표: 주변 전세의 80% 이하');
   for (const bad of [null, 'x', { share: 0.8, by: '서울시' }, { share: 80, by: '서울시', source }, { share: 0.8, source }, { share: 0.8, by: '서울시', source: { title: 'x', url: 'javascript:alert(1)' } }]) assert.equal(cmp([rejected], bad).official, null);
 });
 
@@ -341,9 +353,9 @@ test('하남 blocks: planned first, then newest and largest; approval vs report 
   assert.equal(app.rentHanamRows([{ block: 'C1', status: '접수 중', statusDate: '2027-01-05' }], TODAY)[0].progress, '접수 중, 마감 2027-01-05');
 });
 
-test('index.html: 임대 is in the header nav and the phone sheet, and the CSP is unchanged', () => {
+test('index.html: 임대 is in the header nav, and the CSP is unchanged', () => {
   const html = read('index.html');
-  assert.equal((html.match(/<a href="#rent" data-nav>임대<\/a>/g) ?? []).length, 2);
+  assert.equal((html.match(/<a href="#rent" data-nav>임대<\/a>/g) ?? []).length, 1);
   assert.ok(html.includes("default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; script-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'"));
   assert.equal(/ style="/.test(html), false);
 });

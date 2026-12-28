@@ -710,7 +710,7 @@ test('buildMap attaches 분양 성과 to announced sale blocks, caches MOLIT mon
   assert.deepEqual(data.sources.performance, {
     blocks: 3, priced: 3, estimated: 2, competition: 2, calls: log.length - detailCalls, errors: [], skipped: null,
   });
-  assert.equal(summaryLines(data).at(-1), `map performance blocks=3 priced=3 estimated=2 competition=2 calls=${log.length - detailCalls} errors=0`);
+  assert.equal(summaryLines(data).find((line) => line.startsWith('map performance')), `map performance blocks=3 priced=3 estimated=2 competition=2 calls=${log.length - detailCalls} errors=0`);
 });
 
 test('buildMap keeps going when the competition API is not approved and a model lookup fails', async () => {
@@ -734,7 +734,7 @@ test('buildMap keeps going when the competition API is not approved and a model 
   // 403 뒤에 건너뛴 블록도 'API를 쓸 수 없음'
   assert.equal(a9.competitionReason, REASONS.competitionDisabled);
   assert.deepEqual(data.sources.performance.errors, ['competition_http_403', 'applyhome_http_500']);
-  assert.match(summaryLines(data).at(-1), /errors=2$/);
+  assert.match(summaryLines(data).find((line) => line.startsWith('map performance')), /errors=2$/);
 });
 
 test('buildMap without a key shows cited competition only and makes no performance calls', async () => {
@@ -757,7 +757,7 @@ test('buildMap without a key shows cited competition only and makes no performan
   assert.deepEqual(data.sources.performance, {
     blocks: 1, priced: 0, estimated: 0, competition: 1, calls: 0, errors: [], skipped: 'no_key',
   });
-  assert.equal(summaryLines(data).at(-1), 'map performance blocks=1 priced=0 estimated=0 competition=1 calls=0 errors=0 skipped=no_key');
+  assert.equal(summaryLines(data).find((line) => line.startsWith('map performance')), 'map performance blocks=1 priced=0 estimated=0 competition=1 calls=0 errors=0 skipped=no_key');
 });
 
 test('buildMap never fails because of the performance step', async () => {

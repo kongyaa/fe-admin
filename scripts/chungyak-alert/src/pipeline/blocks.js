@@ -14,7 +14,7 @@ export { nameHasBlock };
 export const BLOCK_STATUSES = ['사업승인', '착공', '계획 보도', '미정'];
 export const UNDECIDED = '미정';
 
-// 화면에 보이는 상태(정렬 순서이기도 하다). site/app.js의 BLOCK_STATUS_ORDER와 같게 둔다.
+// 화면에 보이는 상태(정렬 순서이기도 하다). site/core.js의 BLOCK_STATUS_ORDER와 같게 둔다.
 // 접수 중(연결된 공고나 이력의 접수가 오늘 이후까지) > 본청약 공고(본청약 이력 또는 접수가 끝난 공고) > 임대 공고(임대 이력)
 // > 다음 예정(보도)(아직 공고가 안 난 보도 계획) > 예정 지남(보도)(기간이 지났는데 공고가 없는 보도 계획)
 // > yaml 상태(착공, 사업승인, 계획 보도) > 미정
@@ -29,11 +29,11 @@ export const PLANNED = '다음 예정(보도)';
 export const PLAN_PASSED = '예정 지남(보도)';
 export const MAIN_SUBSCRIPTION = '본청약';
 
-// 경과에 유형 이름 그대로 적는 청약홈 공고 유형(본청약이 아니라 남은 세대를 다시 뽑는 공고). site/app.js의 REMAINDER_NOTICE_TYPES와 같다.
+// 경과에 유형 이름 그대로 적는 청약홈 공고 유형(본청약이 아니라 남은 세대를 다시 뽑는 공고). site/core.js의 REMAINDER_NOTICE_TYPES와 같다.
 // 유형 이름에 '잔여'가 있는 공고도 그 이름 그대로 적는다.
 export const REMAINDER_NOTICE_TYPES = ['무순위', '임의공급', '불법행위 재공급'];
 
-// 같은 공고일인지: 둘 다 일까지 있으면 같은 날, 하나라도 달까지만 있으면 같은 달(site/app.js sameNoticeDate와 같다)
+// 같은 공고일인지: 둘 다 일까지 있으면 같은 날, 하나라도 달까지만 있으면 같은 달(site/core.js sameNoticeDate와 같다)
 function sameNoticeDate(a, b) {
   const x = String(a ?? '').trim();
   const y = String(b ?? '').trim();
