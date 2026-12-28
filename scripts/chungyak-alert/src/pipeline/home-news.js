@@ -1,4 +1,5 @@
 import { addDays } from '../util.js';
+import { reportedBy } from './plans.js';
 
 // 새 홈의 '오늘의 소식'(projects.json의 home.news). 새 소식(feed)에서 고르고, 같은 이야기(storyId)는 한 줄로 묶는다.
 // 둘째 줄(facts)은 우리 자료에 있는 사실만 적는다. 네이버 검색의 요약문은 받지도 싣지도 않고, 기사 제목은 고치지 않는다.
@@ -19,29 +20,26 @@ export function newsKind(entry) {
   return null;
 }
 
-const monthDay = (date) => `${Number(date.slice(5, 7))}월 ${Number(date.slice(8, 10))}일`;
-
-// 접수 중이거나 앞으로 접수할 공고의 접수 기간('청약 접수 1월 4일~1월 7일')
-function reception(project, today) {
-  const next = (project.notices ?? []).filter((notice) => notice.end && notice.end >= today && notice.stages?.length)
+// 접수 중이거나 앞으로 접수할 공고의 접수 기간 { start, end }. 없으면 null.
+// 글로 굳히지 않고 날짜로 준다: 빌드가 며칠 멈춰도 화면이 마감 뒤에는 보이지 않게 한다
+export function receiptOf(project, today) {
+  return (project?.notices ?? []).filter((notice) => notice.end && notice.end >= today && notice.stages?.length)
     .map((notice) => ({ start: notice.stages.map((stage) => stage.start).sort()[0], end: notice.end }))
-    .sort((a, b) => a.start.localeCompare(b.start))[0];
-  if (!next) return null;
-  return `청약 접수 ${monthDay(next.start)}${next.end === next.start ? '' : `~${monthDay(next.end)}`}`;
+    .sort((a, b) => a.start.localeCompare(b.start))[0] ?? null;
 }
 
-// 사업의 사실: 구·시, 세대수, 단계(서울은 자료의 기준월), 접수 기간이나 보도된 분양 계획
+// 사업의 사실: 구·시, 전체 세대수(지구는 계획 세대수), 단계(서울은 자료의 기준월), 보도된 분양 계획. 공고가 접수를 앞뒀으면 계획은 빼고 receipt로 준다
 export function projectFacts(project, { today, seoulAsOf = null } = {}) {
   if (!project) return null;
   const month = /^(\d{4})-(\d{2})/.exec(String(seoulAsOf ?? ''));
   const stageNote = project.region === '서울' && month ? `(${month[1]}년 ${Number(month[2])}월 기준)` : '';
   const { plan } = project;
-  const sale = reception(project, today)
-    ?? (plan && !plan.late ? `${plan.label} 분양 계획(${plan.outlet} 보도)` : null)
+  const sale = receiptOf(project, today) ? null
+    : (plan && !plan.late ? `${plan.label} 분양 계획(${reportedBy(plan)})` : null)
     ?? (project.sold ? `${project.sold.month.slice(0, 4)}년 ${Number(project.sold.month.slice(5))}월에 분양` : null);
   return [
     project.district,
-    project.households > 0 ? `${project.households.toLocaleString('ko-KR')}세대` : null,
+    project.households > 0 ? `${project.kind === '공공주택지구' ? '계획' : '전체'} ${project.households.toLocaleString('ko-KR')}세대` : null,
     project.stage ? `${project.stage}${stageNote}` : null,
     sale,
   ].filter(Boolean).join(', ') || null;
@@ -77,6 +75,7 @@ export function buildHomeNews(feed, projects, today, { seoulAsOf = null } = {}) 
         projectId: lead.projectId,
         projectName: project?.name ?? null,
         facts: projectFacts(project, { today, seoulAsOf }),
+        receipt: receiptOf(project, today),
         similar: entries.filter((entry) => entry !== lead && !urls.has(entry.source.url) && urls.add(entry.source.url)).map(article),
       },
     };

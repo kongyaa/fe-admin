@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildHomeNews, newsKind, projectFacts } from '../src/pipeline/home-news.js';
+import { buildHomeNews, newsKind, projectFacts, receiptOf } from '../src/pipeline/home-news.js';
 import { storyWords, withStories } from '../src/pipeline/stories.js';
 
 const PROJECTS = [
@@ -98,7 +98,7 @@ test('buildHomeNews: today and yesterday, one line a story, no summary from Nave
   ]);
   const items = buildHomeNews(feed, PROJECTS, '2026-12-29', { seoulAsOf: '2026-06' });
   assert.deepEqual(items.map((item) => [item.title, item.similar.length]), [['대장홍대선, 인천계양까지 연장된다', 4], ['불광5구역, 재개발 사업시행변경인가 받았다', 0]]);
-  assert.equal(items[1].facts, '은평구, 2,387세대, 이주(2026년 6월 기준)');
+  assert.equal(items[1].facts, '은평구, 전체 2,387세대, 이주(2026년 6월 기준)');
   assert.equal(items[1].outlet, '아유뉴스');
   assert.equal(JSON.stringify(items).includes('요약문'), false);
   assert.equal(items[0].id, LINE.at(-1).id);
@@ -130,9 +130,19 @@ test('newsKind and projectFacts', () => {
   assert.equal(newsKind({ kind: '일정', title: 'A2 공공분양 본청약 공고 (1,115세대)' }), '공고');
   assert.equal(newsKind({ kind: '일정', title: 'A20 통합공공임대 2026-하반기 공급 예정 보도' }), '기사');
   const plan = { label: '2027년 5월', outlet: '머니투데이', late: false };
-  assert.equal(projectFacts({ ...PROJECTS[3], plan }, { today: '2026-12-29' }), '은평구, 2,387세대, 이주, 2027년 5월 분양 계획(머니투데이 보도)');
-  assert.equal(projectFacts({ ...PROJECTS[3], plan: { ...plan, late: true } }, { today: '2026-12-29' }), '은평구, 2,387세대, 이주');
+  assert.equal(projectFacts({ ...PROJECTS[3], plan }, { today: '2026-12-29' }), '은평구, 전체 2,387세대, 이주, 2027년 5월 분양 계획(머니투데이 보도)');
+  assert.match(projectFacts({ ...PROJECTS[3], plan: { ...plan, via: '서플' } }, { today: '2026-12-29' }), /분양 계획\(머니투데이 보도, 서플 게재\)$/);
+  // 지구의 세대수는 계획한 수다
+  assert.equal(projectFacts({ ...PROJECTS[1], kind: '공공주택지구' }, { today: '2026-12-29' }), '하남시, 계획 36,697세대, 블록별 분양');
+  assert.equal(projectFacts({ ...PROJECTS[3], plan: { ...plan, late: true } }, { today: '2026-12-29' }), '은평구, 전체 2,387세대, 이주');
   const live = { ...PROJECTS[4], plan, notices: [{ end: '2027-01-07', stages: [{ name: '1순위 해당', start: '2027-01-05' }, { name: '특별공급', start: '2027-01-04' }] }] };
-  assert.equal(projectFacts(live, { today: '2026-12-29' }), '성북구, 착공, 청약 접수 1월 4일~1월 7일');
+  // 접수 기간은 글에 굳히지 않고 날짜로 준다
+  assert.equal(projectFacts(live, { today: '2026-12-29' }), '성북구, 착공');
+  assert.deepEqual(receiptOf(live, '2026-12-29'), { start: '2027-01-04', end: '2027-01-07' });
+  assert.deepEqual(receiptOf(live, '2027-01-07'), { start: '2027-01-04', end: '2027-01-07' });
+  assert.equal(receiptOf(live, '2027-01-08'), null);
+  assert.equal(receiptOf(null, '2026-12-29'), null);
+  const [item] = buildHomeNews(withStories([news('2026-12-29', 'dongseon', '동선2 소식')], PROJECTS), [live], '2026-12-29');
+  assert.deepEqual([item.receipt, item.facts.includes('접수')], [{ start: '2027-01-04', end: '2027-01-07' }, false]);
   assert.equal(projectFacts(null), null);
 });

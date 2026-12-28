@@ -35,7 +35,7 @@ test('parsePlans: values, and a kind for every mistake', () => {
     projectId: 'seoul-1146',
     name: '노량진4',
     plan: {
-      label: '2027년 5월', from: '2027-05', to: '2027-05', saleHouseholds: 266, brand: null, builder: '현대건설', outlet: '머니투데이', date: '2026-12-28', url: 'https://example.com/a',
+      label: '2027년 5월', from: '2027-05', to: '2027-05', saleHouseholds: 266, brand: null, builder: '현대건설', outlet: '머니투데이', via: null, date: '2026-12-28', url: 'https://example.com/a',
     },
   }]);
   assert.equal(kindOf(() => parsePlans('a: [')), 'plans_yaml');
@@ -81,6 +81,9 @@ test('a reported plan replaces the rule window', () => {
   assert.deepEqual(out.window, { from: '2027-05', to: '2027-05' });
   assert.equal(out.windowRule, 'reported');
   assert.equal(out.windowBasis, '알려진 계획: 2027년 5월 분양(머니투데이 2026-12-28 보도). 건설사 계획이라 늦어질 수 있습니다');
+  const carried = applyPlan(project(), { plan: { ...entry.plan, via: '서플' } }, '2026-12-29');
+  assert.match(carried.windowBasis, /분양\(머니투데이 2026-12-28 보도, 서플 게재\)/);
+  assert.equal(carried.plan.via, '서플');
   assert.equal(out.plan.late, false);
   assert.equal(bucketOf(out, '2026-12-29'), 'soon');
   assert.equal(applyPlan(project(), undefined, '2026-12-29').plan, undefined);

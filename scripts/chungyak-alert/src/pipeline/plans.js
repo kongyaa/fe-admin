@@ -47,8 +47,13 @@ function sourceOf(raw, asOf) {
   if (!url || isEmpty(raw.outlet) || BLOCKED_HOST.test(new URL(url).hostname.toLowerCase())) throw new AppError('plans_source');
   const date = day(raw.date);
   if (date > asOf) throw new AppError('plans_field');
-  return { outlet: text(raw.outlet), date, url };
+  return {
+    outlet: text(raw.outlet), via: text(raw.via), date, url,
+  };
 }
+
+// 누가 보도했는지. 주소가 원문이 아니라 옮겨 실은 곳(via)이면 함께 밝힌다: '머니투데이 보도, 서플 게재'
+export const reportedBy = ({ outlet, via }, date = null) => `${[outlet, date].filter(Boolean).join(' ')} 보도${via ? `, ${via} 게재` : ''}`;
 
 const pad = (month) => String(month).padStart(2, '0');
 
@@ -161,13 +166,13 @@ export function applyPlan(project, entry, today) {
       ...project,
       sold,
       windowStatus: 'announced',
-      windowBasis: `${year}년 ${Number(month)}월에 분양했습니다(${sold.name}, ${sold.outlet} ${sold.date} 보도)`,
+      windowBasis: `${year}년 ${Number(month)}월에 분양했습니다(${sold.name}, ${reportedBy(sold, sold.date)})`,
     };
   }
   const state = planState(entry.plan, project, today);
   if (!state) return project;
   const { plan } = entry;
-  const basis = `${plan.label} 분양(${plan.outlet} ${plan.date} 보도). ${PLAN_CAUTION}`;
+  const basis = `${plan.label} 분양(${reportedBy(plan, plan.date)}). ${PLAN_CAUTION}`;
   const planned = applyWindow({ ...project, expected: { from: plan.from, to: plan.to, basis } }, today);
   return { ...planned, plan: { ...plan, late: state === 'late' } };
 }

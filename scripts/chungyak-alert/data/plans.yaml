@@ -3,11 +3,12 @@
 # - project는 서울 사업 id('seoul-1146'), name은 서울시 자료의 사업 이름과 같아야 한다. 다르면 그 줄은 건너뛰고 로그에 센다.
 # - expected: 'YYYY-MM', 'YYYY-1분기'~'YYYY-4분기', 'YYYY-상반기', 'YYYY-하반기'
 # - source는 원문이나 원문을 그대로 실은 곳의 주소다. nate.com과 i-sh.co.kr 주소는 받지 않는다. asOf보다 6개월 넘게 오래된 계획 기사도 받지 않는다.
+# - via: 주소가 원문이 아니라 기사를 옮겨 실은 곳이면 그곳 이름. 화면에 '머니투데이 보도, 서플 게재'로 밝힌다.
 # - 날짜가 불확실하다고 본 곳(한남3, 신림2, 동선2)은 넣지 않았다.
 # - 형식이 틀리면 지도 빌드가 멈춘다(plans_yaml, plans_shape, plans_field, plans_source, plans_old, plans_duplicate). 편집 방법은 docs/MAP.md '보도된 분양 계획'.
 asOf: "2026-12-29"
 plans:
-  - { project: seoul-1319, name: 신반포27차, expected: "2027-1분기", builder: SK에코플랜트, source: &mt { outlet: 머니투데이, date: "2026-12-28", url: "https://supple.kr/news/cmy6a8n84yto0z2y9oxuiiaxv" } }
+  - { project: seoul-1319, name: 신반포27차, expected: "2027-1분기", builder: SK에코플랜트, source: &mt { outlet: 머니투데이, via: 서플, date: "2026-12-28", url: "https://supple.kr/news/cmy6a8n84yto0z2y9oxuiiaxv" } }
   - { project: seoul-1149, name: 노량진7, expected: "2027-1분기", saleHouseholds: 75, builder: SK에코플랜트, source: *mt }
   - { project: seoul-1783, name: 중계본동(백사마을), expected: "2027-2분기", builder: GS건설, source: *mt }
   - project: seoul-1106
