@@ -132,13 +132,13 @@ function candidateRow({ project: p, timing: t }, group) {
   return h('li', { class: 'cand-row' },
     h('div', { class: 'cand-name' }, navLink(linkFor(p), p.name ?? '', { class: 'strong big', key: `cd:${group}:${p.id}` }), ' ', h('span', { class: 'sub nowrap' }, `${p.district ?? ''} ${kindText(p)}`.trim())),
     h('div', { class: 'cand-when' }, when),
-    h('div', { class: 'cand-size sub' }, p.region === '서울' && p.kind !== '공공주택지구' ? `분양 ${fmtCount(p.saleHouseholds)}` : fmtCount(p.households)),
+    h('div', { class: 'cand-size sub' }, sizeText(p, t)),
     h('button', { type: 'button', class: 'pick-btn', 'data-pick': p.id, 'data-key': `pk:${group}:${p.id}`, 'aria-pressed': String(on), 'aria-label': `${p.name} ${on ? '비교에서 빼기' : '비교에 담기'}` }, on ? '담음' : '비교 담기'));
 }
 
 function candidateGroup(key, title, desc, rows) {
   const list = rows.filter(okRow);
-  const max = ROWS_SHOWN[key];
+  const max = list.length - ROWS_SHOWN[key] > 2 ? ROWS_SHOWN[key] : list.length; // 한두 곳만 남으면 접지 않는다
   const open = Boolean(state.list.open[key]);
   return h('section', { class: 'cand-group', 'aria-labelledby': `cg-${key}` },
     h('h2', { id: `cg-${key}` }, title, ' ', h('span', { class: 'light' }, `${list.length}곳`)),
@@ -251,6 +251,14 @@ function isPlanned(p) {
   if (['live', 'plan'].includes(state.timing.get(p.id)?.kind)) return true;
   const plan = stageGroup(p) === 'town' ? townPlan(p, state.today) : null;
   return Boolean(plan?.plan) && !plan.late;
+}
+
+/** 목록에 적는 세대수. 보도된 일반분양이 있으면 그 수, 없으면 조합원 몫을 포함한 분양 세대 */
+function sizeText(p, t) {
+  if (t.plan?.saleHouseholds) return `일반분양 ${fmtCount(t.plan.saleHouseholds)}`;
+  const seoul = p.region === '서울' && p.kind !== '공공주택지구';
+  const n = seoul ? p.saleHouseholds : p.households;
+  return Number.isFinite(n) ? `${seoul ? '분양 ' : ''}${fmtCount(n)}` : '세대수 자료 없음';
 }
 
 function applyFilters({ keepPage = false } = {}) {

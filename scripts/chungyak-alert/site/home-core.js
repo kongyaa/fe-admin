@@ -334,11 +334,12 @@ const officialRate = (text) => {
   return m ? (100 - Number(m[1])) / 100 : null;
 };
 
-function basisText(b) {
+// 지난번에 계산한 값이면 언제 계산했는지 밝힌다
+function basisText(b, today) {
   return [
     positive(b.complexes) ? `비교 단지 ${b.complexes}곳` : null,
     `거래 ${b.samples.toLocaleString('ko-KR')}건`, periodLabel(b.period), textOrNull(b.confidence) ? `신뢰도 ${b.confidence}` : null,
-    isYmd(b.asOf) ? `${dayLabel(b.asOf)}에 계산한 값` : null,
+    isYmd(b.asOf) && b.asOf !== today ? `${dayLabel(b.asOf)}에 계산한 값` : null,
   ].filter(Boolean).join(', ');
 }
 
@@ -347,7 +348,7 @@ function basisText(b) {
  * 임대의 비율은 기관이 보증금 상한을 발표한 공고(depositCap)만 보인다(발표한 상한만 적는 줄도 마찬가지).
  * [{ saleKind, who, name, area, href, gap: '35% 낮음', width(막대에서 가격이 차지하는 비율 0~1), price, compare, basis, official, cap }] 싼 순, 발표만 있는 줄은 뒤에
  */
-export function priceItems(list, { byId = new Map(), rentals = null, ended = new Set() } = {}) {
+export function priceItems(list, { byId = new Map(), rentals = null, ended = new Set(), today = '' } = {}) {
   const notices = new Map(entriesOf(rentals?.notices).map((n) => [n.id, n]));
   return entriesOf(list).flatMap((x) => {
     const name = textOrNull(x.name);
@@ -368,7 +369,7 @@ export function priceItems(list, { byId = new Map(), rentals = null, ended = new
       const rate = (x.compare - x.price) / x.compare;
       return [{
         ...base, rate, gap: discountLabel(rate), width: Math.min(1, x.price / x.compare), official: null, cap,
-        compare: `${b.scopeLabel.trim()} ${rent ? '전세 중간값' : '주변 시세'} ${fmtManwon(x.compare)}`, basis: basisText(b),
+        compare: `${b.scopeLabel.trim()} ${rent ? '전세 중간값' : '주변 시세'} ${fmtManwon(x.compare)}`, basis: basisText(b, today),
       }];
     }
     const rate = cap && official ? officialRate(official.text) : null;

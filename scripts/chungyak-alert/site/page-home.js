@@ -185,7 +185,7 @@ function renderPrice() {
   const active = new Set(state.events.filter((e) => e.kind !== 'win' && e.end >= state.today).map((e) => e.noticeId));
   const ended = new Set(state.events.filter((e) => !active.has(e.noticeId)).map((e) => e.noticeId));
   const given = state.data.home?.price;
-  const rows = priceItems(given, { byId: state.byId, rentals: state.rentals, ended }).filter(matches);
+  const rows = priceItems(given, { byId: state.byId, rentals: state.rentals, ended, today: state.today }).filter(matches);
   const skipped = Number(state.data.home?.priceSkipped) || 0;
   let note = '가격과 주변 시세를 비교한 자료가 아직 없습니다. 가격은 공고문에서 확인하세요.';
   if (rows.length) note = skipped ? `가격이나 주변 거래가 부족한 공고 ${skipped}곳은 여기에 없습니다.` : '가격이나 주변 거래가 부족한 공고는 여기에 없습니다.';

@@ -54,7 +54,7 @@ function answer(p) {
     const { plan } = t;
     const who = plan.builder ? `${plan.builder} 계획이라` : '보도된 계획이라';
     return [`${plan.label} 분양 계획`, h('p', {}, t.late ? '계획한 시기가 지났지만 이 사이트가 확인한 공고는 아직 없습니다. ' : `${who} 늦어질 수 있습니다. 입주자모집공고는 아직 없습니다. `,
-      stageText, ' ', extLink(plan.url, dated(plan)), plan.saleHouseholds ? `. 일반분양 ${fmtCount(plan.saleHouseholds)}로 보도됐습니다.` : null)];
+      stageText, plan.saleHouseholds ? ` 일반분양은 ${fmtCount(plan.saleHouseholds)}로 보도됐습니다.` : null, ' 계획 출처: ', extLink(plan.url, dated(plan)))];
   }
   if (t.kind === 'announced') return [t.label, h('p', {}, t.notice.name ? `${t.notice.name} 공고가 있었고 접수는 끝났습니다. ` : '공고가 있었고 접수는 끝났습니다. ', stageText)];
   if (t.kind === 'done') return ['준공한 사업', h('p', {}, stageText)];
@@ -109,7 +109,7 @@ function stepsSection(p, t) {
 
 /** 이 사업의 시세 비교와 경쟁률, 같은 구의 최근 분양. 자료가 하나도 없으면 구역을 두지 않는다 */
 function priceSection(p) {
-  const price = priceItems(state.data.home?.price, { byId: state.byId, rentals: state.rentals }).filter((x) => x.projectId === p.id);
+  const price = priceItems(state.data.home?.price, { byId: state.byId, rentals: state.rentals, today: state.today }).filter((x) => x.projectId === p.id);
   const rates = cleanRates(state.data.home?.rates).filter((r) => r.projectId === p.id);
   const near = endedSales(state.projects, state.data.home?.rates, state.today).filter((e) => e.place && e.place === p.district && e.project?.id !== p.id && (e.rate || e.performance)).slice(0, 4);
   if (!price.length && !rates.length && !near.length) return null;
