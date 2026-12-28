@@ -10,6 +10,7 @@
   --survey-soft: #dfe9f5;
   --bound: #c63a2f;
   --bound-soft: #f8e1dd;
+  --bound-ink: #b03027; /* 연한 빨강 바탕 위의 글자(4.5:1 이상) */
   --zone: #e9c23a;
   --zone-soft: #faf0c2;
   --green: #2f7344;
@@ -26,13 +27,13 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --sheet: #0f1a1e; --paper: #13232a; --ink: #e4ece8; --muted: #9fb0b2; --rule: #2b3d43; --grid: #1a2c32;
-    --survey: #7fb0ef; --survey-soft: #1c3550; --bound: #f08a7c; --bound-soft: #3d1f1c; --zone: #e6c75a; --zone-soft: #3b3314;
+    --survey: #7fb0ef; --survey-soft: #1c3550; --bound: #f08a7c; --bound-soft: #3d1f1c; --bound-ink: #f08a7c; --zone: #e6c75a; --zone-soft: #3b3314;
     --green: #78c58c; --green-soft: #173826; --edge: #5f777c; --survey-mid: #2f5a8a; --zone-ink: #e6c75a; color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
   --sheet: #0f1a1e; --paper: #13232a; --ink: #e4ece8; --muted: #9fb0b2; --rule: #2b3d43; --grid: #1a2c32;
-  --survey: #7fb0ef; --survey-soft: #1c3550; --bound: #f08a7c; --bound-soft: #3d1f1c; --zone: #e6c75a; --zone-soft: #3b3314;
+  --survey: #7fb0ef; --survey-soft: #1c3550; --bound: #f08a7c; --bound-soft: #3d1f1c; --bound-ink: #f08a7c; --zone: #e6c75a; --zone-soft: #3b3314;
   --green: #78c58c; --green-soft: #173826; --edge: #5f777c; --survey-mid: #2f5a8a; --zone-ink: #e6c75a; color-scheme: dark;
 }
 
@@ -314,7 +315,7 @@ body.sheet-open { overflow: hidden; }
 .is-wide .cal-day:nth-child(7) { border-right: 0; }
 .cal-day.is-weekend { background: var(--sheet); }
 .cal-day.is-red, .cal-day.is-today { color: var(--bound); }
-.cal-day.is-today { background: var(--bound-soft); }
+.cal-day.is-today { background: var(--bound-soft); color: var(--bound-ink); }
 .cal-bar { margin: 0 4px 4px; padding: 3px 8px; font-size: .875rem; line-height: 1.4; font-weight: 600; text-decoration: none; min-width: 0; }
 a.cal-bar:hover { text-decoration: underline; }
 .cal-bar.is-off, .cal-band.is-off { opacity: .2; }
@@ -731,7 +732,10 @@ a.cal-row:hover { text-decoration: underline; }
   .tl-meta { row-gap: 0; }
   .tl-item { gap: 0; }
   .bcard-src { display: flex; flex-wrap: wrap; align-items: center; column-gap: 4px; }
-  .sched-body > a, .story-body > a.big, .cand-name > a, .gp-name > a, .ended-card > a, .far-grid a, .price-top a, .rate-name a, .plain-list a { display: inline-block; padding: 10px 0; }
+  .sched-body > a, .story-body > a.big, .cand-name > a, .gp-name > a, .ended-card > a, .far-grid a, .price-top a, .plain-list a { display: inline-block; padding: 10px 0; }
+  .rate-name a { display: inline-block; padding: 12px 0; }
+  .all-link a, .rcompare small a, .answer p a, .foot-note a { display: inline-flex; align-items: center; min-height: 44px; vertical-align: middle; }
+  .news-title { padding: 10px 0; margin: -10px 0; }
   .town-grid a, .brief-foot a, .story-body .sub.block a, .price-foot a { display: inline-flex; align-items: center; min-height: 44px; }
   .skip, .rcal-bar { min-height: 44px; }
   .rdiff { display: block; margin-left: 0; }

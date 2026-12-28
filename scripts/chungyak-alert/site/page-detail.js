@@ -6,7 +6,7 @@ import {
   townGroupCounts, townGroupOf,
 } from './core.js';
 import { mergePeriods } from './calendar-core.js';
-import { cleanRates, dayLabel, endedSales, priceItems, projectChance, rateLabel, stageAge, stageMonths, townPlan } from './home-core.js';
+import { cleanRates, dayLabel, endedSales, outletName, priceItems, projectChance, rateLabel, stageAge, stageMonths, townPlan } from './home-core.js';
 import { md } from './rent-core.js';
 import {
   $, announce, extLink, fmtCount, h, isNew, joinLinks, keepFocus, narrow, pageTitle, performanceBox, placeLabel, reduceMotion, section, setView, stagesOf, state, timelineItem,
@@ -14,7 +14,7 @@ import {
 import { backLink, replaceHash } from './nav.js';
 import { endedCard } from './page-schedule.js';
 
-const dated = (src) => [src.outlet, src.date ? dayLabel(src.date) : null].filter(Boolean).join(', ');
+const dated = (src) => [outletName(src), src.date ? dayLabel(src.date) : null].filter(Boolean).join(', ');
 const starButton = (id) => {
   const on = state.stars.includes(id);
   return h('button', { type: 'button', class: 'star-btn', 'data-star': id, 'data-key': `star:${id}`, 'aria-pressed': String(on) }, on ? '관심 사업에 담음' : '관심 사업에 담기');
@@ -45,7 +45,7 @@ function answer(p) {
   if (t.kind === 'live') {
     const n = t.notice;
     const when = noticeSchedule(n);
-    return ['지금 공고 중', [h('p', {}, h('b', {}, n.name || '청약 공고'), when ? `, ${when}` : `, 접수 마감 ${dayLabel(n.end)}`), h('p', {}, '접수일과 분양가는 공고문에서 확인하세요.')], extLink(n.url, '청약홈 공고 보기', { class: 'btn-solid' })];
+    return [`지금 ${t.label}`, [h('p', {}, h('b', {}, n.name || '청약 공고'), when ? `, ${when}` : `, 접수 마감 ${dayLabel(n.end)}`), h('p', {}, '접수일과 분양가는 공고문에서 확인하세요.')], extLink(n.url, '청약홈 공고 보기', { class: 'btn-solid' })];
   }
   if (t.kind === 'sold') {
     return [`${monthLabel(t.sold.month)}에 분양`, h('p', {}, t.sold.name ? `${t.sold.name}(으)로 분양한 것으로 보도됐습니다. ` : '이미 분양한 것으로 보도됐습니다. ', extLink(t.sold.url, dated(t.sold)))];
@@ -59,7 +59,7 @@ function answer(p) {
   if (t.kind === 'announced') return [t.label, h('p', {}, t.notice.name ? `${t.notice.name} 공고가 있었고 접수는 끝났습니다. ` : '공고가 있었고 접수는 끝났습니다. ', stageText)];
   if (t.kind === 'done') return ['준공한 사업', h('p', {}, stageText)];
   if (t.kind === 'likely') return ['이미 분양했을 가능성', h('p', {}, `${stageText} 착공한 지 2년 6개월이 넘었지만 이 사이트가 이은 공고가 없습니다. 분양을 마쳤는지는 청약홈에서 확인하세요.`)];
-  return ['분양 시기 모름', h('p', {}, `분양 계획 보도를 찾지 못했습니다. ${stageText}`, chance ? ` ${chance}` : null)];
+  return ['분양 시기 모름', h('p', {}, `분양 계획 보도를 찾지 못했습니다. ${t.nonApt ? `${t.nonApt} 공고는 있었지만 아파트 공고는 아직 찾지 못했습니다. ` : ''}${stageText}`, chance ? ` ${chance}` : null)];
 }
 
 export function renderProject(id) {

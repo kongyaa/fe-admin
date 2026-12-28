@@ -42,21 +42,46 @@ async function fetchData(bust) {
   return data;
 }
 
+// 이 스크립트가 처음부터 찾는 칸. 하나라도 없으면 브라우저가 저장해 둔 다른 판의 index.html 이다
+export const PAGE_PARTS = Object.freeze([
+  'announce', 'app', 'bell', 'bell-badge', 'menu-btn', 'menu-close', 'menu-sheet', 'q', 'refresh', 'refresh-text', 'sample-banner', 'search', 'search-back', 'search-empty',
+  'search-pop', 'search-results', 'sheet-backdrop', 'sheet-refresh', 'sheet-stamp', 'source-list', 'sources', 'stamp', 'status', 'theme', 'theme-btn', 'view',
+]);
+
+/** 화면과 스크립트의 판이 다를 때의 안내. 스스로 새로고침하지 않는다(같은 일이 되풀이될 수 있다) */
+function showOutdated() {
+  const button = h('button', { type: 'button', class: 'btn' }, '새로고침');
+  button.addEventListener('click', () => location.reload());
+  const box = $('status') ?? document.body.insertBefore(h('div', { id: 'status' }), document.body.firstChild);
+  box.className = 'status error';
+  box.setAttribute('role', 'alert');
+  box.hidden = false;
+  box.replaceChildren(h('b', {}, '새 버전이 나왔습니다.'), h('span', {}, '새로고침해 주세요.'), h('div', {}, button));
+}
+
 async function load() {
   const status = $('status');
   status.className = 'status';
   status.setAttribute('role', 'status');
   status.replaceChildren('사업 목록을 불러오는 중…');
   status.hidden = false;
+  let data;
   try {
-    start(await fetchData(false));
-    status.hidden = true;
+    data = await fetchData(false);
   } catch (err) {
     showError(err instanceof Error && err.message.length < 60 ? err.message : '네트워크 오류');
+    return;
+  }
+  try {
+    start(data);
+    status.hidden = true;
+  } catch (err) {
+    // 자료는 받았으니 연결 탓이라고 하지 않는다
+    showError(err instanceof Error ? err.message.slice(0, 120) : '화면 오류', { title: '화면을 그리지 못했습니다.', advice: '새로고침하거나 잠시 뒤 다시 열어 주세요.' });
   }
 }
 
-function showError(kind) {
+function showError(kind, { title = '사업 목록을 불러오지 못했습니다.', advice = '연결을 확인하고 다시 시도해 주세요.' } = {}) {
   const status = $('status');
   status.className = 'status error';
   status.setAttribute('role', 'alert');
@@ -64,15 +89,15 @@ function showError(kind) {
   retry.addEventListener('click', load);
   // 파일 이름·HTTP 코드는 화면 첫 줄에 두지 않고 접힌 '자세한 오류'와 콘솔에만 남긴다
   const detail = `${dataFile(location.search)} · ${kind}`;
-  console.warn(`사업 목록을 불러오지 못함: ${detail}`);
+  console.warn(`${title} ${detail}`);
   status.replaceChildren(
-    h('b', {}, '사업 목록을 불러오지 못했습니다.'),
-    h('span', {}, '연결을 확인하고 다시 시도해 주세요.'),
+    h('b', {}, title),
+    h('span', {}, advice),
     h('div', {}, retry),
     h('details', { class: 'err-detail' }, h('summary', {}, '자세한 오류'), h('p', {}, detail)),
   );
   $('app').hidden = true;
-  $('refresh-text').textContent = '자료를 불러오지 못했습니다.';
+  $('refresh-text').textContent = title;
 }
 
 /** 새로고침: 자료를 다시 받아 수집 시각이 바뀌었으면 다시 그리고, 새로 생긴 소식 수를 알린다 */
@@ -161,6 +186,8 @@ function start(data, { refreshed = false } = {}) {
   $('sample-banner').hidden = data.sample !== true;
   $('app').hidden = false;
   route(refreshed ? { rerender: true } : { fresh: true });
+  // 출처로 바로 온 링크: 자료를 그린 뒤에야 자리가 정해진다
+  if (!refreshed && location.hash === '#sources' && !history.state?.y) jumpTo('sources');
 }
 
 /** 메뉴 줄의 자료 기준: '정비사업 2026년 6월 자료, 공고 12-29 기준' */
@@ -349,6 +376,10 @@ function onChange(e) {
 }
 
 function init() {
+  if (PAGE_PARTS.some((id) => !$(id))) {
+    showOutdated();
+    return;
+  }
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual'; // 돌아올 자리는 nav.js 가 되돌린다
   onDraw(draw);
   initTheme();

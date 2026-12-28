@@ -4,7 +4,7 @@ import {
   DEFAULT_FILTERS, PAGE_SIZE, TOWN_AREA, emptyState, hashFor, kindLocked, latestSale, linkFor, matchesFilters, nextFilters, receivingNow, shortDistrict, stageGroup,
 } from './core.js';
 import {
-  SEOUL_MAP, candidates, chanceOf, chanceSentence, dayLabel, districtCandidates, mapShade, stageAge, timing, togglePick, townPlan, writeStars,
+  SEOUL_MAP, candidates, chanceOf, chanceSentence, dayLabel, districtCandidates, mapShade, outletName, stageAge, timing, togglePick, totalText, townPlan, writeStars,
 } from './home-core.js';
 import { $, announce, choice, fmtCount, h, keepFocus, narrow, navLink, pageTitle, placeLabel, reduceMotion, section, setView, state, storageOf } from './ui.js';
 import { replaceHash } from './nav.js';
@@ -13,6 +13,9 @@ const DISTRICTS = Object.keys(SEOUL_MAP);
 const BIG = 500;
 const ROWS_SHOWN = { plan: 11, wait: 6, sold: 6, star: 11 };
 const SHADES = [[3, '3,000세대 이상'], [2, '1,000~2,999'], [1, '999 이하'], [0, '없음']];
+
+/** 두 가지 세대수의 뜻. 화면마다 제목 아래에 한 번만 적는다 */
+const SIZE_NOTE = "'조합원 포함'은 서울시 자료의 수로 조합원 몫이 들어 있고, '일반분양'은 청약으로 나오는 수입니다.";
 
 const kindText = (p) => p.kind ?? '';
 const tag = (t) => h('span', { class: `tag ${t.kind === 'plan' ? 't-plan' : 't-none'}` }, t.label);
@@ -27,11 +30,11 @@ export function renderRegion(r) {
     h('div', { class: 'region-cols' },
       h('section', { class: 'map-sec', 'aria-labelledby': 'view-title' },
         h('div', {}, pageTitle('지역'),
-          h('p', { class: 'sub lead' }, `착공했거나 이주한 지 1년이 넘었거나 분양 계획이 보도됐고, 아직 공고가 없는 서울 ${state.found.plan.length + state.found.wait.length}곳입니다. 색이 진할수록 분양 세대가 많습니다.`),
+          h('p', { class: 'sub lead' }, `착공했거나 이주한 지 1년이 넘었거나 분양 계획이 보도됐고, 아직 아파트 공고가 없는 서울 ${state.found.plan.length + state.found.wait.length}곳입니다. 색이 진할수록 세대가 많습니다. ${SIZE_NOTE}`),
           h('p', {}, navLink('#region/list', '지도 대신 목록으로 보기', { class: 'text-link', key: 'to-list' }))),
         h('div', { class: 'gu-map', id: 'gu-map', role: 'group', 'aria-label': '서울 자치구' }),
         h('p', { class: 'legend', 'aria-hidden': 'true' }, SHADES.map(([n, label]) => h('span', {}, h('i', { class: `shade-${n}` }), label))),
-        h('p', { class: 'sub small' }, '구의 실제 위치를 칸으로 단순하게 옮긴 그림입니다. 세대수는 조합원 몫을 포함한 분양 세대입니다.')),
+        h('p', { class: 'sub small' }, '구의 실제 위치를 칸으로 단순하게 옮긴 그림입니다.')),
       h('section', { class: 'gu-panel', id: 'gu-panel', 'aria-labelledby': 'gu-h' })),
     townsSection(),
   );
@@ -46,18 +49,18 @@ function renderMap() {
     const [col, row] = SEOUL_MAP[g];
     return h('button', {
       type: 'button', class: `gu shade-${mapShade(cell)}`, 'data-gu': g, 'data-key': `gu:${g}`, 'aria-pressed': String(g === state.regionGu), style: { gridColumn: String(col), gridRow: String(row) },
-      'aria-label': n ? `${g} ${n}곳, 분양 ${cell.households.toLocaleString('ko-KR')}세대` : `${g} 후보 없음`,
+      'aria-label': n ? `${g} ${n}곳, 조합원 포함 ${cell.households.toLocaleString('ko-KR')}세대` : `${g} 후보 없음`,
     }, h('b', {}, shortDistrict(g)), h('span', {}, n ? `${n}곳` : '없음'));
   }));
   const gu = state.regionGu;
   const cell = cells.get(gu);
   const total = state.projects.filter((p) => p.region === '서울' && p.district === gu).length;
   $('gu-panel').replaceChildren(
-    h('h2', { id: 'gu-h' }, gu, ' ', h('span', { class: 'light' }, cell ? `${cell.rows.length}곳, 분양 ${fmtCount(cell.households)}` : '후보 없음')),
+    h('h2', { id: 'gu-h' }, gu, ' ', h('span', { class: 'light' }, cell ? `${cell.rows.length}곳, 조합원 포함 ${fmtCount(cell.households)}` : '후보 없음')),
     cell ? h('ul', {}, cell.rows.map(({ project: p, timing: t }) => h('li', {},
       h('div', { class: 'gp-name' }, navLink(linkFor(p), p.name ?? '', { class: 'strong big', key: `gp:${p.id}` }),
-        h('span', { class: 'sub block' }, [kindText(p), stageAge(p, state.todayYm)].filter(Boolean).join(', '))),
-      h('div', { class: 'gp-size' }, h('b', { class: 'big' }, fmtCount(p.saleHouseholds)), h('br'), tag(t))))) : h('p', { class: 'gp-none sub' }, '지금 가까운 후보가 없습니다.'),
+        h('span', { class: 'sub block' }, [kindText(p), stageAge(p, state.todayYm), t.nonApt ? `${t.nonApt} 공고 있음` : null].filter(Boolean).join(', '))),
+      h('div', { class: 'gp-size' }, Number.isFinite(p.saleHouseholds) ? [h('span', { class: 'sub' }, '조합원 포함 '), h('b', { class: 'big' }, fmtCount(p.saleHouseholds))] : h('span', { class: 'sub' }, '세대수 자료 없음'), h('br'), tag(t))))) : h('p', { class: 'gp-none sub' }, '지금 가까운 후보가 없습니다.'),
     total ? h('p', { class: 'gp-all' }, navLink(hashFor({ page: 'region/all', district: gu }), `${gu} 전체 사업 ${total}곳 보기`, { class: 'text-link', key: 'gp-all' })) : null,
   );
 }
@@ -103,7 +106,8 @@ export function renderCandidates(r) {
   setView(
     h('div', { class: 'page-head' },
       h('div', { class: 'page-lead' }, navLink('#region', '지역 지도로 보기', { class: 'text-link', key: 'to-map' }), pageTitle('서울 분양 후보'),
-        h('p', { class: 'sub lead' }, `아직 공고가 나오지 않은 ${found.plan.length + found.wait.length}곳입니다.${found.plan.length ? ' 분양 계획이 보도된 곳을 먼저 보여 줍니다.' : ''}`)),
+        h('p', { class: 'sub lead' }, `아직 아파트 공고가 나오지 않은 ${found.plan.length + found.wait.length}곳입니다.${found.plan.length ? ' 분양 계획이 보도된 곳을 먼저 보여 줍니다.' : ''}`),
+        h('p', { class: 'sub lead' }, SIZE_NOTE)),
       h('div', { class: 'cond' },
         h('label', { class: 'field' }, '지역', guSelect('list-gu', state.listGu, candidateGus())),
         h('div', { class: 'picks' }, h('button', { type: 'button', 'data-list-big': '', 'aria-pressed': String(state.list.big) }, `${BIG}세대 이상만`)))),
@@ -131,7 +135,7 @@ function candidateRow({ project: p, timing: t }, group) {
   const when = group === 'wait' && age ? h('b', {}, age) : [h('b', {}, t.label), age && ['unknown', 'likely'].includes(t.kind) ? h('span', { class: 'sub' }, ` ${age}`) : null];
   return h('li', { class: 'cand-row' },
     h('div', { class: 'cand-name' }, navLink(linkFor(p), p.name ?? '', { class: 'strong big', key: `cd:${group}:${p.id}` }), ' ', h('span', { class: 'sub nowrap' }, `${p.district ?? ''} ${kindText(p)}`.trim())),
-    h('div', { class: 'cand-when' }, when),
+    h('div', { class: 'cand-when' }, when, t.nonApt ? h('span', { class: 'sub block' }, `${t.nonApt} 공고 있음`) : null),
     h('div', { class: 'cand-size sub' }, sizeText(p, t)),
     h('button', { type: 'button', class: 'pick-btn', 'data-pick': p.id, 'data-key': `pk:${group}:${p.id}`, 'aria-pressed': String(on), 'aria-label': `${p.name} ${on ? '비교에서 빼기' : '비교에 담기'}` }, on ? '담음' : '비교 담기'));
 }
@@ -149,7 +153,7 @@ function candidateGroup(key, title, desc, rows) {
 
 /** 계획 보도의 출처 한 줄: '머니투데이 12월 28일 기사 11곳, 한국경제 …' 처럼 매체별로 */
 function planDesc(rows) {
-  const outlets = [...new Set(rows.map((r) => [r.timing.plan.outlet, r.timing.plan.date ? dayLabel(r.timing.plan.date) : null].filter(Boolean).join(' ')))];
+  const outlets = [...new Set(rows.map((r) => [outletName(r.timing.plan), r.timing.plan.date ? dayLabel(r.timing.plan.date) : null].filter(Boolean).join(' ')))];
   return `건설사 계획이라 늦어질 수 있습니다.${outlets.length === 1 ? ` ${outlets[0]} 보도 기준입니다.` : ' 출처는 사업마다 상세 화면에 있습니다.'}`;
 }
 
@@ -172,13 +176,13 @@ function renderCandidateBody() {
       const list = rows.filter(okRow);
       const c = chanceOf(chances, key);
       return h('li', {}, navLink(hashFor({ page: 'region/all', district: state.listGu, stage: `seoul:${farStages[key]}` }), `${key} ${list.length}곳`, { class: 'strong', key: `far:${key}` }),
-        c ? h('span', { class: 'sub block' }, `1년 안에 공고한 곳이 ${c.total}곳 중 ${c.hit}곳`) : null);
+        c ? h('span', { class: 'sub block' }, `1년 안에 공고한 경우가 ${c.total}건 중 ${c.hit}건`) : null);
     }))),
-    h('p', { class: 'sub' }, '모든 단계의 사업은 ', navLink(hashFor({ page: 'region/all', district: state.listGu }), '전체 사업', { key: 'to-all' }), '에서 찾을 수 있습니다.'),
+    h('p', { class: 'sub all-link' }, '모든 단계의 사업은 ', navLink(hashFor({ page: 'region/all', district: state.listGu }), '전체 사업', { key: 'to-all' }), '에서 찾을 수 있습니다.'),
     picks.length ? h('section', { class: 'compare', 'aria-labelledby': 'cmp-h' },
       h('h2', { id: 'cmp-h' }, `비교 ${picks.length}곳 `, h('span', { class: 'light' }, '세 곳까지 담을 수 있습니다')),
       h('ul', {}, picks.map((p) => h('li', {}, h('b', {}, p.name), h('span', {}, state.timing.get(p.id).label), h('span', {}, `${p.district ?? ''}, ${stageAge(p, state.todayYm)}`),
-        h('span', {}, `분양 ${fmtCount(p.saleHouseholds)}, 전체 ${fmtCount(p.households)}`),
+        h('span', {}, [sizeText(p, state.timing.get(p.id)), totalText(p)].filter(Boolean).join(', ')),
         h('button', { type: 'button', class: 'linkish', 'data-pick': p.id, 'data-key': `cp:${p.id}`, 'aria-label': `${p.name} 비교에서 빼기` }, '빼기'))))) : null,
   ].filter(Boolean)));
 }
@@ -253,12 +257,11 @@ function isPlanned(p) {
   return Boolean(plan?.plan) && !plan.late;
 }
 
-/** 목록에 적는 세대수. 보도된 일반분양이 있으면 그 수, 없으면 조합원 몫을 포함한 분양 세대 */
+/** 목록과 비교에 적는 세대수. 보도된 일반분양이 있으면 그 수, 없으면 서울시 자료의 조합원 몫을 포함한 수. 둘은 다른 수라 늘 이름을 붙인다 */
 function sizeText(p, t) {
   if (t.plan?.saleHouseholds) return `일반분양 ${fmtCount(t.plan.saleHouseholds)}`;
-  const seoul = p.region === '서울' && p.kind !== '공공주택지구';
-  const n = seoul ? p.saleHouseholds : p.households;
-  return Number.isFinite(n) ? `${seoul ? '분양 ' : ''}${fmtCount(n)}` : '세대수 자료 없음';
+  if (p.region !== '서울' || p.kind === '공공주택지구') return totalText(p) ?? '세대수 자료 없음';
+  return Number.isFinite(p.saleHouseholds) ? `조합원 포함 ${fmtCount(p.saleHouseholds)}` : '세대수 자료 없음';
 }
 
 function applyFilters({ keepPage = false } = {}) {
@@ -305,7 +308,7 @@ function allRow(p) {
   return h('li', { class: 'cand-row' },
     h('div', { class: 'cand-name' }, navLink(linkFor(p), p.name ?? '', { class: 'strong big', key: `al:${p.id}` }), ' ', h('span', { class: 'sub' }, `${p.region === '서울' ? p.district ?? '' : placeLabel(p)} ${kindText(p)}`.trim())),
     h('div', { class: 'cand-when' }, h('b', {}, town && t.kind !== 'live' ? plan.text : t.label), h('span', { class: 'sub' }, ` ${stageAge(p, state.todayYm)}`)),
-    h('div', { class: 'cand-size sub' }, sale ? `최근 분양 ${sale}` : fmtCount(p.households)));
+    h('div', { class: 'cand-size sub' }, sale ? `최근 분양 ${sale}` : totalText(p) ?? '세대수 자료 없음'));
 }
 
 /** 결과가 없을 때의 안내 하나: 걸린 조건과 되돌릴 단추 */

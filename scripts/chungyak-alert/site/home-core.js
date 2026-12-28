@@ -48,6 +48,9 @@ export function stageAge(project, todayYm) {
   return [stage, agoLabel(stageMonths(project, todayYm))].filter(Boolean).join(' ');
 }
 
+/** 매체 이름. 링크가 그 매체의 자기 지면이 아니면 옮겨 실은 곳(via)도 적는다: '머니투데이(서플 게재)' */
+export const outletName = (src) => (src.via ? `${src.outlet}(${src.via} 게재)` : src.outlet);
+
 /** 보도된 분양 계획. 출처(주소와 매체)가 없으면 쓰지 않는다 */
 export function cleanPlan(plan) {
   const label = textOrNull(plan?.label);
@@ -55,7 +58,7 @@ export function cleanPlan(plan) {
   const outlet = textOrNull(plan?.outlet);
   if (!label || !url || !outlet) return null;
   return {
-    label, url, outlet, from: toYm(plan.from), to: toYm(plan.to) ?? toYm(plan.from), date: isYmd(plan.date) ? plan.date : null,
+    label, url, outlet, via: textOrNull(plan.via), from: toYm(plan.from), to: toYm(plan.to) ?? toYm(plan.from), date: isYmd(plan.date) ? plan.date : null,
     saleHouseholds: positive(plan.saleHouseholds) ? plan.saleHouseholds : null, brand: textOrNull(plan.brand), builder: textOrNull(plan.builder),
   };
 }
@@ -63,26 +66,33 @@ export function cleanPlan(plan) {
 function cleanSold(sold) {
   const month = toYm(sold?.month);
   const url = safeHttpUrl(sold?.url);
-  return month && url ? { month, url, name: textOrNull(sold.name), outlet: textOrNull(sold.outlet) ?? '출처', date: isYmd(sold.date) ? sold.date : null } : null;
+  return month && url ? { month, url, name: textOrNull(sold.name), outlet: textOrNull(sold.outlet) ?? '출처', via: textOrNull(sold.via), date: isYmd(sold.date) ? sold.date : null } : null;
 }
+
+/** 아파트가 아닌 공고(오피스텔, 도시형생활주택)의 유형: '오피스텔·도시형생활주택'. 없으면 null */
+const nonAptTypes = (notices) => [...new Set(notices.map((n) => n.typeLabel).filter((t) => NON_APT_NOTICE_TYPES.includes(t)))].join('·') || null;
+const isApt = (n) => !NON_APT_NOTICE_TYPES.includes(n.typeLabel);
 
 const isRemainder = (n) => REMAINDER_NOTICE_TYPES.includes(n?.typeLabel) || /잔여/.test(`${n?.typeLabel ?? ''} ${n?.name ?? ''}`);
 
 /**
- * 한 사업의 분양 시기 { kind, label, plan, sold, notice, late }. label 은 목록과 상세가 같이 쓰는 짧은 말이다.
+ * 한 사업의 분양 시기 { kind, label, plan, sold, notice, late, nonApt }. label 은 목록과 상세가 같이 쓰는 짧은 말이다.
  * live 공고 중 > sold 분양한 달(보도) > plan 보도된 계획 > announced 지난 공고 > done 준공 > likely 이미 분양했을 가능성 > unknown 시기 모름.
  * 계획을 보도한 뒤에 공고가 나왔으면 공고가 이긴다. 계획 기간이 지났으면 late.
+ * 오피스텔·도시형생활주택 공고만 있었으면 아파트는 아직이므로 후보로 남기고, 그 유형을 nonApt 에 적는다.
  */
 export function timing(project, today) {
   const p = project ?? {};
   const todayYm = toYm(today);
-  const out = { kind: 'unknown', label: '시기 모름', plan: null, sold: null, notice: null, late: false };
+  const out = { kind: 'unknown', label: '시기 모름', plan: null, sold: null, notice: null, late: false, nonApt: null };
   const notices = entriesOf(p.notices).filter((n) => !isRentalNotice(n)).sort((a, b) => String(b.announceDate ?? '').localeCompare(String(a.announceDate ?? '')));
-  const open = notices.find((n) => isYmd(n.end) && n.end >= today) ?? null;
-  if (open) return { ...out, kind: 'live', label: '공고 중', notice: open };
+  const opens = notices.filter((n) => isYmd(n.end) && n.end >= today);
+  const open = opens.find(isApt) ?? opens[0] ?? null;
+  if (open) return { ...out, kind: 'live', label: isApt(open) ? '공고 중' : `${open.typeLabel} 공고 중`, notice: open };
   const sold = cleanSold(p.sold);
   if (sold) return { ...out, kind: 'sold', label: `${monthLabel(sold.month)} 분양`, sold };
-  const past = notices.find((n) => !isRemainder(n) && !NON_APT_NOTICE_TYPES.includes(n.typeLabel)) ?? notices[0] ?? null;
+  const past = notices.find((n) => !isRemainder(n) && isApt(n)) ?? notices.find(isApt) ?? null;
+  if (!past) out.nonApt = nonAptTypes(notices);
   const plan = cleanPlan(p.plan);
   if (plan && !(past && plan.date && String(past.announceDate ?? '') > plan.date)) {
     const late = Boolean(plan.to) && monthsBetween(todayYm, plan.to) < 0;
@@ -90,7 +100,7 @@ export function timing(project, today) {
   }
   if (past) return { ...out, kind: 'announced', label: past.announceDate ? `${monthLabel(toYm(past.announceDate))} 공고` : '공고 있었음', notice: past };
   if (p.stage === '준공' || p.windowStatus === 'done') return { ...out, kind: 'done', label: '준공' };
-  if (LIKELY_SOLD_STAGES.includes(p.stage) && (stageMonths(p, todayYm) ?? 0) > LIKELY_SOLD_MONTHS) return { ...out, kind: 'likely', label: '이미 분양했을 가능성' };
+  if (!out.nonApt && LIKELY_SOLD_STAGES.includes(p.stage) && (stageMonths(p, todayYm) ?? 0) > LIKELY_SOLD_MONTHS) return { ...out, kind: 'likely', label: '이미 분양했을 가능성' };
   return out;
 }
 
@@ -161,7 +171,7 @@ export const SEOUL_MAP = Object.freeze({
   금천구: [2, 5], 관악구: [3, 5], 동작구: [4, 5], 서초구: [5, 5], 강남구: [6, 5],
 });
 
-/** 빌드가 센 비율 { hit, total }. 표본이 10곳보다 적거나 값이 이상하면 null */
+/** 빌드가 센 비율 { hit, total }. 한 사업을 해마다 한 번씩 세므로 '곳'이 아니라 '건'이다. 표본이 10건보다 적거나 값이 이상하면 null */
 export function chanceOf(chances, key) {
   const c = chances?.stages?.[key];
   const hit = countOrNull(c?.hit);
@@ -170,14 +180,14 @@ export function chanceOf(chances, key) {
 }
 
 const CHANCE_WORDS = {
-  착공: '착공한 곳', 이주: '이주한 지 1년이 넘은 곳', '이주 1년 미만': '이주한 지 1년이 안 된 곳', 관리처분인가: '관리처분인가를 받은 곳', 사업시행인가: '사업시행인가를 받은 곳',
+  착공: '착공 30개월 이내인 곳', 이주: '이주한 지 1년이 넘은 곳', '이주 1년 미만': '이주한 지 1년이 안 된 곳', 관리처분인가: '관리처분인가를 받은 곳', 사업시행인가: '사업시행인가를 받은 곳',
 };
 
 /** '시기를 아직 모르는 곳'의 설명: 단계별로 1년 안에 공고를 낸 비율. 비율이 없으면 null */
 export function chanceSentence(chances) {
   const parts = ['착공', '이주'].flatMap((key) => {
     const c = chanceOf(chances, key);
-    return c ? [`${CHANCE_WORDS[key]}은 ${c.total}곳 중 ${c.hit}곳`] : [];
+    return c ? [`${CHANCE_WORDS[key]}은 ${c.total}건 중 ${c.hit}건`] : [];
   });
   return parts.length ? `최근 2년 기록으로는 ${parts.join(', ')}이 1년 안에 공고를 냈습니다.` : null;
 }
@@ -194,7 +204,7 @@ export function chanceKey(project, todayYm) {
 export function projectChance(project, chances, todayYm) {
   const key = chanceKey(project, todayYm);
   const c = key ? chanceOf(chances, key) : null;
-  return c ? `최근 2년 기록으로는 ${CHANCE_WORDS[key]} ${c.total}곳 중 ${c.hit}곳이 1년 안에 공고를 냈습니다.` : null;
+  return c ? `최근 2년 기록으로는 ${CHANCE_WORDS[key]} ${c.total}건 중 ${c.hit}건이 1년 안에 공고를 냈습니다.` : null;
 }
 
 // --- 신도시와 공공택지의 다음 계획 ----------------------------------------------------------
@@ -269,16 +279,32 @@ export function newsDays(list, today) {
   return [...days].map(([date, items]) => ({ date, title: `${date.slice(0, 4) === today.slice(0, 4) ? '' : `${date.slice(0, 4)}년 `}${dayLabel(date)}`, items }));
 }
 
-/** 사업에 대한 우리 자료의 사실 한 줄: '은평구, 2,387세대, 이주(2026년 6월 자료), 2027년 5월 분양 계획(머니투데이 보도)' */
+/** 전체 세대수. 지구는 아직 계획이라 그렇게 적는다: '전체 5,007세대', '계획 17,980세대'. 모르면 null */
+export function totalText(project) {
+  const n = households(project?.households);
+  return n ? `${project.kind === '공공주택지구' ? '계획' : '전체'} ${n}` : null;
+}
+
+/** 사업에 대한 우리 자료의 사실 한 줄: '은평구, 전체 2,387세대, 이주(2026년 6월 자료), 2027년 5월 분양 계획(머니투데이 보도)' */
 export function projectFacts(project, today) {
   if (!project) return null;
   const { plan } = timing(project, today);
   const asOf = project.region === '서울' ? toYm(project.asOf) : null;
   return [
-    textOrNull(project.district), households(project.households), textOrNull(project.stage) ? `${project.stage}${asOf ? `(${monthLabel(asOf)} 자료)` : ''}` : null,
-    plan ? `${plan.label} 분양 계획(${plan.outlet} 보도)` : null,
+    textOrNull(project.district), totalText(project), textOrNull(project.stage) ? `${project.stage}${asOf ? `(${monthLabel(asOf)} 자료)` : ''}` : null,
+    plan ? `${plan.label} 분양 계획(${plan.outlet} 보도${plan.via ? `, ${plan.via} 게재` : ''})` : null,
   ].filter(Boolean).join(', ') || null;
 }
+
+// 접수일은 마감 전까지만 적는다: '청약 접수 1월 4일~1월 7일'
+function receiptText(receipt, today) {
+  const { start, end } = receipt ?? {};
+  if (!isYmd(start) || !isYmd(end) || end < today || end < start) return null;
+  return `청약 접수 ${dayLabel(start)}${end === start ? '' : `~${dayLabel(end)}`}`;
+}
+
+// 대표와 주소가 같은 기사는 비슷한 기사로 세지 않는다. 같은 주소가 두 번 와도 한 번만
+const otherUrls = (list, url) => list.filter((x, i) => x.url && x.url !== url && list.findIndex((y) => y.url === x.url) === i);
 
 /**
  * 홈의 소식 줄 { heading, items: [{ id, kind, title, outlet, date, url, projectId, projectName, facts, naver, similar }] }.
@@ -295,10 +321,10 @@ export function homeNews({ news = null, feed = [], byId = new Map(), today }) {
     const p = byId.get(String(n.projectId ?? '')) ?? null;
     return [{
       id: String(n.id ?? url), kind: NEWS_KINDS.includes(n.kind) ? n.kind : '기사', title, url, date: n.date, outlet: textOrNull(n.outlet) ?? '원문',
-      projectId: p ? String(p.id) : null, projectName: textOrNull(n.projectName) ?? textOrNull(p?.name), facts: textOrNull(n.facts) ?? projectFacts(p, today),
+      projectId: p ? String(p.id) : null, projectName: textOrNull(n.projectName) ?? textOrNull(p?.name), facts: [textOrNull(n.facts) ?? projectFacts(p, today), receiptText(n.receipt, today)].filter(Boolean).join(', ') || null,
       naver: naverIds.has(String(n.id)),
-      similar: entriesOf(n.similar).flatMap((s) => (textOrNull(s.title) && safeHttpUrl(s.url)
-        ? [{ title: s.title.trim(), outlet: textOrNull(s.outlet) ?? '원문', date: isYmd(s.date) ? s.date : null, url: safeHttpUrl(s.url) }] : [])),
+      similar: otherUrls(entriesOf(n.similar).flatMap((s) => (textOrNull(s.title)
+        ? [{ title: s.title.trim(), outlet: textOrNull(s.outlet) ?? '원문', date: isYmd(s.date) ? s.date : null, url: safeHttpUrl(s.url) }] : [])), url),
     }];
   });
   if (!items.length) {
@@ -308,7 +334,7 @@ export function homeNews({ news = null, feed = [], byId = new Map(), today }) {
       const p = byId.get(s.item.projectId) ?? null;
       return {
         id: s.id, kind: s.kind, title: s.title, url: s.url, date: s.date, outlet: s.outlet, projectId: p ? String(p.id) : null, projectName: textOrNull(p?.name),
-        facts: projectFacts(p, today), naver: isNaverItem(s.item), similar: s.similar.filter((x) => x.url).map(({ item, ...x }) => x),
+        facts: projectFacts(p, today), naver: isNaverItem(s.item), similar: otherUrls(s.similar, s.url).map(({ item, ...x }) => x),
       };
     });
   }

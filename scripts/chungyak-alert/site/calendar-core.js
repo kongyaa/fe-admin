@@ -277,8 +277,8 @@ export function calendarWeeks(events, today, { weeks = CAL_WEEKS, maxLanes = CAL
     let more = 0;
     if (placed.some((s) => s.lane >= maxLanes)) {
       placed = placeLanes([...segs].sort((a, b) => Number(b.on) - Number(a.on) || order(a, b)));
-      const shown = new Set(placed.filter((s) => s.lane < maxLanes).map((s) => s.event.noticeId));
-      more = new Set(placed.filter((s) => s.lane >= maxLanes && s.on && !shown.has(s.event.noticeId)).map((s) => s.event.noticeId)).size;
+      // 같은 공고의 다른 순위가 보여도 가려진 기간은 '외 n건'에 센다
+      more = placed.filter((s) => s.lane >= maxLanes && s.on).length;
       placed = placed.filter((s) => s.lane < maxLanes);
     }
     const bars = placed.sort((a, b) => a.lane - b.lane || a.from - b.from);

@@ -1,7 +1,7 @@
 // 분양 예정 지도: 홈. 오늘의 소식 한 줄, 5주 청약 일정, 신청을 앞둔 곳의 가격, 최근 경쟁률만 보인다.
 
 import { NEWS_CREDIT, entriesOf, linkFor } from './core.js';
-import { CAL_LANES, EVENT_LABEL, calendarWeeks, condMatches, eventDates, eventText, noticeCount } from './calendar-core.js';
+import { CAL_LANES, DEFAULT_COND, EVENT_LABEL, calendarWeeks, condMatches, eventDates, eventText, noticeCount } from './calendar-core.js';
 import { NEWS_STEP_MS, dayLabel, homeNews, homeRates, leftNote, longDay, newsSource, priceHeading, priceItems, rateLabel } from './home-core.js';
 import { capNote } from './rent-core.js';
 import { $, announce, condBar, extLink, h, keepFocus, navLink, pageTitle, reduceMotion, reduceQuery, section, setView, state, wideQuery } from './ui.js';
@@ -191,7 +191,8 @@ function renderPrice() {
     && matches({ saleKind: x.kind, who: Array.isArray(x.audience) ? x.audience : [] })) : null;
   const notes = [
     rows.length ? null : Array.isArray(given) ? '이 조건에서는 가격을 비교할 수 있는 공고가 없습니다.' : '가격과 주변 시세를 비교한 자료가 아직 없습니다. 가격은 공고문에서 확인하세요.',
-    leftNote(left, Number(priceSkipped) || 0),
+    // 이름이 없는 예전 자료의 수는 분양과 임대를 합친 수라 조건을 걸면 맞지 않는다
+    leftNote(left, Object.entries(DEFAULT_COND).every(([k, v]) => state.cond[k] === v) ? Number(priceSkipped) || 0 : 0),
   ].filter(Boolean);
   const caps = [...new Set(rows.map((r) => capNote(r.cap)).filter(Boolean))];
   box.replaceChildren(section('price-h', priceHeading(new Set(rows.length ? rows.map((r) => r.noticeId) : state.events.filter((e) => active.has(e.noticeId) && matches(e)).map((e) => e.noticeId)), state.events, state.today), rows.some((r) => r.gap) ? '막대 전체가 주변 시세이고, 노란 칸이 싼 만큼입니다.' : null,

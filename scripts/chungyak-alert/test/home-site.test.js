@@ -56,6 +56,9 @@ test('calendar weeks: Monday first, bars never overlap in a lane, a long period 
     }
   }
   // 두 주를 넘는 공고는 걸친 주마다 조각이 있다
+  // 같은 공고의 한 순위만 보이고 다른 순위가 가려지면 그 기간도 센다
+  const rank = (i) => ev(`r${i}`, '2027-01-04', '2027-01-08', { noticeId: 'same' });
+  assert.equal(app.calendarWeeks(Array.from({ length: app.CAL_LANES + 2 }, (_, i) => rank(i)), TODAY)[1].more, 2);
   const quiet = app.calendarWeeks([ev('two', '2027-01-07', '2027-01-19')], TODAY).map((w) => w.bars.map((b) => [b.from, b.to, b.cutStart, b.cutEnd]));
   assert.deepEqual(quiet, [[], [[4, 7, false, true]], [[1, 7, true, true]], [[1, 2, true, false]], []]);
   // 달이 바뀌는 주(1월 29일~2월 2일)는 그 주까지만 보이고, 1일에는 달을 함께 적는다
@@ -110,6 +113,31 @@ test('timing: open notice, reported sale, reported plan, past notice, likely sol
   assert.equal(kind({ stage: '이주', stageDates: {}, window: { from: '2027-01', to: '2028-01' }, windowStatus: 'estimated' }).label, '시기 모름');
 });
 
+test('timing: only an 오피스텔 or 도시형생활주택 notice keeps the project a candidate and says so', () => {
+  const other = (typeLabel, over = {}) => notice({ key: typeLabel, typeLabel, announceDate: '2026-04-17', end: '2026-04-27', stages: [], ...over });
+  const p = seoul({ stageDates: { 착공: '2024-01-12' }, saleHouseholds: 63, notices: [other('오피스텔'), other('도시형생활주택')] }); // 착공 35개월
+  assert.deepEqual([app.timing(p, TODAY).kind, app.timing(p, TODAY).label, app.timing(p, TODAY).nonApt], ['unknown', '시기 모름', '오피스텔·도시형생활주택']);
+  assert.deepEqual(app.candidates([p], TODAY).wait.map((r) => r.project.id), ['seoul-1']);
+  assert.equal(app.timing({ ...p, plan: PLAN }, TODAY).kind, 'plan');
+  // 아파트 공고가 하나라도 있으면 지난 공고다. 무순위만 있어도 이미 분양한 것이다
+  assert.deepEqual([app.timing({ ...p, notices: [...p.notices, other('민영')] }, TODAY).kind, app.timing({ ...p, notices: [...p.notices, other('민영')] }, TODAY).nonApt], ['announced', null]);
+  assert.equal(app.timing({ ...p, notices: [other('무순위')] }, TODAY).kind, 'announced');
+  assert.equal(app.timing({ ...p, notices: [other('오피스텔', { end: '2027-01-02' })] }, TODAY).label, '오피스텔 공고 중');
+  assert.equal(app.timing({ ...p, notices: [] }, TODAY).kind, 'likely');
+});
+
+test('sizes and outlets are named: 전체, 계획, 조합원 포함, 일반분양, and the site that carries the article', () => {
+  assert.equal(app.totalText(seoul({ households: 5007 })), '전체 5,007세대');
+  assert.equal(app.totalText({ kind: '공공주택지구', households: 17980 }), '계획 17,980세대');
+  assert.equal(app.totalText({}), null);
+  assert.equal(app.outletName({ outlet: '머니투데이', via: '서플' }), '머니투데이(서플 게재)');
+  assert.equal(app.outletName(app.cleanPlan(PLAN)), '머니투데이');
+  assert.match(app.projectFacts(seoul({ plan: { ...PLAN, via: '서플' } }), TODAY), /분양 계획\(머니투데이 보도, 서플 게재\)$/);
+  const region = read('page-region.js');
+  assert.equal(/`분양 \$\{|, 분양 \$\{/.test(region), false, '이름 없는 분양 세대수');
+  assert.equal(region.split('SIZE_NOTE').length - 1, 3); // 정의, 지역, 후보 목록
+});
+
 test('candidates: plan, wait, sold, unsized and far; the map counts plan and wait only', () => {
   const list = [
     seoul({ id: 'a', plan: PLAN }), seoul({ id: 'b', stageDates: { 착공: '2026-05-01' }, saleHouseholds: 3000 }), seoul({ id: 'c', stage: '이주', stageDates: { 이주: '2025-01-01' } }),
@@ -128,10 +156,10 @@ test('candidates: plan, wait, sold, unsized and far; the map counts plan and wai
 
 test('chance text needs at least 10 cases and never appears without data', () => {
   const chances = { stages: { 착공: { hit: 12, total: 22 }, 이주: { hit: 8, total: 58 }, 관리처분인가: { hit: 1, total: 4 } } };
-  assert.equal(app.chanceSentence(chances), '최근 2년 기록으로는 착공한 곳은 22곳 중 12곳, 이주한 지 1년이 넘은 곳은 58곳 중 8곳이 1년 안에 공고를 냈습니다.');
+  assert.equal(app.chanceSentence(chances), '최근 2년 기록으로는 착공 30개월 이내인 곳은 22건 중 12건, 이주한 지 1년이 넘은 곳은 58건 중 8건이 1년 안에 공고를 냈습니다.');
   assert.equal(app.chanceSentence(undefined), null);
   assert.equal(app.chanceOf(chances, '관리처분인가'), null);
-  assert.equal(app.projectChance(seoul({ stage: '이주', stageDates: { 이주: '2025-01-01' } }), chances, '2026-12'), '최근 2년 기록으로는 이주한 지 1년이 넘은 곳 58곳 중 8곳이 1년 안에 공고를 냈습니다.');
+  assert.equal(app.projectChance(seoul({ stage: '이주', stageDates: { 이주: '2025-01-01' } }), chances, '2026-12'), '최근 2년 기록으로는 이주한 지 1년이 넘은 곳 58건 중 8건이 1년 안에 공고를 냈습니다.');
   assert.equal(app.projectChance(seoul({ stage: '조합설립', stageDates: {} }), chances, '2026-12'), null);
 });
 
@@ -167,7 +195,14 @@ test('home news: 오늘의 소식 only with an item from today or yesterday; tit
   const today = app.homeNews({ news: [n()], byId, today: TODAY });
   assert.equal(today.heading, '오늘의 소식');
   assert.equal(today.items[0].title, '원문 제목');
-  assert.equal(today.items[0].facts, '서초구, 120세대, 착공(2026년 6월 자료), 2027년 10월 분양 계획(머니투데이 보도)');
+  assert.equal(today.items[0].facts, '서초구, 전체 120세대, 착공(2026년 6월 자료), 2027년 10월 분양 계획(머니투데이 보도)');
+  // 접수일은 마감 날까지만. 대표와 주소가 같은 기사는 비슷한 기사로 세지 않는다
+  const facts = (receipt, day = TODAY) => app.homeNews({ news: [n({ kind: '공고', facts: '서초구', receipt })], byId, today: day }).items[0].facts;
+  const receipt = { start: '2027-01-04', end: '2027-01-07' };
+  assert.deepEqual([facts(receipt), facts(receipt, '2027-01-07'), facts(receipt, '2027-01-08'), facts(null), facts({ start: 'x', end: '2027-01-07' }), facts({ start: '2027-01-04', end: '2027-01-04' })],
+    ['서초구, 청약 접수 1월 4일~1월 7일', '서초구, 청약 접수 1월 4일~1월 7일', '서초구', '서초구', '서초구', '서초구, 청약 접수 1월 4일']);
+  const twin = (url, title = 't') => ({ title, outlet: '나신문', date: TODAY, url });
+  assert.deepEqual(app.homeNews({ news: [n({ similar: [twin('https://a.kr/1'), twin('https://a.kr/2'), twin('https://a.kr/2'), twin('x')] })], byId, today: TODAY }).items[0].similar.map((x) => x.url), ['https://a.kr/2']);
   // 실제 빌드처럼 며칠 지난 공고와 사업 진행만 있을 때
   const old = app.homeNews({ news: [n({ kind: '공고', date: '2026-12-24' }), n({ id: 'y', kind: '사업 진행', date: '2026-11-19' })], byId, today: TODAY });
   assert.deepEqual([old.heading, old.items.length], ['최근 소식', 2]);
@@ -270,6 +305,30 @@ test('news line: every item shares one grid cell, and it stops for reduced motio
   assert.match(read('style.css'), /\.news-item \{ grid-area: 1 \/ 1;/);
   const js = read('page-home.js');
   for (const word of ['reduceMotion()', 'document.hidden', "matches(':hover')", ":focus-visible"]) assert.ok(js.includes(word), word);
+});
+
+test('today cell: text on the light red background is at least 4.5:1 in both themes', () => {
+  const css = read('style.css');
+  assert.match(css, /\.cal-day\.is-today \{ background: var\(--bound-soft\); color: var\(--bound-ink\); \}/);
+  const lum = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const pairs = [...css.matchAll(/--bound-soft: (#[0-9a-f]{6});\s*--bound-ink: (#[0-9a-f]{6});/g)];
+  assert.equal(pairs.length, 3); // 라이트, 기기 다크, 고른 다크
+  for (const [, back, ink] of pairs) {
+    const [a, b] = [lum(back), lum(ink)].sort((x, y) => y - x);
+    assert.ok((a + 0.05) / (b + 0.05) >= 4.5, `${ink} on ${back}`);
+  }
+});
+
+test('version mix: every fixed part the scripts look up is checked before start, and the page never reloads itself', () => {
+  const html = read('index.html');
+  const js = read('app.js');
+  const ids = new Set([...html.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]));
+  for (const id of app.PAGE_PARTS) assert.ok(ids.has(id), `index.html 에 없음: ${id}`);
+  const used = new Set([js, read('header.js'), read('nav.js'), read('ui.js')].flatMap((s) => [...s.matchAll(/\$\('([a-z-]+)'\)/g)].map((m) => m[1])));
+  for (const id of used) if (ids.has(id)) assert.ok(app.PAGE_PARTS.includes(id), `PAGE_PARTS 에 없음: ${id}`);
+  assert.ok(js.includes('새 버전이 나왔습니다.') && js.includes('새로고침해 주세요.'));
+  assert.equal(js.split('location.reload(').length - 1, 1);
+  assert.ok(js.includes("button.addEventListener('click', () => location.reload())"));
 });
 
 test('every screen module only writes text: no em dash, no internal words in Korean copy', () => {
