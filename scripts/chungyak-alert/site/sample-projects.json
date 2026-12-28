@@ -104,10 +104,10 @@
    "rentalHouseholds": 160,
    "generalSupply": null,
    "window": {
-    "from": "2026-12",
-    "to": "2028-06"
+    "from": "2027-05",
+    "to": "2027-05"
    },
-   "windowBasis": "이주(2026-06) 뒤 0.5~2년",
+   "windowBasis": "알려진 계획: 2027년 5월 분양(예시일보 2026-11-09 보도, 예시 포털 게재). 건설사 계획이라 늦어질 수 있습니다",
    "windowStatus": "estimated",
    "notices": [],
    "live": false,
@@ -117,7 +117,21 @@
      "url": "https://data.seoul.go.kr/dataList/OA-22856/F/1/datasetView.do"
     }
    ],
-   "asOf": "2026-06"
+   "asOf": "2026-06",
+   "plan": {
+    "label": "2027년 5월",
+    "from": "2027-05",
+    "to": "2027-05",
+    "saleHouseholds": 266,
+    "brand": null,
+    "builder": null,
+    "outlet": "예시일보",
+    "via": "예시 포털",
+    "date": "2026-11-09",
+    "url": "https://example.com/plan",
+    "late": false
+   },
+   "windowRule": "reported"
   },
   {
    "id": "seoul-90003",
@@ -145,10 +159,10 @@
    "rentalHouseholds": 300,
    "generalSupply": null,
    "window": {
-    "from": "2026-08",
-    "to": "2027-08"
+    "from": "2027-07",
+    "to": "2027-12"
    },
-   "windowBasis": "착공(2026-08) 뒤 0~1년",
+   "windowBasis": "알려진 계획: 2027년 하반기 분양(예시일보 2026-10-28 보도). 건설사 계획이라 늦어질 수 있습니다",
    "windowStatus": "estimated",
    "notices": [],
    "live": false,
@@ -158,7 +172,21 @@
      "url": "https://data.seoul.go.kr/dataList/OA-22856/F/1/datasetView.do"
     }
    ],
-   "asOf": "2026-06"
+   "asOf": "2026-06",
+   "plan": {
+    "label": "2027년 하반기",
+    "from": "2027-07",
+    "to": "2027-12",
+    "saleHouseholds": null,
+    "brand": "예시 캐슬",
+    "builder": "예시건설",
+    "outlet": "예시일보",
+    "via": null,
+    "date": "2026-10-28",
+    "url": "https://example.com/plan",
+    "late": false
+   },
+   "windowRule": "reported"
   },
   {
    "id": "seoul-90004",
@@ -484,7 +512,7 @@
     "from": "2025-06",
     "to": "2026-06"
    },
-   "windowBasis": "청약홈 공고가 이미 있었습니다(2026-04-14)",
+   "windowBasis": "2026년 4월에 분양했습니다(예시 서초K 아파트, 예시일보 2026-04-15 보도)",
    "windowStatus": "announced",
    "notices": [
     {
@@ -505,7 +533,15 @@
      "url": "https://data.seoul.go.kr/dataList/OA-22856/F/1/datasetView.do"
     }
    ],
-   "asOf": "2026-06"
+   "asOf": "2026-06",
+   "sold": {
+    "month": "2026-04",
+    "name": "예시 서초K 아파트",
+    "outlet": "예시일보",
+    "via": null,
+    "date": "2026-04-15",
+    "url": "https://example.com/sold"
+   }
   },
   {
    "id": "town-guri-galmae-station",
@@ -1837,6 +1873,7 @@
  "calendar": [
   {
    "date": "2026-11-10",
+   "noticeId": "2026000472-2026000472",
    "projectId": "town-guri-galmae-station",
    "block": "B-1",
    "label": "1순위",
@@ -1846,6 +1883,7 @@
   },
   {
    "date": "2026-11-11",
+   "noticeId": "2026000472-2026000472",
    "projectId": "town-guri-galmae-station",
    "block": "B-1",
    "label": "2순위",
@@ -1855,6 +1893,7 @@
   },
   {
    "date": "2026-11-16",
+   "noticeId": "sample-2026000001",
    "projectId": "seoul-90005",
    "block": null,
    "label": "특별공급",
@@ -1864,6 +1903,7 @@
   },
   {
    "date": "2026-11-17",
+   "noticeId": "sample-2026000001",
    "projectId": "seoul-90005",
    "block": null,
    "label": "1순위",
@@ -1873,6 +1913,7 @@
   },
   {
    "date": "2026-11-17",
+   "noticeId": "2026000472-2026000472",
    "projectId": "town-guri-galmae-station",
    "block": "B-1",
    "label": "당첨자 발표",
@@ -1882,6 +1923,7 @@
   },
   {
    "date": "2026-11-18",
+   "noticeId": "sample-2026000001",
    "projectId": "seoul-90005",
    "block": null,
    "label": "1순위",
@@ -1891,6 +1933,7 @@
   },
   {
    "date": "2026-11-19",
+   "noticeId": "sample-2026000001",
    "projectId": "seoul-90005",
    "block": null,
    "label": "2순위",
@@ -1900,6 +1943,7 @@
   },
   {
    "date": "2026-11-26",
+   "noticeId": "sample-2026000001",
    "projectId": "seoul-90005",
    "block": null,
    "label": "당첨자 발표",
@@ -1922,7 +1966,8 @@
     "url": "https://www.applyhome.co.kr/",
     "date": "2026-11-03",
     "local": false
-   }
+   },
+   "storyId": "3c081ec28a209a5c"
   },
   {
    "id": "de05b5965a7a1180",
@@ -1937,7 +1982,8 @@
     "url": "https://data.seoul.go.kr/dataList/OA-22856/F/1/datasetView.do",
     "date": null,
     "local": false
-   }
+   },
+   "storyId": "de05b5965a7a1180"
   },
   {
    "id": "51483531e6ba0e35",
@@ -1952,7 +1998,93 @@
     "url": "https://www.applyhome.co.kr/ai/aia/selectAPTLttotPblancDetail.do?houseManageNo=2026000472&pblancNo=2026000472",
     "date": "2026-10-30",
     "local": false
-   }
+   },
+   "storyId": "51483531e6ba0e35"
+  },
+  {
+   "id": "5da72fc482e78fe8",
+   "date": "2026-11-10",
+   "kind": "뉴스",
+   "projectId": "seoul-90002",
+   "block": null,
+   "title": "예시 기사: 동대문B 재개발 내년 5월 분양 추진",
+   "rental": false,
+   "source": {
+    "title": "예시일보",
+    "url": "https://example.com/news/1",
+    "date": "2026-11-10",
+    "local": false,
+    "provider": "naver"
+   },
+   "storyId": "5da72fc482e78fe8"
+  },
+  {
+   "id": "71a285082da58e6f",
+   "date": "2026-11-10",
+   "kind": "뉴스",
+   "projectId": "seoul-90002",
+   "block": null,
+   "title": "예시 기사: 동대문B 내년 5월 분양 추진…266가구",
+   "rental": false,
+   "source": {
+    "title": "예시경제",
+    "url": "https://example.com/news/2",
+    "date": "2026-11-10",
+    "local": false,
+    "provider": "naver"
+   },
+   "storyId": "5da72fc482e78fe8"
+  },
+  {
+   "id": "bc8d1790cbeb87cb",
+   "date": "2026-11-09",
+   "kind": "뉴스",
+   "projectId": "seoul-90002",
+   "block": null,
+   "title": "예시 기사: 내년 5월 분양 추진하는 동대문B 재개발",
+   "rental": false,
+   "source": {
+    "title": "example.com",
+    "url": "https://example.com/news/3",
+    "date": "2026-11-09",
+    "local": false,
+    "provider": "naver"
+   },
+   "storyId": "5da72fc482e78fe8"
+  },
+  {
+   "id": "97e0f2cf24de7448",
+   "date": "2026-11-09",
+   "kind": "뉴스",
+   "projectId": "town-hanam-gyosan",
+   "block": null,
+   "title": "예시 기사: 하남교산 도로 신설 계획을 알리는 두 줄이 넘을 만큼 긴 제목이 들어왔을 때 어떻게 보이는지 확인하는 기사",
+   "rental": false,
+   "source": {
+    "title": "예시신문",
+    "url": "https://example.com/news/4",
+    "date": "2026-11-09",
+    "local": false,
+    "provider": "naver"
+   },
+   "storyId": "97e0f2cf24de7448"
+  },
+  {
+   "id": "65e5dbf069985750",
+   "date": "2026-11-09",
+   "kind": "뉴스",
+   "projectId": "seoul-90001",
+   "block": null,
+   "title": "예시 기사: 성동A 관리처분 총회 열려",
+   "rental": false,
+   "source": {
+    "title": "예시경제",
+    "url": "https://example.com/news/5",
+    "date": "2026-11-09",
+    "local": false,
+    "provider": "naver"
+   },
+   "storyId": "65e5dbf069985750"
   },
   {
    "id": "6f2d4d6b77b757db",
@@ -1967,7 +2099,8 @@
     "url": "https://www.straightnews.co.kr/news/articleView.html?idxno=314854",
     "date": "2026-11-08",
     "local": false
-   }
+   },
+   "storyId": "6f2d4d6b77b757db"
   },
   {
    "id": "93b54c52fc43522d",
@@ -1982,7 +2115,8 @@
     "url": "https://www.applyhome.co.kr/",
     "date": "2026-11-03",
     "local": false
-   }
+   },
+   "storyId": "93b54c52fc43522d"
   },
   {
    "id": "349765f9fe9ff6b8",
@@ -1997,7 +2131,8 @@
     "url": "https://www.metroseoul.co.kr/article/20261103500089",
     "date": "2026-11-03",
     "local": false
-   }
+   },
+   "storyId": "349765f9fe9ff6b8"
   },
   {
    "id": "1a0057c8673521d8",
@@ -2012,7 +2147,8 @@
     "url": "https://www.tournews21.com/news/articleView.html?idxno=147323",
     "date": "2026-11-02",
     "local": false
-   }
+   },
+   "storyId": "1a0057c8673521d8"
   },
   {
    "id": "6e4f8ce03e155f71",
@@ -2027,7 +2163,8 @@
     "url": "https://www.applyhome.co.kr/ai/aia/selectAPTLttotPblancDetail.do?houseManageNo=2026000472&pblancNo=2026000472",
     "date": "2026-10-30",
     "local": false
-   }
+   },
+   "storyId": "6e4f8ce03e155f71"
   },
   {
    "id": "bfa00264f25442ae",
@@ -2042,7 +2179,8 @@
     "url": "https://www.metroseoul.co.kr/article/20261027500075",
     "date": "2026-10-27",
     "local": false
-   }
+   },
+   "storyId": "bfa00264f25442ae"
   },
   {
    "id": "779d3bc7ba022622",
@@ -2057,7 +2195,8 @@
     "url": "https://news.mtn.co.kr/article/2026102715442934162",
     "date": "2026-10-27",
     "local": false
-   }
+   },
+   "storyId": "779d3bc7ba022622"
   },
   {
    "id": "27bec400537bc8f5",
@@ -2072,7 +2211,8 @@
     "url": "https://www.newssunday.co.kr/news/view.php?no=254703",
     "date": "2026-10-15",
     "local": false
-   }
+   },
+   "storyId": "27bec400537bc8f5"
   },
   {
    "id": "e981b792ec695691",
@@ -2087,7 +2227,8 @@
     "url": "https://www.fnnews.com/news/202610021332429533",
     "date": "2026-10-05",
     "local": false
-   }
+   },
+   "storyId": "e981b792ec695691"
   },
   {
    "id": "10ce930aa2f234c3",
@@ -2102,7 +2243,8 @@
     "url": "https://m.go.seoul.co.kr/news/2026/08/12/20260812500136",
     "date": "2026-08-12",
     "local": false
-   }
+   },
+   "storyId": "10ce930aa2f234c3"
   },
   {
    "id": "61c1e8bdba2eec87",
@@ -2117,7 +2259,8 @@
     "url": "https://hangyo.com/mobile/article.html?no=108727",
     "date": "2026-08-04",
     "local": false
-   }
+   },
+   "storyId": "61c1e8bdba2eec87"
   },
   {
    "id": "2be1b8590a4c2a7e",
@@ -2132,7 +2275,8 @@
     "url": "https://m.go.seoul.co.kr/news/2026/07/24/20260724500252",
     "date": "2026-07-24",
     "local": false
-   }
+   },
+   "storyId": "2be1b8590a4c2a7e"
   },
   {
    "id": "5b672f605e80cfdc",
@@ -2147,7 +2291,8 @@
     "url": "https://www.ohmynews.com/NWS_Web/View/at_pg.aspx?CNTN_CD=A0003253568",
     "date": "2026-07-23",
     "local": false
-   }
+   },
+   "storyId": "5b672f605e80cfdc"
   },
   {
    "id": "6a6b912adee948bd",
@@ -2162,7 +2307,8 @@
     "url": "https://www.fnnews.com/news/202607091343262181",
     "date": "2026-07-09",
     "local": false
-   }
+   },
+   "storyId": "6a6b912adee948bd"
   },
   {
    "id": "c142e4d76624148c",
@@ -2177,7 +2323,8 @@
     "url": "https://www.hankyung.com/article/2026050694481",
     "date": "2026-05-06",
     "local": false
-   }
+   },
+   "storyId": "c142e4d76624148c"
   },
   {
    "id": "286b47f3b8df5ca6",
@@ -2192,7 +2339,8 @@
     "url": "https://www.g-enews.com/article/General-News/2026/04/2026042710544162568fbfc802b3_1",
     "date": "2026-04-27",
     "local": false
-   }
+   },
+   "storyId": "286b47f3b8df5ca6"
   },
   {
    "id": "d3a02f999de2e4f7",
@@ -2207,7 +2355,8 @@
     "url": "https://economist.co.kr/article/view/ecn202604230054",
     "date": "2026-04-23",
     "local": false
-   }
+   },
+   "storyId": "d3a02f999de2e4f7"
   },
   {
    "id": "17238d68a8937310",
@@ -2222,7 +2371,8 @@
     "url": "https://www.newsis.com/view/NISX20260422_0003601951",
     "date": "2026-04-22",
     "local": false
-   }
+   },
+   "storyId": "17238d68a8937310"
   },
   {
    "id": "6e1544d10d6c3811",
@@ -2237,7 +2387,8 @@
     "url": "https://www.applyhome.co.kr/",
     "date": "2026-04-14",
     "local": false
-   }
+   },
+   "storyId": "6e1544d10d6c3811"
   },
   {
    "id": "c8a53ccd68a894cd",
@@ -2252,7 +2403,8 @@
     "url": "http://m.hanamilbo.net/news/articleView.html?idxno=11888",
     "date": "2026-03-08",
     "local": true
-   }
+   },
+   "storyId": "c8a53ccd68a894cd"
   },
   {
    "id": "5069dd4bb4cde68d",
@@ -2267,7 +2419,8 @@
     "url": "http://m.hanamilbo.net/news/articleView.html?idxno=11888",
     "date": "2026-03-08",
     "local": true
-   }
+   },
+   "storyId": "5069dd4bb4cde68d"
   },
   {
    "id": "597c3ef2f8fa9367",
@@ -2282,7 +2435,8 @@
     "url": "https://www.hankyung.com/article/2026020697301",
     "date": "2026-02-06",
     "local": false
-   }
+   },
+   "storyId": "597c3ef2f8fa9367"
   },
   {
    "id": "1d2bc7c029a7be07",
@@ -2297,7 +2451,8 @@
     "url": "https://www.applyhome.co.kr/ai/aia/selectAPTLttotPblancDetail.do?houseManageNo=2025000647&pblancNo=2025000647",
     "date": "2025-12-29",
     "local": false
-   }
+   },
+   "storyId": "1d2bc7c029a7be07"
   },
   {
    "id": "80d276aebb5d0fad",
@@ -2312,7 +2467,8 @@
     "url": "https://www.applyhome.co.kr/ai/aia/selectAPTLttotPblancDetail.do?houseManageNo=2025000646&pblancNo=2025000646",
     "date": "2025-12-29",
     "local": false
-   }
+   },
+   "storyId": "80d276aebb5d0fad"
   },
   {
    "id": "b0c87cbc5ddbf786",
@@ -2327,7 +2483,8 @@
     "url": "https://www.newsis.com/view/NISX20251224_0003454066",
     "date": "2025-12-24",
     "local": false
-   }
+   },
+   "storyId": "b0c87cbc5ddbf786"
   },
   {
    "id": "3824ed60d666c726",
@@ -2342,7 +2499,8 @@
     "url": "http://m.hanamtimes.com/news/articleView.html?idxno=12557",
     "date": "2025-12-13",
     "local": true
-   }
+   },
+   "storyId": "3824ed60d666c726"
   },
   {
    "id": "ed7d64889c3922ac",
@@ -2357,7 +2515,8 @@
     "url": "http://m.hanamtimes.com/news/articleView.html?idxno=12557",
     "date": "2025-12-13",
     "local": true
-   }
+   },
+   "storyId": "ed7d64889c3922ac"
   },
   {
    "id": "9418c3ac9f10e0b7",
@@ -2372,7 +2531,8 @@
     "url": "http://m.hanamtimes.com/news/articleView.html?idxno=12557",
     "date": "2025-12-13",
     "local": true
-   }
+   },
+   "storyId": "9418c3ac9f10e0b7"
   },
   {
    "id": "73b672b7efda7979",
@@ -2387,7 +2547,8 @@
     "url": "http://m.hanamtimes.com/news/articleView.html?idxno=12557",
     "date": "2025-12-13",
     "local": true
-   }
+   },
+   "storyId": "73b672b7efda7979"
   },
   {
    "id": "d3f3ad8266517c21",
@@ -2402,7 +2563,8 @@
     "url": "https://www.heraldk.com/article/2025120416454851370",
     "date": "2025-12-04",
     "local": false
-   }
+   },
+   "storyId": "d3f3ad8266517c21"
   },
   {
    "id": "6c057a49e169df17",
@@ -2417,7 +2579,8 @@
     "url": "http://www.ctnews.co.kr/39834",
     "date": "2025-11-24",
     "local": true
-   }
+   },
+   "storyId": "6c057a49e169df17"
   },
   {
    "id": "8bdf088ba6e11221",
@@ -2432,7 +2595,8 @@
     "url": "https://www.hankyung.com/article/2025080530681",
     "date": "2025-08-05",
     "local": false
-   }
+   },
+   "storyId": "8bdf088ba6e11221"
   },
   {
    "id": "0176fd770da2cfe0",
@@ -2447,7 +2611,8 @@
     "url": "https://www.applyhome.co.kr/ai/aia/selectAPTLttotPblancDetail.do?houseManageNo=2025820012&pblancNo=2025820012",
     "date": "2025-07-29",
     "local": false
-   }
+   },
+   "storyId": "0176fd770da2cfe0"
   },
   {
    "id": "92b32b8f65185d84",
@@ -2462,7 +2627,8 @@
     "url": "https://mobile.newsis.com/view/NISX20250509_0003170095",
     "date": "2025-05-09",
     "local": false
-   }
+   },
+   "storyId": "92b32b8f65185d84"
   },
   {
    "id": "7f0c8ad410e05e68",
@@ -2477,7 +2643,8 @@
     "url": "https://news.mtn.co.kr/news-detail/2025050301112487749",
     "date": "2025-05-04",
     "local": false
-   }
+   },
+   "storyId": "7f0c8ad410e05e68"
   },
   {
    "id": "5de2817ffb3a4bf5",
@@ -2492,7 +2659,8 @@
     "url": "https://www.applyhome.co.kr/ai/aia/selectAPTLttotPblancDetail.do?houseManageNo=2025000093&pblancNo=2025000093",
     "date": "2025-03-31",
     "local": false
-   }
+   },
+   "storyId": "5de2817ffb3a4bf5"
   },
   {
    "id": "3d98e06c784988f1",
@@ -2507,7 +2675,8 @@
     "url": "https://www.newsis.com/view/NISX20250331_0003120514",
     "date": "2025-03-31",
     "local": false
-   }
+   },
+   "storyId": "3d98e06c784988f1"
   },
   {
    "id": "49aaf5e23e0c55c3",
@@ -2522,7 +2691,8 @@
     "url": "https://www.metroseoul.co.kr/article/20230920500364",
     "date": "2023-09-20",
     "local": false
-   }
+   },
+   "storyId": "49aaf5e23e0c55c3"
   },
   {
    "id": "9cab2f2207476f67",
@@ -2537,7 +2707,8 @@
     "url": "https://news.seoul.go.kr/welfare/archives/555616",
     "date": "2023-09-21",
     "local": false
-   }
+   },
+   "storyId": "9cab2f2207476f67"
   },
   {
    "id": "aae64a18cb1727ca",
@@ -2552,7 +2723,8 @@
     "url": "https://economist.co.kr/2021/12/28/realEstate/realEstateNormal/20211228190135672.html",
     "date": "2021-12-28",
     "local": false
-   }
+   },
+   "storyId": "aae64a18cb1727ca"
   },
   {
    "id": "eeaad8b4ce8e6b1e",
@@ -2567,7 +2739,8 @@
     "url": "https://biz.newdaily.co.kr/site/data/html/2021/11/17/2021111700054.html",
     "date": "2021-11-17",
     "local": false
-   }
+   },
+   "storyId": "eeaad8b4ce8e6b1e"
   }
  ],
  "changes": {
@@ -2667,7 +2840,7 @@
     "district": null,
     "summary": null,
     "conditions": "예시 공고입니다. 실제 신청 조건이 아닙니다.",
-    "winnerDate": "2027-06-30",
+    "winnerDate": "2026-12-09",
     "facts": [
      {
       "label": "보증금",
@@ -2730,14 +2903,21 @@
     "periods": [
      {
       "label": "인터넷",
-      "start": "2027-01-25",
-      "end": "2027-02-03",
-      "startTime": "10:00",
-      "endTime": "17:00"
+      "start": "2026-11-16",
+      "end": "2026-11-18"
      }
     ],
-    "start": "2027-01-25",
-    "end": "2027-02-03"
+    "start": "2026-11-16",
+    "end": "2026-11-18",
+    "depositCap": {
+     "share": 0.8,
+     "by": "서울시",
+     "source": {
+      "title": "예시 발표",
+      "url": "https://example.com/cap",
+      "date": "2026-11-02"
+     }
+    }
    },
    {
     "agency": "SH",
@@ -2766,17 +2946,17 @@
     "periods": [
      {
       "label": "1순위",
-      "start": "2027-02-15",
-      "end": "2027-02-16"
+      "start": "2026-11-23",
+      "end": "2026-11-24"
      },
      {
       "label": "2순위",
-      "start": "2027-02-18",
-      "end": "2027-02-18"
+      "start": "2026-11-26",
+      "end": "2026-11-26"
      }
     ],
-    "start": "2027-02-15",
-    "end": "2027-02-18"
+    "start": "2026-11-23",
+    "end": "2026-11-26"
    },
    {
     "agency": "SH",
@@ -2837,12 +3017,113 @@
     "periods": [
      {
       "label": "인터넷",
-      "start": "2027-02-08",
-      "end": "2027-02-10"
+      "start": "2026-11-17",
+      "end": "2026-11-19"
      }
     ],
-    "start": "2027-02-08",
-    "end": "2027-02-10"
+    "start": "2026-11-17",
+    "end": "2026-11-19"
+   },
+   {
+    "agency": "SH",
+    "region": "서울",
+    "district": null,
+    "summary": null,
+    "conditions": null,
+    "winnerDate": null,
+    "facts": [],
+    "complexes": [],
+    "url": "https://www.i-sh.co.kr/",
+    "sources": [],
+    "id": "sample-rent-5",
+    "name": "예시 청년안심주택",
+    "title": "예시 청년안심주택 입주자모집공고",
+    "type": "청년안심주택",
+    "tier": "folded",
+    "sizeOk": null,
+    "audience": [
+     "청년",
+     "신혼부부"
+    ],
+    "audienceText": null,
+    "households": 50,
+    "householdsText": "50호",
+    "noticeDate": "2026-11-05",
+    "periods": [
+     {
+      "label": "인터넷",
+      "start": "2026-11-16",
+      "end": "2026-11-20"
+     }
+    ],
+    "start": "2026-11-16",
+    "end": "2026-11-20"
+   },
+   {
+    "agency": "SH",
+    "region": "서울",
+    "district": null,
+    "summary": null,
+    "conditions": null,
+    "winnerDate": null,
+    "facts": [],
+    "complexes": [],
+    "url": "https://www.i-sh.co.kr/",
+    "sources": [],
+    "id": "sample-rent-6",
+    "name": "예시 신혼 매입임대",
+    "title": "예시 신혼 매입임대 입주자모집공고",
+    "type": "신혼 매입임대",
+    "tier": "folded",
+    "sizeOk": null,
+    "audience": [
+     "신혼부부"
+    ],
+    "audienceText": null,
+    "households": 50,
+    "householdsText": "50호",
+    "noticeDate": "2026-11-05",
+    "periods": [
+     {
+      "label": "인터넷",
+      "start": "2026-11-18",
+      "end": "2026-11-20"
+     }
+    ],
+    "start": "2026-11-18",
+    "end": "2026-11-20"
+   },
+   {
+    "agency": "SH",
+    "region": "서울",
+    "district": null,
+    "summary": null,
+    "conditions": null,
+    "winnerDate": null,
+    "facts": [],
+    "complexes": [],
+    "url": "https://www.i-sh.co.kr/",
+    "sources": [],
+    "id": "sample-rent-7",
+    "name": "예시 사회주택",
+    "title": "예시 사회주택 입주자모집공고",
+    "type": "사회주택",
+    "tier": "folded",
+    "sizeOk": null,
+    "audience": [],
+    "audienceText": null,
+    "households": 50,
+    "householdsText": "50호",
+    "noticeDate": "2026-11-05",
+    "periods": [
+     {
+      "label": "인터넷",
+      "start": "2026-11-09",
+      "end": "2026-11-18"
+     }
+    ],
+    "start": "2026-11-09",
+    "end": "2026-11-18"
    }
   ],
   "hanamBlocks": [
@@ -2983,6 +3264,357 @@
       "outlet": "시티뉴스"
      }
     ]
+   }
+  ]
+ },
+ "chances": {
+  "asOf": "2026-11-10",
+  "windowMonths": 12,
+  "stages": {
+   "착공": {
+    "hit": 12,
+    "total": 22,
+    "maxAgeMonths": 30
+   },
+   "이주": {
+    "hit": 8,
+    "total": 58,
+    "minAgeMonths": 12
+   },
+   "이주 1년 미만": {
+    "hit": 0,
+    "total": 23
+   },
+   "관리처분인가": {
+    "hit": 3,
+    "total": 31
+   },
+   "사업시행인가": {
+    "hit": 0,
+    "total": 129
+   }
+  }
+ },
+ "home": {
+  "news": [
+   {
+    "id": "de05b5965a7a1180",
+    "kind": "사업 진행",
+    "title": "단계 변경: 이주 → 착공",
+    "outlet": "서울시 정비사업 추진현황 (예시 데이터)",
+    "date": "2026-11-10",
+    "url": "https://data.seoul.go.kr/dataList/OA-22856/F/1/datasetView.do",
+    "projectId": "seoul-90003",
+    "projectName": "예시 송파C",
+    "facts": "송파구, 전체 2,100세대, 착공(2026년 6월 기준), 2027년 하반기 분양 계획(예시일보 보도)",
+    "receipt": null,
+    "similar": []
+   },
+   {
+    "id": "5da72fc482e78fe8",
+    "kind": "기사",
+    "title": "예시 기사: 동대문B 재개발 내년 5월 분양 추진",
+    "outlet": "예시일보",
+    "date": "2026-11-10",
+    "url": "https://example.com/news/1",
+    "projectId": "seoul-90002",
+    "projectName": "예시 동대문B",
+    "facts": "동대문구, 전체 980세대, 이주(2026년 6월 기준), 2027년 5월 분양 계획(예시일보 보도, 예시 포털 게재)",
+    "receipt": null,
+    "similar": [
+     {
+      "title": "예시 기사: 동대문B 내년 5월 분양 추진…266가구",
+      "outlet": "예시경제",
+      "date": "2026-11-10",
+      "url": "https://example.com/news/2"
+     },
+     {
+      "title": "예시 기사: 내년 5월 분양 추진하는 동대문B 재개발",
+      "outlet": "example.com",
+      "date": "2026-11-09",
+      "url": "https://example.com/news/3"
+     }
+    ]
+   },
+   {
+    "id": "97e0f2cf24de7448",
+    "kind": "기사",
+    "title": "예시 기사: 하남교산 도로 신설 계획을 알리는 두 줄이 넘을 만큼 긴 제목이 들어왔을 때 어떻게 보이는지 확인하는 기사",
+    "outlet": "예시신문",
+    "date": "2026-11-09",
+    "url": "https://example.com/news/4",
+    "projectId": "town-hanam-gyosan",
+    "projectName": "하남교산",
+    "facts": "하남시, 계획 36,697세대, 블록별 분양",
+    "receipt": null,
+    "similar": []
+   },
+   {
+    "id": "65e5dbf069985750",
+    "kind": "기사",
+    "title": "예시 기사: 성동A 관리처분 총회 열려",
+    "outlet": "예시경제",
+    "date": "2026-11-09",
+    "url": "https://example.com/news/5",
+    "projectId": "seoul-90001",
+    "projectName": "예시 성동A",
+    "facts": "성동구, 전체 1,200세대, 관리처분인가(2026년 6월 기준)",
+    "receipt": null,
+    "similar": []
+   },
+   {
+    "id": "93b54c52fc43522d",
+    "kind": "공고",
+    "title": "청약홈 공고: 예시 강동E 아파트 (예시 공고)",
+    "outlet": "청약홈",
+    "date": "2026-11-03",
+    "url": "https://www.applyhome.co.kr/",
+    "projectId": "seoul-90005",
+    "projectName": "예시 강동E",
+    "facts": "강동구, 전체 760세대, 착공(2026년 6월 기준)",
+    "receipt": {
+     "start": "2026-11-16",
+     "end": "2026-11-20"
+    },
+    "similar": []
+   }
+  ],
+  "price": [
+   {
+    "kind": "분양",
+    "noticeId": "sample-2026000001",
+    "projectId": "seoul-90005",
+    "name": "예시 강동E 아파트",
+    "area": 84,
+    "price": 139000,
+    "priceLabel": "분양가 최고",
+    "compare": 185000,
+    "diffRate": 0.249,
+    "official": null,
+    "basis": {
+     "scopeLabel": "예시동",
+     "complexes": 6,
+     "samples": 41,
+     "period": "2026-05~2026-10",
+     "confidence": "중",
+     "names": [
+      "예시 1단지",
+      "예시 2단지",
+      "예시 3단지",
+      "예시 4단지",
+      "예시 5단지"
+     ]
+    },
+    "audience": [
+     "신혼부부",
+     "청년",
+     "일반"
+    ],
+    "url": "https://www.applyhome.co.kr/"
+   },
+   {
+    "kind": "임대",
+    "noticeId": "sample-rent-1",
+    "projectId": null,
+    "name": "예시 단지 A, 예시 미리내집",
+    "area": 59,
+    "price": 42000,
+    "priceLabel": "보증금",
+    "compare": 52500,
+    "diffRate": 0.2,
+    "official": null,
+    "basis": {
+     "scopeLabel": "강서구",
+     "complexes": 3,
+     "samples": 24,
+     "period": "2026-05~2026-10",
+     "confidence": null,
+     "names": [
+      "예시 1단지",
+      "예시 2단지",
+      "예시 3단지"
+     ]
+    },
+    "audience": [
+     "신혼부부"
+    ],
+    "url": "https://www.i-sh.co.kr/"
+   },
+   {
+    "kind": "임대",
+    "noticeId": "sample-rent-1",
+    "projectId": null,
+    "name": "예시 단지 B, 예시 미리내집",
+    "area": 84,
+    "price": 61000,
+    "priceLabel": "보증금",
+    "compare": null,
+    "diffRate": null,
+    "official": {
+     "text": "주변 전세의 80% 이하",
+     "by": "서울시",
+     "url": "https://example.com/cap"
+    },
+    "basis": null,
+    "audience": [
+     "신혼부부"
+    ],
+    "url": "https://www.i-sh.co.kr/"
+   },
+   {
+    "kind": "분양",
+    "noticeId": "2026000472-2026000472",
+    "projectId": "town-guri-galmae-station",
+    "name": "구리갈매역세권 B-1블록 신안인스빌 디센트",
+    "area": 84,
+    "price": 78500,
+    "priceLabel": "분양가 최고",
+    "compare": 76000,
+    "diffRate": -0.033,
+    "official": null,
+    "basis": {
+     "scopeLabel": "갈매동",
+     "complexes": 5,
+     "samples": 33,
+     "period": "2026-05~2026-10",
+     "confidence": "상",
+     "names": [
+      "예시 1단지",
+      "예시 2단지",
+      "예시 3단지",
+      "예시 4단지",
+      "예시 5단지"
+     ]
+    },
+    "audience": [
+     "신혼부부",
+     "청년",
+     "일반"
+    ],
+    "url": "https://www.applyhome.co.kr/ai/aia/selectAPTLttotPblancDetail.do?houseManageNo=2026000472&pblancNo=2026000472"
+   }
+  ],
+  "priceSkipped": 5,
+  "priceLeft": [
+   {
+    "kind": "분양",
+    "noticeId": "sample-2026000002",
+    "name": "예시 비교 없는 아파트",
+    "reason": "low_confidence",
+    "audience": [
+     "신혼부부",
+     "청년",
+     "일반"
+    ]
+   },
+   {
+    "kind": "임대",
+    "noticeId": "sample-rent-4",
+    "name": "예시 청년 매입임대",
+    "reason": "monthly",
+    "audience": [
+     "청년"
+    ]
+   },
+   {
+    "kind": "임대",
+    "noticeId": "sample-rent-5",
+    "name": "예시 청년안심주택",
+    "reason": "no_price",
+    "audience": [
+     "청년",
+     "신혼부부"
+    ]
+   },
+   {
+    "kind": "임대",
+    "noticeId": "sample-rent-6",
+    "name": "예시 신혼 매입임대",
+    "reason": "no_price",
+    "audience": [
+     "신혼부부"
+    ]
+   },
+   {
+    "kind": "임대",
+    "noticeId": "sample-rent-2",
+    "name": "예시 장기전세",
+    "reason": "no_price",
+    "audience": [
+     "일반"
+    ]
+   }
+  ],
+  "rates": [
+   {
+    "noticeId": null,
+    "name": "예시 서초K 아파트",
+    "district": "서초구",
+    "announceDate": "2026-10-14",
+    "rate": 129.5,
+    "applicants": 10619,
+    "households": 82,
+    "shortfall": false,
+    "projectId": "seoul-90011",
+    "url": "https://www.applyhome.co.kr/",
+    "area": 84,
+    "price": 210000
+   },
+   {
+    "noticeId": null,
+    "name": "예시 지구 A2",
+    "district": "하남시",
+    "announceDate": "2026-10-02",
+    "rate": 77.84,
+    "applicants": 15568,
+    "households": 200,
+    "shortfall": false,
+    "projectId": "town-hanam-gyosan",
+    "url": "https://www.applyhome.co.kr/",
+    "area": 84,
+    "price": 71000
+   },
+   {
+    "noticeId": null,
+    "name": "예시 역세권 아파트",
+    "district": "중랑구",
+    "announceDate": "2026-09-18",
+    "rate": 19.85,
+    "applicants": 1985,
+    "households": 100,
+    "shortfall": false,
+    "projectId": null,
+    "url": "https://www.applyhome.co.kr/",
+    "area": 59,
+    "price": 98000
+   },
+   {
+    "noticeId": null,
+    "name": "예시 긴 이름을 가진 더 센트럴 파크 리버뷰 아파트",
+    "district": "영등포구",
+    "announceDate": "2026-09-11",
+    "rate": 10.75,
+    "applicants": 1075,
+    "households": 100,
+    "shortfall": false,
+    "projectId": null,
+    "url": "https://www.applyhome.co.kr/",
+    "area": 84,
+    "price": 152000
+   },
+   {
+    "noticeId": null,
+    "name": "예시 지구 AC4",
+    "district": "계양구",
+    "announceDate": "2026-10-21",
+    "rate": 0.78,
+    "applicants": 390,
+    "households": 500,
+    "shortfall": true,
+    "projectId": null,
+    "url": "https://www.applyhome.co.kr/",
+    "area": 84,
+    "price": 60000
    }
   ]
  }

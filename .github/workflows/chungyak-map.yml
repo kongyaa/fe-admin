@@ -62,9 +62,13 @@ jobs:
           # chungyak-alert.yml과 같은 설정: 러너에서 국토부 연결이 한꺼번에 실패하는 일을 줄인다(IPv4 먼저, 주소 자동 선택 끔)
           NODE_OPTIONS: --dns-result-order=ipv4first --no-network-family-autoselection
 
+      # 스크립트와 스타일 주소에 커밋을 붙인 복사본을 올린다(배포 직후 옛 파일과 새 파일이 섞이지 않게). 빠뜨린 주소가 있으면 실패한다
+      - name: Stamp asset versions
+        run: node scripts/stamp-site.js --from site --out dist-site --version "${GITHUB_SHA::7}"
+
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: scripts/chungyak-alert/site
+          path: scripts/chungyak-alert/dist-site
 
   deploy:
     needs: build

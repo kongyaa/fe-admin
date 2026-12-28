@@ -1,0 +1,43 @@
+# 서울 정비사업의 보도된 분양 계획(plans)과, 청약홈 공고 연결로는 못 찾았지만 이미 분양한 사업(sold). 직접 관리한다.
+# - 기사를 직접 읽고 거기 적힌 값만 넣는다. 확인하지 못한 값(일반분양 세대수, 시공사, 단지 이름)은 비워 둔다.
+# - project는 서울 사업 id('seoul-1146'), name은 서울시 자료의 사업 이름과 같아야 한다. 다르면 그 줄은 건너뛰고 로그에 센다.
+# - expected: 'YYYY-MM', 'YYYY-1분기'~'YYYY-4분기', 'YYYY-상반기', 'YYYY-하반기'
+# - source는 원문이나 원문을 그대로 실은 곳의 주소다. nate.com과 i-sh.co.kr 주소는 받지 않는다. asOf보다 6개월 넘게 오래된 계획 기사도 받지 않는다.
+# - via: 주소가 원문이 아니라 기사를 옮겨 실은 곳이면 그곳 이름. 화면에 '머니투데이 보도, 서플 게재'로 밝힌다.
+# - 날짜가 불확실하다고 본 곳(한남3, 신림2, 동선2)은 넣지 않았다.
+# - 형식이 틀리면 지도 빌드가 멈춘다(plans_yaml, plans_shape, plans_field, plans_source, plans_old, plans_duplicate). 편집 방법은 docs/MAP.md '보도된 분양 계획'.
+asOf: "2026-12-29"
+plans:
+  - { project: seoul-1319, name: 신반포27차, expected: "2027-1분기", builder: SK에코플랜트, source: &mt { outlet: 머니투데이, via: 서플, date: "2026-12-28", url: "https://supple.kr/news/cmy6a8n84yto0z2y9oxuiiaxv" } }
+  - { project: seoul-1149, name: 노량진7, expected: "2027-1분기", saleHouseholds: 75, builder: SK에코플랜트, source: *mt }
+  - { project: seoul-1783, name: 중계본동(백사마을), expected: "2027-2분기", builder: GS건설, source: *mt }
+  - project: seoul-1106
+    name: 제기4
+    expected: "2027-상반기"
+    brand: 힐스테이트 청량리엘클래시
+    source: { outlet: 한국경제, date: "2026-12-27", url: "https://www.hankyung.com/article/2026122741881" }
+  - { project: seoul-1146, name: 노량진4, expected: "2027-05", saleHouseholds: 266, builder: 현대건설, source: *mt }
+  - { project: seoul-1328, name: 마천4, expected: "2027-06", saleHouseholds: 286, brand: 디에이치 클라우드, builder: 현대건설, source: *mt }
+  - { project: seoul-1147, name: 노량진5, expected: "2027-07", saleHouseholds: 284, builder: 대우건설, source: *mt }
+  - { project: seoul-1503, name: 신당8, expected: "2027-08", builder: 포스코이앤씨, source: *mt }
+  - { project: seoul-1141, name: 흑석9, expected: "2027-10", brand: 디에이치 켄트로나인, builder: 현대건설, source: *mt }
+  - { project: seoul-1119, name: 이문4, expected: "2027-11", builder: 현대건설·롯데건설, source: *mt }
+  - { project: seoul-1272, name: 신월곡1, expected: "2027-하반기", builder: 롯데건설, source: *mt }
+  - { project: seoul-1288, name: 방배14, expected: "2027-하반기", builder: 롯데건설, source: *mt }
+sold:
+  # month는 기사에 적힌 1순위 접수일(용답동은 견본주택을 연 날)의 달
+  - project: seoul-1230
+    name: 용답동
+    month: "2023-12"
+    complex: 청계리버뷰자이
+    source: { outlet: 비즈워치, date: "2023-12-11", url: "https://news.bizwatch.co.kr/article/real_estate/2023/12/08/0030" }
+  - project: seoul-1879
+    name: 마포로3-3
+    month: "2023-12"
+    complex: 마포 푸르지오 어반피스
+    source: { outlet: 파이낸셜뉴스, date: "2023-12-06", url: "https://www.fnnews.com/news/202312060854478086" }
+  - project: seoul-1266
+    name: 보문5
+    month: "2023-09"
+    complex: 보문 센트럴 아이파크
+    source: { outlet: 스마트투데이, date: "2023-09-27", url: "https://www.smarttoday.co.kr/ko-kr/articles/35731" }

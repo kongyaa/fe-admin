@@ -10,24 +10,34 @@ import { blockSummary, publicBlockTotal, townBlocks } from './blocks.js';
 import { buildBriefs } from './briefs.js';
 import { buildCalendar, buildFeed, carriedStageItems, kstDateTime } from './feed.js';
 import {
-  BUCKETS, LIKELY_SOLD_STAGES, applyWindow, bucketOf, isBlockTown, onOrAfter,
+  BUCKETS, applyWindow, bucketOf, isBlockTown, onOrAfter,
 } from './expected-window.js';
+import { buildChances, chancesLine } from './chances.js';
+import { buildHomeNews } from './home-news.js';
+import {
+  buildHomeMarket, calendarRange, homeLine, memoFetch,
+} from './home-price.js';
 import { linkNotices } from './link-notices.js';
 import { loadNews, resolveNews } from './curated-news.js';
 import {
   NEWS_PUBLISH_DAYS, carryNews, collectNews, createNewsClient, newsTargets, resumeFrom,
 } from './news.js';
 import { TOWN_STAGES, loadNewtowns } from './newtowns.js';
+import {
+  applyPlan, loadPlans, plansLine, resolvePlans,
+} from './plans.js';
 import { DEFAULT_PREVIOUS_URL, buildChanges, loadPrevious } from './previous.js';
 import { collectRentals, rentalsLine, tapPrevious } from './rentals/index.js';
 import { loadRentals } from './rentals/rentals-yaml.js';
 import { DATASET_URL, SEOUL_STAGES, collectSeoul, parseSeoulWorkbook } from './seoul-redevelop.js';
+import { withStories } from './stories.js';
 
 // 분양 예정 지도의 projects.json을 만든다. 서울 자료가 실패하면 멈추고(이전 배포 유지),
 // 공고 연결은 실패해도 건너뛴다.
 
 export const DEFAULT_NEWTOWNS = fileURLToPath(new URL('../../data/newtowns.yaml', import.meta.url));
 export const DEFAULT_NEWS = fileURLToPath(new URL('../../data/news.yaml', import.meta.url));
+export const DEFAULT_PLANS = fileURLToPath(new URL('../../data/plans.yaml', import.meta.url));
 export const DEFAULT_RENTALS = fileURLToPath(new URL('../../data/rentals.yaml', import.meta.url));
 // 공고 연결은 최근 3년. 공공주택지구는 블록 공고 간격이 1년을 넘기도 해서(하남교산 A2 2025-03) 1년으로는 빠진다.
 // 서울 사업에 이어진 오래된 공고는 현재 단계 날짜 뒤의 공고일 때만 announced로 본다(markAnnounced).
@@ -193,6 +203,9 @@ async function collectNotices({ fetch, env, today, sleep }) {
   }
 }
 
+// 이 단계에서는 이어진 공고가 단계 날짜보다 이르더라도 그 사업의 공고로 본다(markAnnounced)
+const NOTICE_STAGES = ['이주', '착공', '일반분양'];
+
 // 단계·유형 값을 몰라 건너뛴 행이 이 비율을 넘으면 원자료 값이 바뀐 것으로 보고 멈춘다.
 export const MAX_VALUE_SKIP_RATIO = 0.05;
 
@@ -213,7 +226,7 @@ export function markAnnounced(project) {
   const notices = project.notices ?? [];
   if (project.region !== '서울' || project.live || notices.length === 0 || project.windowStatus === 'done') return project;
   const latest = notices.map((notice) => notice.announceDate).filter(Boolean).sort().at(-1);
-  const current = LIKELY_SOLD_STAGES.includes(project.stage)
+  const current = NOTICE_STAGES.includes(project.stage)
     || onOrAfter(latest, project.stageDates?.[project.stage]) === true;
   if (!current) return project;
   return {
@@ -260,6 +273,39 @@ function collectCuratedNews({ newsFile, loadNewsFile, towns, projects }) {
   };
 }
 
+// 보도된 분양 계획(data/plans.yaml)의 건수. shown은 지금 화면에 나가는 계획, unmatched는 서울 자료에서 못 찾은 줄
+function planStats(plans, resolved, projects) {
+  if (!plans) return { asOf: null, plans: 0, shown: 0, late: 0, sold: 0, unmatched: 0, skipped: 'plans_missing' };
+  const shown = projects.filter((project) => project.plan);
+  return {
+    asOf: plans.asOf,
+    plans: plans.plans.length,
+    shown: shown.length,
+    late: shown.filter((project) => project.plan.late).length,
+    sold: projects.filter((project) => project.sold).length,
+    unmatched: resolved.unmatched,
+    skipped: null,
+  };
+}
+
+// 새 홈의 소식. 실패하면 비운다(다른 자료는 그대로)
+function homeNews(feed, projects, today, seoulAsOf) {
+  try {
+    return { items: buildHomeNews(feed, projects, today, { seoulAsOf }), error: null };
+  } catch {
+    return { items: [], error: 'home_news_failed' };
+  }
+}
+
+// 같은 이야기 묶기. 실패하면 소식마다 따로 둔다
+function storied(feed, projects) {
+  try {
+    return withStories(feed, projects);
+  } catch {
+    return feed.map((entry) => ({ ...entry, storyId: entry.id }));
+  }
+}
+
 // 단계 소식의 출처: 서울 사업은 서울시 정비사업 자료, 공공주택지구는 날짜가 가장 늦은 지구 출처
 function stageSourceFor(seoul) {
   return (project) => {
@@ -285,6 +331,8 @@ export async function buildMap({
   newtownsFile = DEFAULT_NEWTOWNS,
   // 손으로 고른 기사 파일(data/news.yaml). news는 네이버 관련 소식 수집 함수(테스트에서 바꿔 끼운다)
   newsFile = DEFAULT_NEWS,
+  // 보도된 분양 계획(data/plans.yaml). 형식이 틀리면 멈춘다. 파일이 없으면 계획 없이 계속한다
+  plansFile = DEFAULT_PLANS,
   rentalsFile = DEFAULT_RENTALS,
   rentals = { sh: null, api: false },
   onRentTags = () => {},
@@ -294,9 +342,12 @@ export async function buildMap({
   loadNewsFile = loadNews,
   sleep,
   performance = buildPerformance,
+  homeMarket = buildHomeMarket,
   news = collectNews,
   config = null,
 } = {}) {
+  // 분양 성과와 홈이 같은 실거래·경쟁률을 두 번 받지 않게 응답을 함께 쓴다
+  const shared = memoFetch(fetch);
   const seoul = seoulFile
     ? parseSeoulWorkbook(readFile(seoulFile), { fileName: basename(seoulFile) })
     : await collectSeoul({ fetch, sleep });
@@ -304,6 +355,7 @@ export async function buildMap({
   const towns = loadTowns(newtownsFile);
   // 임대 상세(data/rentals.yaml)도 손으로 고치는 파일이라 형식 오류면 API 호출 전에 멈춘다. 파일이 없으면 상세 없이 계속한다
   const rentalDetails = loadRentals(rentalsFile);
+  const plans = loadPlans(plansFile);
 
   const notices = await collectNotices({ fetch, env, today, sleep });
   const base = [...seoul.projects, ...(towns?.projects ?? [])].map((project) => applyWindow(project, today));
@@ -311,7 +363,10 @@ export async function buildMap({
     ? { projects: base, linked: 0, checked: 0 }
     : linkNotices(base, notices.notices, today);
   // 내부 사업(계획·이력 출처가 남아 있음). 소식은 이것으로 만들고, 출력은 toPublic으로 줄인다.
+  // 보도된 분양 계획은 공고 연결 뒤에 붙인다(공고가 나온 사업의 계획은 거둔다)
+  const planned = resolvePlans(plans, linkedResult.projects);
   const staged = linkedResult.projects.map((project) => markAnnounced(nextBlockAfterLink(project, today)))
+    .map((project) => applyPlan(project, planned.byId.get(project.id), today))
     .map((project) => ({ ...withBlocks(project, today), bucket: bucketOf(project, today) }));
 
   // 손으로 고른 기사(data/news.yaml)는 형식 오류면 멈추므로 API 호출(분양 성과·관련 소식) 전에 읽는다
@@ -319,7 +374,7 @@ export async function buildMap({
     newsFile, loadNewsFile, towns, projects: staged,
   });
   const perf = await collectPerformance(staged, {
-    fetch, env, today, sleep, fullNotices: notices.notices, performance, config,
+    fetch: shared, env, today, sleep, fullNotices: notices.notices, performance, config,
   });
   const tap = tapPrevious({ fetch, readFile });
   const prev = await loadPrevious({
@@ -338,14 +393,14 @@ export async function buildMap({
   // 이전 배포를 못 읽으면 changes는 since: null, items: [](buildChanges), 이어 오던 단계 소식도 없다
   const changes = buildChanges(prev.data, internal);
   // 새 소식의 뉴스: news.yaml 기사(계속 둔다)와 네이버 관련 소식(internal의 news, 14일 안 기사만)
-  const feed = buildFeed({
+  const feed = storied(buildFeed({
     projects: internal,
     news: curated.items,
     changes: changes.items,
     carried: carriedStageItems(prev.data?.feed, internal, today),
     today,
     sourceFor: stageSourceFor(seoul),
-  });
+  }), internal);
   // 지역 브리핑(서울 구·추적 중인 지구). 내부 사업(계획·이력 출처, 관련 소식)과 손으로 고른 기사로 만든다
   const briefs = buildBriefs({
     projects: internal, watchlist: towns?.watchlist ?? [], curated: curated.items, today, seoulAsOf: seoul.asOf, newsSearched: newsResult.searched,
@@ -356,6 +411,16 @@ export async function buildMap({
     fetch, env, today, sleep, readFile, ...rentals, details: rentalDetails, previous: prev.data ? tap.read() : null, projects,
   });
   if (rental.tagNames) onRentTags(rental.tagNames);
+  // 새 홈의 시세 비교와 경쟁률은 맨 나중에 조회한다(블록 분양 성과와 임대 전세 비교가 시간과 호출을 먼저 쓴다)
+  const market = await homeMarket({
+    fetch: shared, key: decodeServiceKey(env.DATA_GO_KR_KEY) || null, today, sleep, projects: internal, notices: notices.notices, rentals: rental.rentals.notices, config,
+    competitionBlocked: perf.stats.errors.some((kind) => /^competition_http_40[13]$/.test(kind)),
+  });
+  const latest = homeNews(feed, internal, today, seoul.asOf);
+  const home = {
+    news: latest.items, price: market.price, priceSkipped: market.priceSkipped, priceLeft: market.priceLeft, rates: market.rates,
+  };
+  const homeStats = { ...market.stats, errors: [...market.stats.errors, ...(latest.error ? [latest.error] : [])] };
 
   return {
     generatedAt: generatedAtFor(now, today),
@@ -380,14 +445,19 @@ export async function buildMap({
         asOf: curated.asOf, count: curated.items.length, skipped: curated.skipped, unmatched: curated.unmatched,
       },
       previous: { skipped: prev.skipped },
+      plans: planStats(plans, planned, internal),
+      home: homeStats,
     },
     stages: { seoul: [...SEOUL_STAGES], town: [...TOWN_STAGES] },
     watchlist: towns?.watchlist ?? [],
-    calendar: buildCalendar(internal, today),
+    // 이번 주 월요일부터 싣는다(홈 달력이 이번 주를 월요일부터 보여 준다)
+    calendar: buildCalendar(internal, today, { from: calendarRange(today).from }),
     feed,
     changes,
     briefs,
     rentals: rental.rentals,
+    chances: buildChances(internal, today, notices),
+    home,
     projects,
   };
 }
@@ -431,17 +501,22 @@ export function summaryLines(data) {
   if (data.sources.news) lines.push(newsLine(data.sources.news));
   if (data.rentals) lines.push(rentalsLine(data.rentals));
   if (data.sources.performance) lines.push(performanceLine(data.sources.performance));
+  if (data.sources.plans) lines.push(plansLine(data.sources.plans));
+  if (data.home) {
+    lines.push(chancesLine(data.chances));
+    lines.push(homeLine(data.home, data.sources.home));
+  }
   return lines;
 }
 
 export function parseArgs(argv) {
   const args = {
     out: 'site/projects.json', seoulFile: null, newtownsFile: DEFAULT_NEWTOWNS, newsFile: DEFAULT_NEWS, previousFile: null,
-    rentalsFile: DEFAULT_RENTALS, shFile: null, noSh: false,
+    rentalsFile: DEFAULT_RENTALS, plansFile: DEFAULT_PLANS, shFile: null, noSh: false,
   };
   const keys = {
     '--out': 'out', '--seoul-file': 'seoulFile', '--newtowns': 'newtownsFile', '--news': 'newsFile', '--previous': 'previousFile',
-    '--rentals': 'rentalsFile', '--sh-file': 'shFile',
+    '--rentals': 'rentalsFile', '--plans': 'plansFile', '--sh-file': 'shFile',
   };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
@@ -490,6 +565,7 @@ export async function run({
       newtownsFile: args.newtownsFile,
       newsFile: args.newsFile,
       rentalsFile: args.rentalsFile,
+      plansFile: args.plansFile,
       rentals: { sh: shSource(args), api: true },
       onRentTags: (names) => {
         rentTags = names;

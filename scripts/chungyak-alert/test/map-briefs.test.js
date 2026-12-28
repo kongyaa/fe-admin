@@ -123,6 +123,10 @@ test('district brief: says nothing about articles unless Naver search ran for th
   const others = new Set(jungnang.filter((p) => p !== holder).map((p) => p.id));
   const carried = textOf(districtBrief('중랑구', stats, { today, newsSearched: others })).join('');
   assert.ok(others.size > 0 && !carried.includes('관련 소식') && !carried.includes('기사는 없습니다'));
+  // 기사가 있는 사업은 검색했어도 이웃 사업 하나를 못 했으면 '가장 최근'이라고 하지 않는다. 그 이웃이 검색 대상이 아니면 말해도 된다
+  const partial = new Set([holder.id]);
+  assert.ok(!textOf(districtBrief('중랑구', stats, { today, newsSearched: partial })).join('').includes('관련 소식'));
+  assert.ok(textOf(districtBrief('중랑구', stats, { today, newsSearched: partial, newsTargets: partial })).join('').includes('관련 소식'));
   // 모으지 않았으면 사업에 남은 기사가 있어도 쓰지 않는다
   assert.ok(!textOf(districtBrief('중랑구', stats, { today, newsSearched: null })).join('').includes('관련 소식'));
 });

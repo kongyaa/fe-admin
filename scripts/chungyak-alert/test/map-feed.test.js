@@ -188,8 +188,10 @@ test('buildCalendar: stage days and the winner date within 45 days, sorted', () 
     ['2026-11-17', '당첨자 발표', 'B-1', false],
   ]);
   assert.deepEqual(calendar[0], {
-    date: '2026-11-10', projectId: 'town-guri-galmae-station', block: 'B-1', label: '1순위', title: '구리갈매역세권 B-1블록 신안인스빌 디센트', rental: false, url: B1_URL,
+    date: '2026-11-10', noticeId: '2026000472-2026000472', projectId: 'town-guri-galmae-station', block: 'B-1', label: '1순위', title: '구리갈매역세권 B-1블록 신안인스빌 디센트', rental: false, url: B1_URL,
   });
+  // from을 주면 이번 주 월요일(11-09)부터 싣고, 끝나는 날은 그대로다
+  assert.equal(buildCalendar([galmae()], today, { from: '2026-11-09' })[0].date, '2026-11-09');
   // 특별공급(11-09)은 어제라 빠진다. 45일 창(오늘 포함)의 끝은 12-24
   assert.equal(buildCalendar([galmae()], '2026-11-09')[0].label, '특별공급');
   // 45일 창은 오늘 포함: 09-26이면 마지막 날이 11-09(특별공급만), 09-25면 11-08이라 하나도 없다
@@ -466,7 +468,9 @@ test('buildMap with real data files fills notices stages, calendar, feed, news, 
   assert.equal(notice.winnerDate, '2026-11-17');
   assert.deepEqual(notice.stages[0], { name: '특별공급', start: '2026-11-09', end: '2026-11-09' });
 
+  // 이번 주 월요일(11-09)부터
   assert.deepEqual(data.calendar.map((e) => [e.date, e.label, e.block, e.rental]), [
+    ['2026-11-09', '특별공급', 'B-1', false],
     ['2026-11-10', '1순위', 'B-1', false],
     ['2026-11-10', '접수', 'A-1', true],
     ['2026-11-11', '2순위', 'B-1', false],
@@ -512,7 +516,7 @@ test('buildMap with real data files fills notices stages, calendar, feed, news, 
   assert.ok(data.sources.curatedNews.count > 0);
   assert.equal(data.sources.previous.skipped, null);
   const [line] = summaryLines(data);
-  assert.match(line, / feed=\d+ calendar=6 changes=1 curated=\d+$/);
+  assert.match(line, / feed=\d+ calendar=7 changes=1 curated=\d+$/);
   assert.ok(!line.includes('http'));
 });
 
