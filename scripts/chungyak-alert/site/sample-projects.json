@@ -2691,12 +2691,14 @@
          "diffRate": 0.2,
          "scope": "district",
          "scopeLabel": "강서구",
-         "samples": 14,
+         "samples": 24,
          "complexes": [
           "예시 비교 1",
-          "예시 비교 2"
+          "예시 비교 2",
+          "예시 비교 3"
          ],
-         "period": "2026-05~2026-10"
+         "period": "2026-05~2026-10",
+         "maxAge": 15
         },
         "jeonseReason": null
        },
@@ -2729,7 +2731,9 @@
      {
       "label": "인터넷",
       "start": "2027-01-25",
-      "end": "2027-02-03"
+      "end": "2027-02-03",
+      "startTime": "10:00",
+      "endTime": "17:00"
      }
     ],
     "start": "2027-01-25",
@@ -2802,7 +2806,9 @@
     "noticeDate": "2026-11-09",
     "periods": [],
     "start": null,
-    "end": null
+    "end": null,
+    "carried": true,
+    "lastSeen": "2026-11-09"
    },
    {
     "agency": "SH",

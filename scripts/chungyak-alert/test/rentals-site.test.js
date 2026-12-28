@@ -44,7 +44,7 @@ test('#rent / #rent=<id>: parse, format, route, and old hashes keep their shape'
 
 test('cleanRentals: missing or wrong shapes give null; bad rows are dropped one by one', () => {
   for (const bad of [undefined, null, 'x', 5, []]) assert.equal(app.cleanRentals(bad), null);
-  assert.deepEqual(app.cleanRentals({}), { asOf: null, carried: false, sources: { sh: 'unknown', myhome: 'unknown' }, notices: [], hanam: [] });
+  assert.deepEqual(app.cleanRentals({}), { asOf: null, carried: false, sources: { sh: 'unknown', myhome: 'unknown' }, lhFailed: ['서울', '하남'], notices: [], hanam: [] });
   const r = app.cleanRentals({
     asOf: '2026-13-40', sources: 'x', hanamBlocks: [null, {}, { block: 'A20' }],
     notices: [null, 3, {}, { id: 'a' }, { id: 'a', name: '이름' }, { id: 'a', name: '같은 id' },
@@ -62,9 +62,11 @@ test('cleanRentals: missing or wrong shapes give null; bad rows are dropped one 
   assert.equal(app.rentStampText(null), 'SH·LH 공고는 이번에 확인하지 못했습니다');
 });
 
-test('periods: invalid dates and reversed ranges are dropped, missing end is one day, start/end is the fallback', () => {
+test('periods: invalid dates, reversed ranges and a missing end are dropped, start/end is the fallback', () => {
   assert.deepEqual(one({ periods: [P('a', '2027-02-30'), P('b', '2027-01-05', '2027-01-04'), P('c', '2027-01-08', 'x'), { start: '2027-01-07' }, P('d', '2027-01-03')] }).periods,
-    [{ label: 'd', start: '2027-01-03', end: '2027-01-03' }, { label: null, start: '2027-01-07', end: '2027-01-07' }]);
+    [{ label: 'd', start: '2027-01-03', end: '2027-01-03' }]);
+  // 마감을 모르는 기간을 하루짜리로 보여 주지 않는다
+  assert.deepEqual(one({ periods: [{ label: '접수', start: '2027-01-07', end: null }], start: '2027-01-07', end: null }).periods, []);
   assert.deepEqual(one({ periods: [], start: '2027-01-04', end: '2027-01-06' }).periods, [{ label: null, start: '2027-01-04', end: '2027-01-06' }]);
   assert.equal(app.isRealYmd('2028-02-29'), true);
   assert.equal(app.isRealYmd('2027-02-29'), false);
@@ -77,16 +79,44 @@ test('D-day and phase follow the KST date', () => {
   assert.equal(app.rentDday(n, app.kstYmd(new Date('2026-12-29T15:00:00Z'))), 'D-5');
   assert.equal(app.rentDday(n, '2027-01-03'), 'D-1');
   assert.equal(app.rentDday(n, '2027-01-04'), '마감 D-2');
-  assert.equal(app.rentDday(n, '2027-01-06'), '오늘 마감');
+  assert.equal(app.rentDday(n, '2027-01-06'), '오늘 마감, 시각은 공고문 확인');
   assert.equal(app.rentPhase(n, '2027-01-07').state, 'closed');
   assert.equal(app.rentDday(one({ periods: [] }), TODAY), '공고문 확인');
   // 순위별 접수: 1순위와 2순위 사이의 날은 다음 순위를 기다린다
   const ranks = one({ periods: [P('1순위', '2027-01-14', '2027-01-15'), P('2순위', '2027-01-18'), P('3·4순위', '2027-01-19')] });
   assert.deepEqual([app.rentWhen(ranks, TODAY), app.rentDday(ranks, TODAY)], ['1순위 1/14~1/15', 'D-16']);
   assert.deepEqual([app.rentPhase(ranks, '2027-01-16').state, app.rentWhen(ranks, '2027-01-16'), app.rentDday(ranks, '2027-01-16')], ['soon', '2순위 1/18', 'D-2']);
-  assert.deepEqual([app.rentWhen(ranks, '2027-01-19'), app.rentDday(ranks, '2027-01-19')], ['3·4순위 1/19', '오늘 마감']);
+  assert.deepEqual([app.rentWhen(ranks, '2027-01-19'), app.rentDday(ranks, '2027-01-19')], ['3·4순위 1/19', '오늘 마감, 시각은 공고문 확인']);
   // 겹치는 기간(인터넷·방문)은 늦은 마감으로
   assert.equal(app.rentDday(one({ periods: [P('방문', '2027-01-11', '2027-01-12'), P('인터넷', '2027-01-11', '2027-01-13')] }), '2027-01-12'), '마감 D-1');
+});
+
+test('times: the last day names the closing hour only when it is known and the same for every way to apply', () => {
+  const T = (p, startTime, endTime) => ({ ...p, startTime, endTime });
+  const last = (...periods) => app.rentDday(one({ periods }), '2027-01-06');
+  assert.equal(last(T(P('인터넷', '2027-01-04', '2027-01-06'), '10:00', '17:00')), '오늘 17시 마감');
+  assert.equal(last(T(P('인터넷', '2027-01-04', '2027-01-06'), null, '17:30')), '오늘 17시 30분 마감');
+  assert.equal(last(T(P('인터넷', '2027-01-04', '2027-01-06'), '10:00', '25:00')), '오늘 마감, 시각은 공고문 확인');
+  assert.equal(last(T(P('인터넷', '2027-01-04', '2027-01-06'), '10:00', '17:00'), T(P('방문', '2027-01-05', '2027-01-06'), '10:00', '17:00')), '오늘 17시 마감');
+  assert.equal(last(T(P('인터넷', '2027-01-04', '2027-01-06'), '10:00', '17:00'), T(P('방문', '2027-01-05', '2027-01-06'), '10:00', '16:00')), '오늘 마감, 시각은 공고문 확인');
+  assert.equal(last(T(P('인터넷', '2027-01-04', '2027-01-06'), '10:00', '17:00'), P('방문', '2027-01-05', '2027-01-06')), '오늘 마감, 시각은 공고문 확인');
+  assert.deepEqual(app.rentTile({ notices: [one()] }, '2027-01-06').items, ['미리내집 9차 오늘 마감']);
+  const text = (p, startTime, endTime) => app.rentPeriodText(one({ periods: [T(p, startTime, endTime)] }).periods[0]);
+  assert.equal(text(P(null, '2027-01-04', '2027-01-06'), '10:00', '17:00'), '1/4(월) 10시~1/6(수) 17시');
+  assert.equal(text(P(null, '2027-01-04', '2027-01-06')), '1/4(월)~1/6(수)');
+  assert.equal(text(P(null, '2027-01-18'), '10:00', '17:00'), '1/18(월) 10시~17시');
+  assert.equal(text(P(null, '2027-01-18'), '10:00'), '1/18(월) 10시부터');
+  assert.equal(text(P(null, '2027-01-18'), undefined, '17:00'), '1/18(월) 17시까지');
+});
+
+test('carried and corrected notices say so; old JSON without the fields does not', () => {
+  assert.deepEqual(app.rentWarnings(one()), []);
+  assert.deepEqual(app.rentWarnings(one({ carried: true, lastSeen: '2026-12-28' })), ['최근 SH 목록에서는 확인되지 않음(마지막 확인 12/28), 원문 확인']);
+  assert.deepEqual(app.rentWarnings(one({ carried: true, lastSeen: 'x' })), ['최근 SH 목록에서는 확인되지 않음, 원문 확인']);
+  assert.deepEqual(app.rentWarnings(one({ carried: 'yes', correction: 'x' })), []);
+  const correction = { title: '접수기간 변경 안내', url: 'https://e.com', date: '2026-12-24' };
+  assert.deepEqual(app.rentWarnings(one({ periods: [], correction })), ['정정·변경 공고(12/24)가 올라왔습니다. 바뀐 접수일은 원문을 확인하세요.']);
+  assert.deepEqual(app.rentWarnings(one({ correction: { title: 't' } })), ['정정·변경 공고의 접수일입니다. 원문을 확인하세요.']);
 });
 
 test('rentGroups: open, soon, unknown and folded, each in order; closed notices are gone', () => {
@@ -217,6 +247,15 @@ test('주변 전세 comparison: computed from the two amounts, no blank parts, r
   assert.equal(text(66000).text, '공고 보증금이 주변 전세 중간값 6억보다 10% 높음');
   assert.equal(text(59900).text, '공고 보증금이 주변 전세 중간값 6억과 비슷함');
   assert.equal(text(59900).basis, '');
+  // 준공연도 제한은 자료에 있을 때만 적는다
+  assert.equal(text(48000, { scopeLabel: '마곡동', maxAge: 15 }).basis, '마곡동 준공 15년 이내');
+  const caveat = (jeonse) => app.rentCaveat(one({ complexes: [{ name: 'x', units: [{ area: 59, deposit: 48360, jeonse }] }] }));
+  assert.equal(caveat({ ...j, maxAge: 15 }), '전월세 신고 자료의 전세 계약 중 준공 15년 이내 단지만 골라 계산했습니다. 층과 정확한 준공연도는 맞추지 않았고 공공임대 전세 계약이 섞일 수 있습니다.');
+  assert.equal(caveat(j), '전월세 신고 자료의 전세 계약으로 계산했습니다. 층·준공연도는 맞추지 않았고 공공임대 전세 계약이 섞일 수 있습니다.');
+  // 일부 주택형만 비교했으면 못 한 것을 밝히고, 보증금을 모르는 전세 공고는 그 이유를 적는다
+  assert.equal(cmp({ area: 59, deposit: 48360, jeonse: j }, { area: 51, deposit: 42666, jeonse: null, jeonseReason: '거래 부족' }).reason, '마곡 16단지 51㎡: 거래 부족');
+  assert.equal(cmp({ area: 59, deposit: null }).reason, '단지별 보증금을 확인하지 못해 비교하지 않았습니다');
+  assert.equal(app.rentCompare(one({ type: '행복주택', complexes: [{ name: 'x', units: [{ area: 59, deposit: null }] }] })).reason, null);
   for (const l of [text(66000), text(59900)]) assert.ok(!/\(\)|\[|null|undefined|NaN/.test(l.text + l.basis));
   assert.deepEqual(cmp({ area: 59, deposit: 48360, jeonse: null, jeonseReason: '거래 부족' }, { area: 84, deposit: 1, jeonse: null, jeonseReason: '거래 부족' }), { lines: [], reason: '거래 부족' });
   assert.deepEqual(cmp({ area: 59, deposit: 48360, jeonse: null }), { lines: [], reason: null });
@@ -238,8 +277,12 @@ test('stamp and 하남 text never claim more than what was checked', () => {
   assert.equal(stamp({ sh: ok, myhome: ok }), 'SH·LH 공고 12-29 기준');
   assert.equal(stamp({ sh: ok, myhome: { skipped: 'no_key' } }), 'SH 공고 12-29 기준, LH 공고는 이번에 확인하지 못했습니다');
   assert.equal(stamp({ sh: { skipped: 'sh_timeout', carried: 3 }, myhome: ok }), 'LH 공고 12-29 기준, SH 공고는 이번에 확인하지 못했습니다(지난 수집분을 보여 줍니다)');
+  // LH 는 지역마다 따로 확인한다
+  assert.equal(stamp({ sh: ok, myhome: { skipped: 'myhome_timeout', failed: ['서울'] } }), 'SH 공고 12-29 기준, LH 서울 공고는 이번에 확인하지 못했습니다');
+  const failed = (myhome) => app.cleanRentals({ sources: { myhome } }).lhFailed;
+  assert.deepEqual([failed(ok), failed({ skipped: 'x', failed: ['서울'] }), failed({ skipped: 'x' }), failed({ skipped: 'x', failed: 3 })], [[], ['서울'], ['서울', '하남'], ['서울', '하남']]);
   const t = (o) => app.rentHanamText({ total: 0, shown: 0, checked: true, towns: ['하남교산'], ...o });
-  assert.equal(t(), '지금 접수하는 하남 공고는 찾지 못했습니다. 하남교산에 임대로 계획된 블록입니다.');
+  assert.equal(t(), 'LH 공고 기준으로 지금 접수하는 하남 공고는 찾지 못했습니다. 하남교산에 임대로 계획된 블록입니다.');
   assert.match(t({ checked: false }), /확인하지 못해 .* 알 수 없습니다/);
   assert.equal(t({ total: 2, shown: 1, towns: [] }), '하남 공고 1건은 위 목록에 있습니다.');
   assert.match(t({ total: 2 }), /^고른 대상에 맞는 하남 공고가 없습니다\(전체 2건\)/);

@@ -690,7 +690,7 @@ button.watch-cell { cursor: pointer; text-align: left; font: inherit; }
 .ritem:focus-visible, .ritem[aria-pressed="true"]:focus-visible { outline: 2px solid var(--survey); outline-offset: 2px; }
 .ritem-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .ritem-name { font-size: 1.0625rem; min-width: 0; }
-.ritem-dday { color: var(--survey); white-space: nowrap; }
+.ritem-dday { flex: none; max-width: 55%; color: var(--survey); text-align: right; text-wrap: balance; }
 .ritem-dday.is-open { color: var(--green); }
 .ritem-who { font-size: .875rem; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .ritem-size { font-size: .8125rem; color: var(--zone-ink); }
