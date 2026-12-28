@@ -96,7 +96,8 @@ begin
 end
 $$;
 
--- 서버(소유자)와 docs/DB.md의 읽기 전용 역할만 쓴다. RLS를 켜고 정책을 두지 않아 다른 역할에는 한 행도 보이지 않는다.
+-- 서버(소유자)와 docs/DB.md의 읽기 전용 역할만 쓴다. RLS를 켜고 여기서는 정책을 두지 않아 다른 역할에는 한 행도 보이지 않는다.
+-- 읽기 전용 역할의 정책은 역할과 함께 손으로 만든다. 이 파일은 정책과 그 역할의 권한을 지우지 않는다.
 alter table chungyak.fetch_ledger enable row level security;
 alter table chungyak.trades enable row level security;
 revoke all on schema chungyak from public;

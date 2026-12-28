@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { AppError } from '../util.js';
 
 // Postgres(Supabase) 연결. 접속 주소가 없으면 아무것도 불러오지 않는다(docs/DB.md).
@@ -36,19 +37,21 @@ export function dbErrorKind(error) {
     return SQLSTATE_KINDS.find(([pattern]) => pattern.test(code))?.[1] ?? `db_sql_${code}`;
   }
   if (/TIMEOUT|TIMEDOUT/.test(code)) return 'db_timeout';
-  if (/CERT|SSL|TLS/.test(code)) return 'db_tls';
+  if (/CERT|SSL|TLS|VERIFY|INVALID_CA/.test(code)) return 'db_tls';
   return code ? 'db_connect' : 'db_unexpected';
 }
 
 // 이 종류면 연결 자체를 못 쓴다고 본다(나머지는 그 문장만의 문제)
-export const isConnectionKind = (kind) => ['db_connect', 'db_timeout', 'db_tls', 'db_auth', 'db_url'].includes(kind);
+export const isConnectionKind = (kind) => ['db_connect', 'db_timeout', 'db_tls', 'db_auth', 'db_url', 'db_port'].includes(kind);
 
 // 주소는 조각으로 나눠 넘긴다. 주소 뒤의 ?sslmode=disable 같은 값이나 PG* 환경변수가 TLS를 끄지 못하게 하기 위해서다.
 // 틀린 주소의 오류 문구에는 주소가 들어가므로 종류로 바꾼다.
+// 6543은 트랜잭션 풀러라 연결에 건 설정(시간 제한, 읽기 전용)이 문장마다 다른 서버 연결로 흩어진다. 세션 풀러(5432)만 받는다.
 export function parseDbUrl(value) {
   try {
     const url = new URL(value);
     if (!/^postgres(ql)?:$/.test(url.protocol) || !url.hostname || !url.username) throw new AppError('db_url');
+    if (url.port === '6543') throw new AppError('db_port');
     return {
       host: url.hostname,
       port: Number(url.port || 5432),
@@ -56,29 +59,57 @@ export function parseDbUrl(value) {
       password: decodeURIComponent(url.password),
       database: decodeURIComponent(url.pathname.slice(1)) || 'postgres',
     };
-  } catch {
-    throw new AppError('db_url');
+  } catch (error) {
+    throw error instanceof AppError ? error : new AppError('db_url');
   }
 }
 
-// postgres.js 연결. ssl: 'require'는 늘 암호화하되 인증서의 발급자는 확인하지 않는다(Supabase 풀러 인증서는 자체 발급자).
-export async function connectPostgres(url, options = {}) {
+// Supabase 데이터베이스 인증 기관(Supabase Root 2021 CA, 2031-04-26까지). 모든 프로젝트와 풀러가 같은 것을 쓴다.
+// 출처와 지문은 docs/DB.md. 파일을 못 읽으면 확인 없이 잇지 않고 db_tls로 끝난다.
+function readCa() {
+  try {
+    return readFileSync(new URL('./supabase-ca-2021.crt', import.meta.url), 'utf8');
+  } catch {
+    throw new AppError('db_tls');
+  }
+}
+
+/**
+ * postgres.js 연결 하나. 서버 인증서의 발급자와 호스트 이름을 확인한 뒤에만 비밀번호를 보낸다(확인하지 않는 길은 없다).
+ * reserve로 실제 연결 하나에 묶는다. 그냥 쓰면 끊겼을 때 드라이버가 몰래 다시 이어, 연결에 건 설정이 사라진 채로 계속된다.
+ * ca는 테스트에서 시험용 인증 기관을 넣는 자리다.
+ */
+export async function connectPostgres(url, { ca = readCa() } = {}) {
   const target = parseDbUrl(url);
   const { default: postgres } = await import('postgres');
+  let closed = false;
   const sql = postgres({
     ...target,
-    ssl: 'require',
+    ssl: { ca, rejectUnauthorized: true },
     max: 1,
     connect_timeout: CONNECT_TIMEOUT_S,
     prepare: false,
     fetch_types: false,
     onnotice: () => {},
-    ...options,
+    onclose: () => {
+      closed = true;
+    },
   });
+  let session;
+  try {
+    session = await sql.reserve();
+  } catch (error) {
+    await sql.end({ timeout: 0 }).catch(() => {});
+    throw error;
+  }
   return {
-    query: (text, params = []) => sql.unsafe(text, params, { simple: false }),
-    exec: (text) => sql.unsafe(text),
-    close: () => sql.end({ timeout: CLOSE_TIMEOUT_S }),
+    query: (text, params = []) => session.unsafe(text, params, { simple: false }),
+    exec: (text) => session.unsafe(text),
+    isClosed: () => closed,
+    close: async () => {
+      session.release();
+      await sql.end({ timeout: CLOSE_TIMEOUT_S });
+    },
   };
 }
 
@@ -91,29 +122,43 @@ function withTimeout(promise, ms) {
 }
 
 /**
- * 연결 하나를 연다(실제 접속은 첫 문장에서). connect는 { query(text, params) → 행 배열, exec(text), close() }를 주는 함수로,
+ * 연결을 연다(실제 접속은 첫 문장에서). connect는 { query(text, params) → 행 배열, exec(text), isClosed?(), close() }를 주는 함수로,
  * 테스트에서는 PGlite를 끼운다. 모든 오류는 AppError(종류)로 나온다. close는 예외를 내지 않는다.
+ * 쉬는 동안 끊긴 연결은 다음 문장에서 새로 잇고 설정도 다시 건다. 문장 도중에 끊기면 그 문장은 실패한다.
  */
 export function openDb({
   url, readOnly = false, connect = connectPostgres, callTimeoutMs = CALL_TIMEOUT_MS,
 }) {
   let ready = null;
-  let raw = null;
+  // 연결마다 첫 문장으로 건다. 시작 매개변수로 보내면 Supabase 풀러(Supavisor)가 알리지 않고 버려 읽기 전용도 시간 제한도 걸리지 않는다
+  // (github.com/supabase/supavisor/issues/1272). extra_float_digits 1은 double precision을 잃지 않는 표기(Postgres 12+ 기본값을 못 박음).
+  // 쓰기 연결에서는 읽기 전용 설정을 건드리지 않는다. Supabase가 디스크가 찼을 때 켜는 보호를 되돌리지 않기 위해서다.
+  const settings = `select set_config('statement_timeout', '${STATEMENT_TIMEOUT_MS}', false), set_config('extra_float_digits', '1', false)${
+    readOnly ? ", set_config('default_transaction_read_only', 'on', false)" : ''}`;
   const start = async () => {
-    raw = await connect(url);
-    // extra_float_digits 1: double precision을 잃지 않는 가장 짧은 표기로 받는다(Postgres 12+ 기본값을 못 박음)
-    await raw.query(
-      "select set_config('statement_timeout', $1::text, false), set_config('extra_float_digits', '1', false),"
-        + " set_config('default_transaction_read_only', $2::text, false)",
-      [String(STATEMENT_TIMEOUT_MS), readOnly ? 'on' : 'off'],
-    );
+    const raw = await connect(url);
+    try {
+      await raw.query(settings, []);
+    } catch (error) {
+      Promise.resolve(raw.close()).catch(() => {});
+      throw error;
+    }
     return raw;
+  };
+  const connection = async () => {
+    if (ready) {
+      const raw = await ready;
+      if (!raw.isClosed?.()) return raw;
+      Promise.resolve(raw.close()).catch(() => {});
+    }
+    ready = start();
+    return ready;
   };
   const call = async (run) => {
     try {
       return await withTimeout((async () => {
-        ready ??= start();
-        return run(await ready);
+        const raw = await connection();
+        return run(raw);
       })(), callTimeoutMs);
     } catch (error) {
       throw new AppError(dbErrorKind(error));
@@ -124,11 +169,11 @@ export function openDb({
     query: (text, params) => call((db) => db.query(text, params)),
     exec: (text) => call((db) => db.exec(text)),
     async close() {
-      if (!raw) return;
+      if (!ready) return;
       try {
-        await withTimeout(Promise.resolve(raw.close()), (CLOSE_TIMEOUT_S + 1) * 1000);
+        await withTimeout(ready.then((raw) => raw.close()), (CLOSE_TIMEOUT_S + 1) * 1000);
       } catch {
-        // 닫기 실패는 결과에 영향이 없다
+        // 잇지 못했거나 닫지 못해도 결과에는 영향이 없다
       }
     },
   };

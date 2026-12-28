@@ -9,7 +9,7 @@ import {
 } from '../src/pipeline/applyhome-competition.js';
 import {
   REASONS, attachPerformance, blockPerformance, buildPerformance, chooseCompetition, competitionMismatches, competitionMissingReason,
-  discountRate, loadConfig, marketPoint, monthsPeriod, performanceTargets, pickRepresentative, priceRows, restrictedReason,
+  discountRate, loadConfig, marketPoint, monthsPeriod, performanceTargets, pickRepresentative, priceRows, restrictedReason, tradeNeeds,
 } from '../src/pipeline/block-performance.js';
 import { createMolitClient } from '../src/sources/molit.js';
 import { buildMap, performanceLine, summaryLines } from '../src/pipeline/build-map.js';
@@ -733,7 +733,8 @@ test('buildMap gives the same map with and without the trade store; the second r
   const plain = await build();
   assert.deepEqual([plain.months, plain.lines], [26, []]);
   const pg = await freshDb();
-  const withStore = (extra = {}) => build({
+  const withStore = (extra = {}, options = {}) => build({
+    ...options,
     env: { DATA_GO_KR_KEY: 'k', ...WRITE_ENV },
     openStore: (options) => openTradeStore({ ...options, connect: connectTo(pg), now: () => now, ...extra }),
   });
@@ -744,6 +745,29 @@ test('buildMap gives the same map with and without the trade store; the second r
   const down = await withStore({ connect: async () => { throw Object.assign(new Error('x'), { code: 'ENOTFOUND' }); } });
   assert.deepEqual([down.months, down.lines], [26, ['db=down kind=db_connect hit=0 refreshed=26 stale=0 written=0']]);
   for (const run of [first, second, down]) assert.equal(JSON.stringify(run.data), JSON.stringify(plain.data));
+
+  // 다음 날 매매 API가 막히면 저장된 달로 같은 숫자를 내고, 그 사실이 시점과 sources.performance에 남는다
+  const later = await withStore({
+    now: () => new Date('2026-11-11T03:00:00Z'),
+  }, { fetch: async (url) => (kindOf(url) === 'trade' ? new Response(xml([]).replace('000', '30')) : cityFetch()(url)) });
+  const performance = later.data.sources.performance;
+  assert.deepEqual([performance.staleTrades, performance.errors], [{ months: 2, fetchedOn: '2026-11-10' }, ['molit_result_30']]);
+  const [stale, fresh] = [later, plain].map((run) => perfOf(run.data, 'town-hanam-gyosan', 'A2').market);
+  assert.deepEqual(stale.now, { ...fresh.now, staleTrades: { months: 2, fetchedOn: '2026-11-10' } });
+  assert.deepEqual(stale.atNotice, fresh.atNotice); // 오래된 달은 아직 다시 받을 때가 아니다
+});
+
+test('tradeNeeds lists the months a block will read and nothing for blocks without a comparison', () => {
+  const notice = {
+    name: '하남교산 A9블록', address: '경기도 하남시 천현동 일원', region: '경기', announceDate: '2026-10-01', houseSecd: '01',
+  };
+  const [need, ...rest] = tradeNeeds({ notice, history: null }, { config, today });
+  assert.equal(rest.length, 0);
+  assert.equal(need.code, '41450');
+  assert.deepEqual([...need.months].sort(), ['202604', '202605', '202606', '202607', '202608', '202609', '202610']);
+  assert.deepEqual(tradeNeeds({ notice: null, history: {} }, { config, today }), []);
+  assert.deepEqual(tradeNeeds({ notice: { ...notice, houseSecd: '10' }, history: null }, { config, today }), []);
+  assert.deepEqual(tradeNeeds({ notice: { ...notice, address: '모름', region: null }, history: null }, { config, today }), []);
 });
 
 test('buildMap keeps going when the competition API is not approved and a model lookup fails', async () => {

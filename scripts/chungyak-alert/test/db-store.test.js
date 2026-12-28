@@ -270,6 +270,69 @@ test('nothing is written before finish, and writing stops at the write budget', 
   assert.equal(store.line(), 'db=ok hit=0 refreshed=4 stale=0 written=2 unsaved=2');
 });
 
+test('refreshes start from the month tried longest ago, so a short budget reaches every month and a failing one cannot block', async () => {
+  const pg = await freshDb();
+  const calls = [];
+  let clockMs = 0;
+  let broken = null;
+  const fetch = molitFetch(({ kind, ym }) => {
+    clockMs += 100;
+    return kind === 'sale' && ym === broken ? new Response('<r><resultCode>30</resultCode></r>') : [itemXml()];
+  }, calls);
+  const months = ['202611', '202610', '202609'];
+  const needs = [{ code: '41450', months: months.slice(0, 2) }, { code: '41310', months }, { code: '41450', months }];
+  const run = async (iso) => {
+    calls.length = 0;
+    const store = storeOn(pg, { now: at(iso), clock: () => clockMs, refreshBudgetMs: 400 });
+    const sale = store.wrapSale(saleClient(fetch));
+    const presale = store.wrapPresale(presaleClient(fetch));
+    await store.refreshOldest(needs);
+    const refreshed = [...calls];
+    for (const { code } of needs) {
+      await sale.getTrades(code, months);
+      await presale.getTrades(code, months);
+    }
+    await store.finish();
+    return { refreshed, all: [...calls], stale: store.staleSummary() };
+  };
+  // 저장된 것이 없으면 미리 받지 않고 쓰는 순서대로 받는다
+  const fill = await run('2026-11-10T01:00:00Z');
+  assert.deepEqual([fill.refreshed.length, fill.all.length, fill.stale], [0, 12, null]);
+  broken = '202609';
+  const days = ['11', '12', '13'];
+  const seen = [];
+  for (const day of days) {
+    const { refreshed, all, stale } = await run(`2026-11-${day}T01:00:00Z`);
+    assert.equal(refreshed.length, 4, day);
+    assert.deepEqual(all, refreshed, day); // 예산을 다 쓴 뒤에는 저장된 값만 쓴다
+    assert.equal(stale.fetchedOn, '2026-11-10', day);
+    seen.push(...refreshed);
+  }
+  // 12달을 네 달씩 사흘이면 한 번씩 돌아간다. 늘 실패하는 달도 한 번만 차례를 쓴다.
+  assert.equal(new Set(seen).size, 12);
+});
+
+test('stale months are reported per calculation, also when the month was already in memory', async () => {
+  const pg = await freshDb();
+  let broken = false;
+  const fetch = molitFetch(() => (broken ? new Response('<r><resultCode>30</resultCode></r>') : [itemXml()]));
+  await runOnce(pg, { fetch, months: ['202608'], now: '2026-10-01T03:00:00Z' });
+  await runOnce(pg, { fetch, months: ['202609'], now: '2026-11-05T03:00:00Z' });
+  broken = true;
+  const store = storeOn(pg, { now: at(NOW) });
+  const sale = store.wrapSale(saleClient(fetch));
+  const used = async (months) => {
+    const stop = store.watchStale();
+    await sale.getTrades('41450', months);
+    return stop();
+  };
+  assert.deepEqual(await used(['202609']), { months: 1, fetchedOn: '2026-11-05' });
+  assert.deepEqual(await used(['202609', '202608']), { months: 2, fetchedOn: '2026-10-01' });
+  assert.deepEqual(await used([]), null);
+  await store.finish();
+  assert.deepEqual([store.staleSummary(), store.apiErrors()], [{ months: 2, fetchedOn: '2026-10-01' }, ['molit_result_30']]);
+});
+
 // --- DB 오류 ---------------------------------------------------------------------
 
 const SECRET = /db\.invalid|s3cret|writer|reader|select|insert|망월동/;
@@ -336,7 +399,7 @@ test('a DB that reads too slowly is turned off; what it already returned is stil
 test('driver errors become kinds without their text', () => {
   const kinds = {
     ECONNRESET: 'db_connect', EPIPE: 'db_connect', ENOTFOUND: 'db_connect', ETIMEDOUT: 'db_timeout', '57014': 'db_timeout', '57P01': 'db_connect',
-    53300: 'db_connect', 53100: 'db_full', 42501: 'db_permission', SELF_SIGNED_CERT_IN_CHAIN: 'db_tls', XX000: 'db_sql_XX000',
+    53300: 'db_connect', 53100: 'db_full', 42501: 'db_permission', SELF_SIGNED_CERT_IN_CHAIN: 'db_tls', UNABLE_TO_VERIFY_LEAF_SIGNATURE: 'db_tls', ERR_TLS_CERT_ALTNAME_INVALID: 'db_tls', XX000: 'db_sql_XX000',
   };
   for (const [code, kind] of Object.entries(kinds)) assert.equal(dbErrorKind(driverError(code)), kind, code);
   assert.equal(dbErrorKind(new Error('postgresql://writer:s3cret-pw@db.invalid')), 'db_unexpected');
@@ -351,12 +414,27 @@ test('dbConfig prefers the writer, and a malformed address is only db_url', asyn
   assert.deepEqual(parseDbUrl('postgresql://a.ref:p%40w@h.example:5432/postgres?sslmode=disable'), {
     host: 'h.example', port: 5432, user: 'a.ref', password: 'p@w', database: 'postgres',
   });
+  // 트랜잭션 풀러는 받지 않는다
+  assert.throws(() => parseDbUrl('postgresql://a.ref:p@h.example:6543/postgres'), { kind: 'db_port' });
   for (const bad of ['', 'nope', 'https://a:b@h/x', 'postgresql://h/x', 'postgresql://a:%zz@h/x']) {
     assert.throws(() => parseDbUrl(bad), { kind: 'db_url', message: 'db_url' }, bad);
   }
   const db = openDb({ url: 'postgresql://a:%zz@db.invalid/x' });
   await assert.rejects(db.query('select 1'), { kind: 'db_url' });
   await db.close();
+});
+
+test('the writer leaves the platform read-only protection on; only saving stops', async () => {
+  const pg = await freshDb();
+  const months = ['202609'];
+  await runOnce(pg, { fetch: molitFetch(() => [itemXml()]), months });
+  // Supabase가 디스크가 찼을 때 켜는 설정
+  await pg.exec('set default_transaction_read_only = on');
+  const calls = [];
+  const run = await runOnce(pg, { fetch: molitFetch(() => [itemXml({ jibun: 'new' })]), months, now: '2026-11-11T03:00:00Z', calls });
+  assert.equal(run.line, 'db=ok hit=0 refreshed=2 stale=0 written=0 unsaved=2 write_error=db_read_only');
+  assert.equal(calls.some((text) => text.includes('read_only')), false);
+  assert.equal((await pg.query('select count(*)::int as n from chungyak.trades where jibun = $1', ['new'])).rows[0].n, 0);
 });
 
 // --- 동시 쓰기 --------------------------------------------------------------------
@@ -435,7 +513,11 @@ test('the read-only role from docs/DB.md can read but not write, and a read-only
   const doc = readFileSync(new URL('../docs/DB.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   const sql = /```sql\n(create role chungyak_ro[\s\S]*?)```/.exec(doc)[1];
   assert.match(sql, /<비밀번호>/);
+  assert.doesNotMatch(sql, /bypassrls/);
   await pg.exec(sql);
+  // 마이그레이션을 다시 돌려도 권한과 정책이 남는다
+  assert.equal(await migrate({ env: WRITE_ENV, connect: connectTo(pg), log: () => {} }), 0);
+  assert.equal((await pg.query("select rolbypassrls as bypass from pg_roles where rolname = 'chungyak_ro'")).rows[0].bypass, false);
   await pg.exec('set role chungyak_ro');
 
   const calls = [];

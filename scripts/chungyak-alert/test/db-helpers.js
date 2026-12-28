@@ -24,7 +24,10 @@ export const connectTo = (pg, { calls = [], fail = () => null } = {}) => async (
       guard(text);
       return pg.exec(text);
     },
-    close: async () => {},
+    // PGlite는 세션이 하나라 연결을 닫을 때 저장 계층이 건 설정을 되돌린다
+    close: async () => {
+      await pg.exec('reset statement_timeout; reset default_transaction_read_only');
+    },
   };
 };
 

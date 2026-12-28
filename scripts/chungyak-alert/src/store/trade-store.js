@@ -9,6 +9,7 @@ import {
 // - 매매는 실패하면 throw, 분양권은 { rows, ok }.
 // - 저장된 달이 오래됐으면 다시 받고, 못 받으면 저장된 값을 쓴다(stale). 저장된 값이 없으면 API의 실패를 그대로 낸다.
 // - DB 읽기가 한 번 실패하면 이번 실행은 DB를 끄고 API로만 돈다. 어떤 DB 오류도 밖으로 나가지 않는다.
+// - 저장된 값으로 버틴 달은 watchStale로 어느 계산에 쓰였는지까지 알린다(출력의 staleTrades).
 // - 쓰기는 모아 두었다가 finish에서 한다. 분양권 조회기의 시간 예산은 벽시계라 중간에 쓰면 저장 시간이 예산을 깎는다.
 
 export const REFRESH_BUDGET_MS = 60000;
@@ -20,7 +21,8 @@ const scopeOf = (lawdCode, dealYm) => `${lawdCode}-${dealYm}`;
 
 async function loadMonths(db, kind, lawdCode, months) {
   const rows = await db.query(
-    `select l.scope, (extract(epoch from l.fetched_at) * 1000)::float8 as fetched_ms, l.row_count, l.parser_version,
+    `select l.scope, (extract(epoch from l.fetched_at) * 1000)::float8 as fetched_ms,
+       (extract(epoch from l.last_attempt_at) * 1000)::float8 as attempt_ms, l.row_count, l.parser_version,
        coalesce(l.empty_days, 0) as empty_days, l.empty_on,
        coalesce((
          select json_agg(json_build_array(${selectColumns(kind)}) order by t.seq) from chungyak.trades t
@@ -39,6 +41,7 @@ async function loadMonths(db, kind, lawdCode, months) {
       // 한 번도 성공하지 못했거나 장부와 행 수가 다르면 저장된 값이 없는 것으로 본다
       value: row.fetched_ms === null || trades.length !== row.row_count ? null : {
         rows: trades, fetchedOn: kstToday(new Date(row.fetched_ms)), parserVersion: row.parser_version, emptyDays: row.empty_days,
+        attemptMs: Math.max(row.fetched_ms, row.attempt_ms ?? 0),
       },
     });
   }
@@ -65,6 +68,10 @@ export function createTradeStore({
   let refreshSpent = 0;
   let readSpent = 0;
   let finished = null;
+  // 오래된 저장 값을 쓴 달(종류:scope → 받은 날). all은 이번 실행 전체, watching은 지금 지켜보는 계산 하나
+  const stale = { all: new Map(), watching: null };
+  const readers = {};
+  const summary = (used) => (used.size ? { months: used.size, fetchedOn: [...used.values()].sort()[0] } : null);
 
   const note = (kind, scope, error, empty = {}) => notes.set(`${kind}:${scope}`, {
     kind, scope, at_ms: now().getTime(), error, empty_days: empty.days ?? null, empty_on: empty.on ?? null,
@@ -73,6 +80,16 @@ export function createTradeStore({
   function wrap(kind, fetchMonth) {
     const { parserVersion } = KINDS[kind];
     const months = new Map();
+    const fresh = (scope, value) => isFresh(value, {
+      kind, scope, today: kstToday(now()), parserVersion,
+    });
+    // 저장된 값으로 버틴다
+    const keep = (scope, entry) => {
+      counts.stale += 1;
+      entry.staleOn = entry.stored.value.fetchedOn;
+      stale.all.set(`${kind}:${scope}`, entry.staleOn);
+      return entry.stored.value.rows;
+    };
 
     async function load(lawdCode, dealYms) {
       const wanted = [...new Set(dealYms)].filter((ym) => !months.has(scopeOf(lawdCode, ym)));
@@ -82,7 +99,7 @@ export function createTradeStore({
         const found = await loadMonths(db, kind, lawdCode, wanted);
         for (const ym of wanted) {
           const scope = scopeOf(lawdCode, ym);
-          months.set(scope, { stored: found.get(scope) ?? null, rows: null });
+          months.set(scope, { stored: found.get(scope) ?? null, rows: null, staleOn: null });
         }
       } catch (error) {
         down = safeError(error);
@@ -92,8 +109,9 @@ export function createTradeStore({
     }
 
     // 받은 달을 저장 목록에 넣고 이번 실행에서 쓸 행을 고른다
-    function accept(lawdCode, dealYm, rows, stored, startedAt) {
+    function accept(lawdCode, dealYm, rows, entry, startedAt) {
       const scope = scopeOf(lawdCode, dealYm);
+      const { stored } = entry;
       let empty = { days: 0, on: null };
       if (rows.length === 0) {
         const today = kstToday(now());
@@ -101,9 +119,8 @@ export function createTradeStore({
         empty = { days: stored?.emptyOn === today ? before : before + 1, on: today };
         if (stored?.value?.rows.length > 0 && empty.days < EMPTY_CONFIRM_DAYS) {
           extra.empty += 1;
-          counts.stale += 1;
           note(kind, scope, 'empty_response', empty);
-          return stored.value.rows;
+          return keep(scope, entry);
         }
       }
       counts.refreshed += 1;
@@ -113,41 +130,42 @@ export function createTradeStore({
       return rows;
     }
 
-    async function month(lawdCode, dealYm) {
-      const scope = scopeOf(lawdCode, dealYm);
-      if (!months.has(scope)) months.set(scope, { stored: null, rows: null });
-      const entry = months.get(scope);
-      if (entry.rows) return entry.rows;
+    async function resolve(lawdCode, dealYm, scope, entry) {
       const value = entry.stored?.value ?? null;
-      if (value && isFresh(value, {
-        kind, scope, today: kstToday(now()), parserVersion,
-      })) {
+      if (value && fresh(scope, value)) {
         counts.hit += 1;
-        entry.rows = value.rows;
-        return entry.rows;
+        return value.rows;
       }
-      if (value && refreshSpent >= refreshBudgetMs) {
-        counts.stale += 1;
-        entry.rows = value.rows;
-        return entry.rows;
-      }
+      if (value && refreshSpent >= refreshBudgetMs) return keep(scope, entry);
       const startedAt = now().getTime();
       const started = clock();
       try {
-        entry.rows = accept(lawdCode, dealYm, await fetchMonth(lawdCode, dealYm), entry.stored, startedAt);
+        return accept(lawdCode, dealYm, await fetchMonth(lawdCode, dealYm), entry, startedAt);
       } catch (error) {
         const reason = safeError(error);
         apiErrors.add(reason);
         note(kind, scope, reason);
         if (!value) throw error;
-        counts.stale += 1;
-        entry.rows = value.rows;
+        return keep(scope, entry);
       } finally {
         if (value) refreshSpent += clock() - started;
       }
+    }
+
+    async function month(lawdCode, dealYm) {
+      const scope = scopeOf(lawdCode, dealYm);
+      if (!months.has(scope)) months.set(scope, { stored: null, rows: null, staleOn: null });
+      const entry = months.get(scope);
+      entry.rows ??= await resolve(lawdCode, dealYm, scope, entry);
+      if (entry.staleOn) stale.watching?.set(`${kind}:${scope}`, entry.staleOn);
       return entry.rows;
     }
 
+    // 다시 받을 때가 된 저장된 달
+    const due = () => [...months].flatMap(([scope, entry]) => (!entry.rows && entry.stored?.value && !fresh(scope, entry.stored.value)
+      ? [{ key: `${kind}:${scope}`, attemptMs: entry.stored.value.attemptMs, refresh: () => month(...scope.split('-')) }] : []));
+
+    readers[kind] = { load, due };
     return async (lawdCode, dealYms) => {
       await load(lawdCode, dealYms);
       const rows = [];
@@ -231,6 +249,34 @@ export function createTradeStore({
         },
       };
     },
+    /**
+     * 이번 실행이 쓸 달(needs: [{ code, months }])을 미리 읽고, 다시 받을 때가 된 달을 마지막 시도가 오래된 순서로 받는다.
+     * 쓰는 순서대로 받으면 예산이 늘 같은 곳에서 떨어져 뒤쪽 달은 영영 옛 값으로 남는다. 시도한 시각으로 줄을 세우므로
+     * 계속 실패하는 달이 앞을 막지도 않는다. 예외를 내지 않는다.
+     */
+    async refreshOldest(needs) {
+      const byCode = new Map();
+      for (const { code, months } of needs) byCode.set(code, new Set([...(byCode.get(code) ?? []), ...months]));
+      for (const reader of Object.values(readers)) for (const [code, months] of byCode) await reader.load(code, [...months]);
+      const queue = Object.values(readers).flatMap((reader) => reader.due())
+        .sort((a, b) => a.attemptMs - b.attemptMs || a.key.localeCompare(b.key));
+      for (const item of queue) {
+        if (refreshSpent >= refreshBudgetMs) return;
+        await item.refresh();
+      }
+    },
+    // 지금부터 쓰는 오래된 저장 값을 지켜본다. 돌려준 함수를 부르면 멈추고 { months, fetchedOn(가장 오래된 받은 날) } 또는 null을 준다.
+    watchStale() {
+      const used = new Map();
+      stale.watching = used;
+      return () => {
+        if (stale.watching === used) stale.watching = null;
+        return summary(used);
+      };
+    },
+    // 이번 실행 전체의 오래된 저장 값과, 그렇게 가려졌을 수 있는 API 실패 종류
+    staleSummary: () => summary(stale.all),
+    apiErrors: () => [...apiErrors],
     // 모아 둔 달을 저장하고 연결을 닫는다. 예외를 내지 않는다.
     finish() {
       finished ??= (async () => {
