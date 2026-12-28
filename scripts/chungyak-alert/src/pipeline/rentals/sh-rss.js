@@ -2,8 +2,13 @@ import {
   AppError, addDays, fetchWithRetry, kstToday, normalizeDate, safeHttpUrl,
 } from '../../util.js';
 import {
-  EXCLUDED, audienceOf, baseTitle, classifyRental, isCorrection, shDisplayName,
+  EXCLUDED, audienceOf, classifyRental, correctionKind, matchesTitle, shDisplayName,
 } from './classify.js';
+import { BULLET, dateRanges, readPeriods } from './sh-periods.js';
+import { decodeEntities, htmlLines, squash } from './sh-text.js';
+
+export { dateRanges, mergePeriods, parsePeriods, periodLabel, readPeriods } from './sh-periods.js';
+export { decodeEntities, htmlLines } from './sh-text.js';
 
 // SH(서울주택도시개발공사) '공고 및 공지' 공식 RSS에서 임대 모집공고를 읽는다. 최신 글 약 29건만 온다.
 // 실행마다 한 번만 받고(재시도 없음), 공고문 PDF·첨부는 열지 않는다.
@@ -15,6 +20,10 @@ export const MAX_AUDIENCE_TEXT = 160;
 // 접수 기간을 읽지 못한 공고를 보여 주는 기간(공고일부터)
 export const NO_PERIOD_DAYS = 45;
 export const SCREENING_FACT = '서류심사 대상 발표';
+// 끝이 '마감 시까지'처럼 적혀 시작일만 아는 공고의 항목(접수 기간으로는 싣지 않는다)
+export const OPEN_START_FACT = '접수 시작';
+// 공고일보다 이만큼 앞서 끝나거나 1년 넘게 뒤에 시작하는 접수 기간은 연도를 잘못 적은 것으로 본다
+const MAX_DAYS_BEFORE_NOTICE = 30;
 
 // 받은 바이트를 글자로. 원자료는 EUC-KR이다. 선언이 UTF-8이면 그대로 읽는다.
 export function decodeFeed(bytes) {
@@ -41,41 +50,6 @@ export async function fetchShFeed({ fetch, url = SH_RSS_URL, sleep }) {
   }
 }
 
-const NAMED = {
-  nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", middot: '·', ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’',
-  rarr: '→', ndash: '–', mdash: '—', hellip: '…', bull: '•', sim: '~', tilde: '~',
-};
-
-export function decodeEntities(value) {
-  return String(value ?? '').replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]{2,8}));/gi, (whole, hex, dec, name) => {
-    if (name) return NAMED[name.toLowerCase()] ?? whole;
-    const code = hex ? parseInt(hex, 16) : Number(dec);
-    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
-  });
-}
-
-// 편집기가 낱말마다 넣은 빈칸을 줄인다: '2027. 1. 14.( 목 )' → '2027. 1. 14.(목)', '1 순위' → '1순위', '486 호' → '486호'
-function tidy(value) {
-  return value
-    .replace(/[\s\u00a0]+/g, ' ')
-    .replace(/([([])\s+/g, '$1')
-    .replace(/\s+([)\],.:])/g, '$1')
-    .replace(/(\d)\s+(?=호|세대|순위|시|분|년|월|일|㎡)/g, '$1')
-    .trim();
-}
-
-// 본문 HTML → 줄 목록. 표의 짧은 칸은 한 줄로 잇는다('접수기간' 칸과 날짜 칸).
-export function htmlLines(html) {
-  return decodeEntities(String(html ?? '')
-    .replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<t([dh])\b[^>]*>([\s\S]*?)<\/t\1>/gi, (cell, _tag, inner) => (
-      inner.replace(/<[^>]+>/g, '').trim().length < 200 ? ` ${inner.replace(/<br\s*\/?>|<\/(p|div|li)>/gi, ' ')} ` : cell
-    ))
-    .replace(/<br\s*\/?>|<\/(p|div|li|tr|h\d)>/gi, '\n')
-    .replace(/<[^>]+>/g, ''))
-    .split('\n').map(tidy).filter(Boolean);
-}
-
 const readTag = (xml, name) => {
   const match = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(xml);
   if (!match) return '';
@@ -83,119 +57,16 @@ const readTag = (xml, name) => {
   return cdata ? cdata[1] : decodeEntities(match[1]);
 };
 
-const iso = (year, month, day) => normalizeDate(`${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
-
-const DATE_TOKEN = /(?<![\d.:])(?:(\d{4}|[2-3]\d)\s*[.년/-]\s*(\d{1,2})\s*[.월/-]\s*(\d{1,2})(?![\d:])|(\d{1,2})\s*[.월/]\s*(\d{1,2})(?![\d:]))/g;
-const RANGE_GAP = /^[^~∼～]*[~∼～]\s*$/;
-
-/**
- * 한 줄의 날짜들. 연도가 없는 날짜(1. 20.)는 앞 날짜와 '~'로 이어질 때만 읽고 앞 날짜의 연도를 쓴다(달이 앞서면 다음 해).
- * 반환 [{ start, end, index, after }]. 하루짜리는 start와 end가 같다. single은 '~'로 이어진 끝 날짜가 없었다는 뜻이다.
- */
-export function dateRanges(line) {
-  const tokens = [...line.matchAll(DATE_TOKEN)].map((match) => ({
-    index: match.index,
-    after: match.index + match[0].length,
-    year: match[1] ? Number(match[1].length === 2 ? `20${match[1]}` : match[1]) : null,
-    month: Number(match[2] ?? match[4]),
-    day: Number(match[3] ?? match[5]),
-  }));
-  const ranges = [];
-  for (let i = 0; i < tokens.length; i += 1) {
-    const from = tokens[i];
-    // '~' 뒤의 날짜가 여기까지 왔으면 시작일이 없거나 잘못된 기간의 끝이다
-    if (/[~∼～]\s*$/.test(line.slice(0, from.index))) continue;
-    const start = from.year ? iso(from.year, from.month, from.day) : null;
-    if (!start) continue;
-    const to = tokens[i + 1];
-    let end = null;
-    if (to && RANGE_GAP.test(line.slice(from.after, to.index))) {
-      end = iso(to.year ?? (to.month < from.month ? from.year + 1 : from.year), to.month, to.day);
-      i += 1;
-      if (!end || end < start) continue;
-    }
-    ranges.push({
-      start, end: end ?? start, single: !end, index: from.index, after: end ? to.after : from.after,
-    });
-  }
-  return ranges;
-}
-
-const squash = (value) => String(value ?? '').replace(/\s+/g, '');
-const RECEIPT_SECTION = /접수|청약신청|청약일정|청약기간|신청기간|신청일|모집기간/;
-const RECEIPT_LABEL = /접수|청약|신청|순위|모집기간/;
-// 접수가 아닌 일정(서류제출·계약·입주·발표 등)과 자격·기준일 문장
-const OTHER_SCHEDULE = /서류|계약|입주(?!자|대기자|신청)|발표|결과|심사|문의|납부|열람|게시|선정|공고일|기준|자격|대상|수정|변경|확인|유효/;
-const NOTE = /^[※*→☞]/;
-const DASH = /^[-–]/;
-const BULLET = /^[■□▣◆◇▶▷●◎○◦ㅇ•·\-–※*→☞\s]+/;
+// 날짜 줄의 이름 길이 상한
 const MAX_LABEL = 50;
-
-// 접수 이름: 순위(3·4순위) > 인터넷·방문 > 접수
-export function periodLabel(value) {
-  const text = squash(value);
-  const rank = /(\d(?:[·ㆍ,~]\d)*)순위/.exec(text);
-  if (rank) return `${rank[1].replace(/[ㆍ,]/g, '·')}순위`;
-  const supply = /특별공급|우선공급|일반공급/.exec(text);
-  if (supply) return supply[0];
-  const ways = [/인터넷|온라인|모바일/.test(text) && '인터넷', /방문|현장/.test(text) && '방문', /우편/.test(text) && '우편'].filter(Boolean);
-  return ways.length ? ways.join('·') : '접수';
-}
-
-// 본문 줄에서 접수 기간만 읽는다. 서류제출·계약·입주·발표 날짜는 줄 이름과 앞 항목 이름으로 거른다. 못 읽으면 빈 배열.
-export function parsePeriods(lines) {
-  let section = null;
-  const found = [];
-  for (const line of lines) {
-    if (NOTE.test(line)) continue;
-    const ranges = dateRanges(line);
-    const text = line.replace(BULLET, '');
-    const label = ranges.length ? line.slice(0, ranges[0].index).replace(BULLET, '') : text;
-    const name = squash(label);
-    const receipt = !OTHER_SCHEDULE.test(name) && RECEIPT_SECTION.test(name);
-    const heading = !DASH.test(line) && name.length <= MAX_LABEL && (receipt || OTHER_SCHEDULE.test(name));
-    if (ranges.length === 0) {
-      if (heading) section = { receipt, label };
-      // 새 큰 항목이 시작되면 앞 접수 항목은 끝난다
-      else if (/^[■□▣◆▶▷●]/.test(line)) section = null;
-      continue;
-    }
-    if (/^[■□▣◆▶▷●]/.test(line)) section = { receipt, label };
-    if (name.length > MAX_LABEL || OTHER_SCHEDULE.test(name)) continue;
-    if (!RECEIPT_LABEL.test(name) && !(section?.receipt && (name === '' || periodLabel(name) !== '접수' || /^\[|기간|일시|일정/.test(name)))) continue;
-    let current = periodLabel(name) !== '접수' ? periodLabel(name) : periodLabel(name === '' ? section?.label : name);
-    ranges.forEach((range, i) => {
-      const between = i > 0 ? line.slice(ranges[i - 1].after, range.index) : '';
-      if (i > 0 && OTHER_SCHEDULE.test(squash(between))) return;
-      if (i > 0 && periodLabel(between) !== '접수') current = periodLabel(between);
-      const rest = line.slice(range.after);
-      if (range.single && /^[^~∼～\d]{0,8}(이후|부터|까지|예정)/.test(squash(rest))) return;
-      found.push({ label: current, start: range.start, end: range.end });
-    });
-  }
-  return mergePeriods(found);
-}
-
-// 같은 기간은 이름을 합친다(인터넷·방문). 날짜순.
-export function mergePeriods(periods) {
-  const merged = [];
-  for (const period of periods) {
-    const same = merged.find((item) => item.start === period.start && item.end === period.end);
-    if (!same) merged.push({ ...period });
-    else if (same.label === '접수') same.label = period.label;
-    else if (period.label !== '접수' && !same.label.split('·').includes(period.label) && same.label !== period.label) {
-      same.label = `${same.label}·${period.label}`;
-    }
-  }
-  return merged.sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end));
-}
+const NOTE = /^[※*→☞]/;
 
 // 이름이 pattern인 줄의 첫 날짜
 function labelledDate(lines, matches) {
   for (const line of lines) {
     if (NOTE.test(line)) continue;
     const range = dateRanges(line)[0];
-    if (!range) continue;
+    if (!range?.start) continue;
     const name = squash(line.slice(0, range.index).replace(BULLET, ''));
     if (name.length <= MAX_LABEL && matches(name)) return range.start;
   }
@@ -205,7 +76,7 @@ function labelledDate(lines, matches) {
 function noticeDateOf({ title, lines, pubDate }) {
   const labelled = labelledDate(lines, (name) => /^(입주자)?모집공고일:?$/.test(name));
   if (labelled) return labelled;
-  const inTitle = dateRanges(String(title))[0];
+  const inTitle = dateRanges(String(title)).find((range) => range.start);
   if (inTitle) return inTitle.start;
   const time = Date.parse(pubDate);
   return Number.isNaN(time) ? null : kstToday(new Date(time));
@@ -267,12 +138,32 @@ export function parseFeed(xml) {
   return items;
 }
 
+// 공고일과 견줘 연도가 맞지 않는 기간
+const misdated = (period, noticeDate) => Boolean(noticeDate)
+  && (period.end < addDays(noticeDate, -MAX_DAYS_BEFORE_NOTICE) || period.start > addDays(noticeDate, 365));
+
+const factsOf = (screening, openStart) => [
+  ...(openStart ? [{ label: OPEN_START_FACT, value: openStart }] : []),
+  ...(screening ? [{ label: SCREENING_FACT, value: screening }] : []),
+];
+
+// 글 하나의 공고일과 접수 기간. 확실하지 않으면 periods는 빈 배열
+function readSchedule(item) {
+  const lines = htmlLines(item.html);
+  const noticeDate = noticeDateOf({ title: item.title, lines, pubDate: item.pubDate });
+  const { periods, openStart } = readPeriods(lines);
+  return {
+    lines, noticeDate, openStart, periods: periods.some((period) => misdated(period, noticeDate)) ? [] : periods,
+  };
+}
+
 // 글 하나 → 공고. 분류가 excluded면 null.
 export function shNotice(item) {
   const { tier, type } = classifyRental({ title: item.title });
   if (tier === EXCLUDED) return null;
-  const lines = htmlLines(item.html);
-  const periods = parsePeriods(lines);
+  const {
+    lines, noticeDate, periods, openStart,
+  } = readSchedule(item);
   const audienceText = audienceTextOf(lines);
   const screening = labelledDate(lines, (name) => /서류심사대상자발표|서류심사발표/.test(name));
   return {
@@ -288,12 +179,12 @@ export function shNotice(item) {
     audience: audienceOf({ title: item.title, text: audienceText, type }),
     audienceText,
     ...householdsOf(lines),
-    noticeDate: noticeDateOf({ title: item.title, lines, pubDate: item.pubDate }),
+    noticeDate,
     periods,
     ...overall(periods),
     winnerDate: labelledDate(lines, (name) => /발표/.test(name) && /당첨|대상자|최종/.test(name) && !/서류|심사/.test(name)),
     summary: null,
-    facts: screening ? [{ label: SCREENING_FACT, value: screening }] : [],
+    facts: factsOf(screening, openStart),
     conditions: null,
     complexes: [],
     url: noticeUrl(item.link),
@@ -301,12 +192,14 @@ export function shNotice(item) {
   };
 }
 
-// 아직 보여 줄 공고인지: 접수가 오늘 이후까지이거나, 기간을 모르면 공고일이 45일 안
+// 아직 보여 줄 공고인지: 접수가 오늘 이후까지이거나, 기간을 모르면 공고일(정정된 공고는 정정 글의 날짜)이 45일 안
 export function isOpen(notice, today) {
   if (notice.end) return notice.end >= today;
-  return Boolean(notice.noticeDate) && notice.noticeDate >= addDays(today, -NO_PERIOD_DAYS);
+  const since = [notice.noticeDate, notice.correction?.date].filter(Boolean).sort().at(-1);
+  return Boolean(since) && since >= addDays(today, -NO_PERIOD_DAYS);
 }
 
+const isTime = (value) => typeof value === 'string' && /^([01]\d|2[0-4]):[0-5]\d$/.test(value);
 const isoDate = (value) => (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? normalizeDate(value) : null);
 const textOrNull = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null);
 
@@ -323,10 +216,18 @@ export function carriedNotice(old) {
   const periods = (Array.isArray(old.periods) ? old.periods : []).flatMap((period) => {
     const start = isoDate(period?.start);
     const end = isoDate(period?.end);
-    return start && end && start <= end ? [{ label: textOrNull(period.label) ?? '접수', start, end }] : [];
+    return start && end && start <= end ? [{
+      label: textOrNull(period.label) ?? '접수',
+      start,
+      end,
+      ...(isTime(period.startTime) ? { startTime: period.startTime } : {}),
+      ...(isTime(period.endTime) ? { endTime: period.endTime } : {}),
+    }] : [];
   });
   const audienceText = textOrNull(old.audienceText);
-  const screening = (Array.isArray(old.facts) ? old.facts : []).find((fact) => fact?.label === SCREENING_FACT && isoDate(fact.value));
+  const factDate = (label) => (Array.isArray(old.facts) ? old.facts : []).find((fact) => fact?.label === label && isoDate(fact.value))?.value;
+  const correction = textOrNull(old.correction?.title) && isoDate(old.correction.date)
+    ? { title: textOrNull(old.correction.title), url: safeHttpUrl(old.correction.url), date: old.correction.date } : null;
   return {
     id,
     agency: 'SH',
@@ -346,40 +247,120 @@ export function carriedNotice(old) {
     ...overall(periods),
     winnerDate: isoDate(old.winnerDate),
     summary: null,
-    facts: screening ? [{ label: SCREENING_FACT, value: screening.value }] : [],
+    facts: factsOf(factDate(SCREENING_FACT), factDate(OPEN_START_FACT)),
     conditions: null,
     complexes: [],
     url: safeHttpUrl(old.url),
     sources: [],
+    ...(correction ? { correction } : {}),
+    ...(/^sh-\d{1,12}$/.test(old.replaces) ? { replaces: old.replaces } : {}),
   };
 }
 
-const seqOf = (notice) => Number(notice.id.slice(3));
-const newerFirst = (a, b) => String(b.noticeDate ?? '').localeCompare(String(a.noticeDate ?? '')) || seqOf(b) - seqOf(a);
+// 정정·변경 글이 가리키는 공고의 접수 기간을 지운다. 바뀐 일정은 새 글에서 확인하게 하고 주소도 새 글로 바꾼다
+const withoutPeriods = (notice, correction) => ({
+  ...notice,
+  periods: [],
+  start: null,
+  end: null,
+  facts: notice.facts.filter((fact) => fact.label !== OPEN_START_FACT),
+  url: correction.url ?? notice.url,
+  correction,
+});
 
-// 정정공고가 있으면 같은 이름(baseTitle)의 앞선 공고를 뺀다
-export function dropCorrected(notices) {
-  const sorted = [...notices].sort(newerFirst);
-  return notices.filter((notice) => !sorted.slice(0, sorted.indexOf(notice))
-    .some((newer) => isCorrection(newer.title) && baseTitle(newer.title) === baseTitle(notice.title)));
+const labelsOf = (periods) => new Set(periods.flatMap((period) => period.label.replace(/순위$/, '').split('·')));
+
+// 정정 안내의 기간이 앞 공고의 접수 이름을 모두 담는지. '방문접수 기간 변경'만 적은 글로 인터넷 기간까지 바꾸지 않는다
+function covers(periods, before) {
+  const labels = labelsOf(periods);
+  return periods.length > 0 && before.length > 0 && (labels.has('접수') || [...labelsOf(before)].every((label) => labels.has(label)));
+}
+
+const timeOf = (item) => Date.parse(item.pubDate) || 0;
+const olderFirst = (a, b) => timeOf(a) - timeOf(b) || Number(a.seq) - Number(b.seq);
+
+/**
+ * 정정·변경·연기·취소 글을 앞 공고에 반영한다. entries는 [{ notice, order }](order는 items에서의 자리, RSS에 없는 공고는 -1), items는 오래된 글부터.
+ * - 취소: 앞 공고를 뺀다(취소 글은 분류에서 이미 빠진다).
+ * - 접수 기간을 확실히 읽은 정정공고: 그 글이 앞 공고를 대신한다(replaces). 안내 글이면 앞 공고의 기간만 바꾼다.
+ * - 읽지 못했으면 앞 공고의 기간을 지우고 새 글로 잇는다(correction).
+ */
+function applyCorrections(entries, items) {
+  let current = entries;
+  items.forEach((item, order) => {
+    const kind = correctionKind(item.title);
+    if (!kind) return;
+    const id = `sh-${item.seq}`;
+    const before = current.filter((entry) => entry.order < order && entry.notice.id !== id).map((entry) => entry.notice);
+    const targets = new Set(matchesTitle(item.title, before));
+    if (targets.size === 0) return;
+    if (kind === 'cancel') {
+      current = current.filter((entry) => !targets.has(entry.notice));
+      return;
+    }
+    const own = current.find((entry) => entry.notice.id === id);
+    const { periods, noticeDate } = own?.notice ?? readSchedule(item);
+    const posted = timeOf(item) ? kstToday(new Date(timeOf(item))) : null;
+    const correction = { title: item.title, url: noticeUrl(item.link), date: [noticeDate, posted].filter(Boolean).sort().at(-1) ?? null };
+    const replaces = Boolean(own) && periods.length > 0 && !/안내/.test(item.title);
+    current = current.flatMap((entry) => {
+      if (entry === own) {
+        const last = [...targets].at(-1);
+        return replaces ? [{ ...entry, notice: { ...entry.notice, replaces: last.replaces ?? last.id } }] : [];
+      }
+      if (!targets.has(entry.notice)) return [entry];
+      if (replaces) return [];
+      // 앞 빌드에서 이미 이 글을 반영한 공고
+      if (entry.notice.correction?.url && entry.notice.correction.url === correction.url) return [entry];
+      const cleared = withoutPeriods(entry.notice, correction);
+      return [{ ...entry, notice: covers(periods, entry.notice.periods) ? { ...cleared, periods, ...overall(periods) } : cleared }];
+    });
+  });
+  return current;
 }
 
 /**
  * RSS 항목(없으면 null)과 이전 배포의 공고를 합친다.
- * - RSS는 최신 글만 오므로, RSS에 없는 이전 공고 중 접수가 안 끝난 것(기간을 모르면 공고일 45일 안)을 이어 싣는다. RSS를 못 받았을 때도 같다.
- * - RSS에 있는 글은 RSS가 기준이다(접수가 끝났거나 분류에서 빠졌으면 이전 것을 되살리지 않는다).
+ * - RSS는 최신 글만 오므로, RSS에 없는 이전 공고 중 접수가 안 끝난 것(기간을 모르면 공고일 45일 안)을 이어 싣는다(carried, lastSeen). RSS를 못 받았을 때도 같다.
+ * - RSS에 있는 글은 RSS가 기준이다. 다만 제목이 바뀌어 분류에서 빠진 글은 사라지지 않게 이전 공고를 기간 없이 남긴다(취소면 뺀다).
+ * - 정정·변경·연기·취소 글은 앞 공고에 반영한다(applyCorrections).
+ * previousAsOf: 이전 배포의 기준일(이어 온 공고를 마지막으로 확인한 날).
  * 반환 { notices, count, carried, excluded }
  */
-export function mergeShNotices({ items, previous = [], today }) {
-  const seen = new Set((items ?? []).map((item) => `sh-${item.seq}`));
-  const parsed = (items ?? []).map(shNotice);
-  const fresh = parsed.filter(Boolean);
-  const old = (Array.isArray(previous) ? previous : []).filter((notice) => !seen.has(notice?.id)).map(carriedNotice).filter(Boolean);
-  const carriedIds = new Set(old.map((notice) => notice.id));
-  const unique = [...new Map([...fresh, ...old].map((notice) => [notice.id, notice])).values()];
-  const notices = dropCorrected(unique).filter((notice) => isOpen(notice, today));
-  const carried = notices.filter((notice) => carriedIds.has(notice.id)).length;
+export function mergeShNotices({
+  items, previous = [], previousAsOf = null, today,
+}) {
+  const sorted = [...(items ?? [])].sort(olderFirst);
+  const parsed = sorted.map(shNotice);
+  const entries = parsed.flatMap((notice, order) => (notice ? [{ notice, order }] : []));
+  const orderOf = new Map(sorted.map((item, order) => [`sh-${item.seq}`, order]));
+  const used = new Set(entries.map((entry) => entry.notice.id));
+  for (const raw of Array.isArray(previous) ? previous : []) {
+    const old = carriedNotice(raw);
+    if (!old || used.has(old.id)) continue;
+    used.add(old.id);
+    const order = orderOf.get(old.id);
+    const post = sorted[order];
+    if (!post) {
+      const lastSeen = isoDate(raw.lastSeen) ?? isoDate(previousAsOf);
+      entries.push({ notice: { ...old, carried: true, ...(lastSeen ? { lastSeen } : {}) }, order: -1 });
+    } else if (post.title !== old.title && correctionKind(post.title) !== 'cancel') {
+      entries.push({ notice: withoutPeriods(old, old.correction ?? { title: post.title, url: noticeUrl(post.link), date: today }), order });
+    }
+  }
+  const notices = applyCorrections(entries, sorted).map((entry) => entry.notice).filter((notice) => isOpen(notice, today));
+  const carried = notices.filter((notice) => notice.carried).length;
   return {
     notices, count: notices.length - carried, carried, excluded: parsed.filter((notice) => notice === null).length,
   };
+}
+
+// 임대 자료를 만들지 못했을 때, 이전 배포의 공고 중 아직 열려 있는 것을 그대로 남긴다(한 번 실패한 빌드로 공고를 잃지 않게)
+export function keepPrevious({ previous, today }) {
+  return (Array.isArray(previous?.notices) ? previous.notices : [])
+    .filter((notice) => typeof notice?.id === 'string' && textOrNull(notice.title) && Array.isArray(notice.periods) && isOpen(notice, today))
+    .map((notice) => {
+      const lastSeen = isoDate(notice.lastSeen) ?? isoDate(previous.asOf);
+      return { ...notice, carried: true, ...(lastSeen ? { lastSeen } : {}) };
+    });
 }

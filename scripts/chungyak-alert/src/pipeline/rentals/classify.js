@@ -11,6 +11,7 @@ export const MIN_AREA = 49;
 export const OTHER_TYPE = '기타 임대';
 
 const squash = (value) => String(value ?? '').replace(/\s+/g, '');
+const BRACKETED = /[[(【〔<][^\])】〕>]*[\])】〕>]/g;
 
 // 유형 규칙. 앞이 먼저다. 매입임대로 공급하는 미리내집(일반주택형)은 아파트형 장기전세2보다 먼저 본다.
 const TYPE_RULES = [
@@ -31,13 +32,23 @@ const TYPE_RULES = [
 
 // 오래 살 집이 아니거나 직접 집을 구해야 하는 유형, 주택이 아닌 것
 const EXCLUDED_TYPE = /전세임대|영구임대|50년|기숙사|희망하우징/;
-const NOT_HOUSING = /상가|매각|일자리|채용|용역|공모/;
+const NOT_HOUSING = /상가|매각|일자리|채용|용역|공모|지식산업센터|창업/;
+// 임대가 아닌 분양(토지임대부 분양, 사전예약 포함). '분양전환'과 '미분양 매입임대'는 임대다
+const FOR_SALE = /(?<!미)분양(?!전환)|토지임대부(?!.*사회주택)|사전예약/;
 // 일반이 신청할 수 없는 우선공급·지원 대상 한정 공고
 const LIMITED_AUDIENCE = /자립준비청년|보호종료|주거취약|노숙인|쪽방|북한이탈|의료안심|(?<!토지)지원주택|우선공급(?!.*포함)/;
-// 모집이 아닌 게시글(발표·결과·안내). SH 게시판에만 쓴다. 마이홈 자료는 모집공고만 온다.
-const NOT_RECRUITING = /발표|결과|안내|경쟁률|당첨/;
-const RECRUITING = /모집/;
+// 모집이 아닌 게시글(발표·결과·안내). SH 게시판에만 쓴다. 마이홈 자료는 모집공고만 온다. 괄호 안의 말(당첨자 발표일 변경 등)은 보지 않는다
+const NOT_RECRUITING = /발표|결과|경쟁률|당첨/;
+const RECRUITING = /모집|선착순/;
+// '안내'는 모집·선착순 안내('예비입주자 모집 안내', '잔여세대 선착순 계약 안내', '모집공고 정정 안내')일 때만 모집 글로 본다
+const RECRUITING_GUIDE = /모집(?:공고)?(?:문)?(?:일정|내용|기간)?(?:정정|변경|수정|연기|연장)?안내|선착순/;
 const HOUSING_POST = /입주자|입주대기자|예비자|임차인|세대|주택/;
+
+function isRecruiting(title) {
+  const name = squash(String(title ?? '').replace(BRACKETED, ' '));
+  if (NOT_RECRUITING.test(name) || !RECRUITING.test(name) || !HOUSING_POST.test(squash(title))) return false;
+  return !name.includes('안내') || RECRUITING_GUIDE.test(name);
+}
 
 export function rentalType(value) {
   const text = squash(value);
@@ -50,11 +61,9 @@ export function rentalType(value) {
  */
 export function classifyRental({ title, typeName = null }) {
   const name = squash(title);
-  if (NOT_HOUSING.test(name) || LIMITED_AUDIENCE.test(name)) return { tier: EXCLUDED, type: null };
+  if (NOT_HOUSING.test(name) || FOR_SALE.test(name) || LIMITED_AUDIENCE.test(name)) return { tier: EXCLUDED, type: null };
   const given = squash(typeName);
-  if (!given && (NOT_RECRUITING.test(name) || !RECRUITING.test(name) || !HOUSING_POST.test(name))) {
-    return { tier: EXCLUDED, type: null };
-  }
+  if (!given && (!isRecruiting(title) || correctionKind(title) === 'cancel')) return { tier: EXCLUDED, type: null };
   let rule = rentalType(given || name);
   // 유형 값이 매입임대면 청년·신혼 구분은 제목에서 읽는다
   if (given && rule?.type === '매입임대') rule = rentalType(`${given}${name}`);
@@ -87,17 +96,59 @@ export function audienceOf({ title, text = null, type }) {
 }
 
 const DATE_BRACKET = /[[(【][^\])】]*\d{2,4}\s*\.\s*\d{1,2}\s*\.[^\])】]*[\])】]/g;
-const CORRECTION = /정정|수정|변경|재공고/;
+const CORRECTION = /정정|수정|변경|재공고|연기|연장|취소|철회/;
+// 모집 자체의 취소. '계약취소 세대 모집', '청약 취소 안내'(신청자가 취소하는 방법), '일부 단지 공급 취소'는 아니다
+const CANCELLED = /(?:모집|공고|공고문|공급)(?:의|을|를)?(?:전체|전면)?(?:취소|철회)(?!세대|주택|분|물량|자)|[[(【〔](?:모집|공고|모집공고)?(?:취소|철회)(?:공고|안내)?[\])】〕]|(?<!계약|당첨|청약|신청|접수)(?:취소|철회)(?:공고|안내)/;
+const RESULT_POST = /발표|결과|경쟁률|당첨/;
+const SCHEDULE_CHANGE = /(?:일정|기간|일자|일시|접수일|발표일|모집|공고|공고문)[^가-힣]?(?:정정|수정|변경|연기|연장|취소)/;
 
-export const isCorrection = (title) => CORRECTION.test(String(title ?? ''));
+/**
+ * 앞 공고를 고치는 글인지: 'change'(정정·변경·연기·재공고), 'cancel'(모집 취소), 아니면 null.
+ * 결과·발표 글의 단순 수정('예비 2차 발표(수정)')은 공고를 고친 것이 아니다.
+ */
+export function correctionKind(title) {
+  const name = squash(title);
+  if (!CORRECTION.test(name)) return null;
+  if (!/일부|부분/.test(name) && CANCELLED.test(name)) return 'cancel';
+  if (/(?:취소|철회)(?:세대|주택|분|물량)/.test(name) && !/정정|수정|변경|재공고|연기|연장/.test(name)) return null;
+  const outside = squash(String(title ?? '').replace(BRACKETED, ' '));
+  return RESULT_POST.test(outside) && !SCHEDULE_CHANGE.test(name) ? null : 'change';
+}
 
-// 정정공고와 원 공고를 견주는 이름: 날짜 괄호, 정정 표시, '모집공고' 같은 말을 뺀다. 연도와 차수는 남는다.
+export const isCorrection = (title) => correctionKind(title) !== null;
+
+// 정정공고와 원 공고를 견주는 이름: 날짜 괄호, 정정 표시를 빼고 '모집'이나 바뀐 내용을 적은 말부터 자른다. 연도와 차수는 남는다.
 export function baseTitle(title) {
-  return String(title ?? '')
+  const text = squash(String(title ?? '')
     .replace(DATE_BRACKET, '')
-    .replace(/[[(【][^\])】]*(정정|수정|변경|재공고)[^\])】]*[\])】]/g, '')
-    .replace(/정정|수정|변경|재공고|입주자|모집|공고/g, '')
-    .replace(/[\s_·,.\-]+/g, '');
+    .replace(BRACKETED, (part) => (CORRECTION.test(part) || /공고|안내/.test(part) ? '' : part)))
+    .replace(/^(?:정정|변경|수정|재|연기|취소)+(?:공고|안내)?/, '')
+    .replace(/제(?=\d)/g, '')
+    .replace(/[_·,.\-:]+/g, '');
+  const cut = text.search(/모집|정정|변경|수정|연기|연장|취소|철회|재공고|접수|신청|청약(?!안심)|일정|공고|안내/);
+  return (cut > 0 ? text.slice(0, cut) : text).replace(/입주자|입주대기자/g, '');
+}
+
+const roundOf = (title) => /(?<!예비)(\d{1,3})차/.exec(squash(String(title ?? '').replace(DATE_BRACKET, '')).replace(/제(?=\d)/g, ''))?.[1] ?? null;
+const yearOf = (title) => /(20\d{2})년/.exec(squash(title))?.[1] ?? null;
+
+/**
+ * 고치는 글의 제목이 가리키는 공고들. 이름이 같은 것, 없으면 괄호까지 뺀 이름이 같은 것, 없으면 유형과 차수(연도가 둘 다 있으면 연도도)가 같은 것.
+ */
+export function matchesTitle(title, notices) {
+  const plain = (value) => baseTitle(String(value ?? '').replace(BRACKETED, ''));
+  const base = baseTitle(title);
+  if (base) {
+    const same = notices.filter((notice) => baseTitle(notice.title) === base);
+    if (same.length) return same;
+    const loose = plain(title) ? notices.filter((notice) => plain(notice.title) === plain(title)) : [];
+    if (loose.length) return loose;
+  }
+  const type = rentalType(title)?.type;
+  const round = roundOf(title);
+  if (!type || !round) return [];
+  return notices.filter((notice) => notice.type === type && roundOf(notice.title) === round
+    && (!yearOf(title) || !yearOf(notice.title) || yearOf(title) === yearOf(notice.title)));
 }
 
 const SHORT_NAMES = {
