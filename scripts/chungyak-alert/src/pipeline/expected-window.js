@@ -62,13 +62,17 @@ export function monthsBetween(a, b) {
 
 const years = (months) => String(months / 12);
 
-// 이 단계에서 예상 시기가 지났으면 이미 분양했을 가능성이 크다(공고 연결이 안 됐을 뿐).
-// 그 앞 단계(사업시행인가, 관리처분인가, 공공주택지구 단계)는 지연으로 본다.
-export const LIKELY_SOLD_STAGES = ['이주', '착공', '일반분양'];
+// 이 단계에 든 지 LIKELY_SOLD_MONTHS달이 넘었는데 이어진 공고가 없으면 이미 분양했을 가능성이 크다(공고 연결이 안 됐을 뿐).
+// 이주는 넣지 않는다: 이주 1년이 넘은 21곳을 기사로 확인했더니 분양한 곳이 하나도 없었다(2026-12-29).
+// 그 앞 단계(사업시행인가, 관리처분인가, 공공주택지구 단계)와 30개월이 안 된 착공은 지연으로 본다. site/app.js와 같은 값.
+export const LIKELY_SOLD_STAGES = ['착공', '일반분양'];
+export const LIKELY_SOLD_MONTHS = 30;
 
-// 기간이 다 지났을 때의 상태: 단계에 따라 likely_sold 또는 overdue
-export function passedStatus(stage) {
-  return LIKELY_SOLD_STAGES.includes(stage) ? 'likely_sold' : 'overdue';
+// 기간이 다 지났을 때의 상태. since는 지금 단계에 든 날(모르면 단계만 보고 정한다)
+export function passedStatus(stage, since = null, today = null) {
+  if (!LIKELY_SOLD_STAGES.includes(stage)) return 'overdue';
+  const months = monthsBetween(since, today);
+  return months !== null && months <= LIKELY_SOLD_MONTHS ? 'overdue' : 'likely_sold';
 }
 
 const PASSED_BASIS = {
@@ -76,9 +80,9 @@ const PASSED_BASIS = {
   overdue: '예상 시기가 지났습니다(지연 가능성)',
 };
 
-function withOverdue(result, today, stage) {
+function withOverdue(result, today, stage, since = null) {
   if (monthsBetween(today, result.to) < 0) {
-    const status = passedStatus(stage);
+    const status = passedStatus(stage, since, today);
     return { ...result, status, basis: `${result.basis}. ${PASSED_BASIS[status]}` };
   }
   return { ...result, status: 'estimated' };
@@ -273,7 +277,8 @@ export function expectedWindow({
     const to = toMonth(expected.to);
     if (from && to) {
       const basis = expected.basis ? `알려진 계획: ${expected.basis}` : '알려진 계획';
-      return withOverdue({ from, to, basis, rule: 'reported' }, today, stage);
+      // 보도된 계획이 지난 것은 분양했다는 근거가 아니다(지연으로 본다)
+      return withOverdue({ from, to, basis, rule: 'reported' }, today, null);
     }
   }
   if (isBlockTown(kind, stage)) {
@@ -312,7 +317,7 @@ export function expectedWindow({
     to: addMonths(base, rule.to),
     basis: `${label} 뒤 ${span}${note}`,
     rule: `${kind}:${stage}`,
-  }, today, stage);
+  }, today, stage, stageDates?.[stage]);
 }
 
 // 사업에 예상 시기를 붙인다. window는 기간이 있을 때만 { from, to }.
@@ -357,7 +362,7 @@ export function bucketOf(project, today) {
   const from = project.window?.from ?? null;
   const months = from && status !== 'far' ? monthsBetween(today, from) : null;
   if (months === null) return 'far';
-  if (monthsBetween(today, project.window.to ?? from) < 0) return passedStatus(project.stage);
+  if (monthsBetween(today, project.window.to ?? from) < 0) return passedStatus(project.stage, project.stageDates?.[project.stage], today);
   if (months < 12) return 'soon';
   if (months < 36) return 'mid';
   return 'far';
