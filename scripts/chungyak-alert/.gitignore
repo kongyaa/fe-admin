@@ -2,3 +2,4 @@ node_modules/
 .kakao-token.txt
 .env
 site/projects.json
+accuracy-out/

@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 
 const app = await import('../site/app.js');
+const { resultLines } = await import('../site/page-schedule.js');
 const read = (name) => readFileSync(new URL(`../site/${name}`, import.meta.url), 'utf8');
 const TODAY = '2026-12-29';
 
@@ -280,6 +281,8 @@ test('rates: highest first, at most 8, under one applicant per home is 미달', 
   assert.equal(app.cleanRates([row('가', 0.78)])[0].shortfall, true);
   const priced = (extra) => app.cleanRates([{ ...row('가', 2), market: { estimate: 90000, ...extra } }])[0].market.fetchedOn;
   assert.deepEqual([priced({}), priced({ staleTrades: { months: 2, fetchedOn: '2026-12-28' } })], [null, '2026-12-28']);
+  const [, , market] = resultLines({ rate: { rate: 3, price: 64000, market: { estimate: 90000, discountRate: 0.2, scopeLabel: '하남시', period: '2026-06~2026-11', confidence: '중', fetchedOn: '2026-12-28' } } });
+  assert.deepEqual(market, ['지금 주변 시세', '9억 원 대비 분양가 20% 낮음 (하남시, 2026년 6~11월, 신뢰도 중, 12월 28일에 받은 실거래)']);
   assert.equal(app.rateLabel(77.836), '77.84 대 1');
   assert.deepEqual(app.homeRates(undefined).rows, []);
 });

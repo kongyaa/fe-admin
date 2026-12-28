@@ -17,6 +17,7 @@ import { competitionEntry, parseNewtowns } from '../src/pipeline/newtowns.js';
 import { CONFIDENCE } from '../src/market-estimate.js';
 import { openTradeStore } from '../src/store/trade-store.js';
 import { WRITE_ENV, connectTo, freshDb } from './db-helpers.js';
+import { noticeProblem, priceProblem, windowProblem } from '../src/accuracy/site-shape.js';
 import { seoulFixture } from './map-fixtures.js';
 
 const app = await import('../site/app.js');
@@ -881,6 +882,23 @@ test('buildMap never fails because of the performance step', async () => {
   assert.deepEqual(data.sources.performance.errors, ['performance_failed']);
   assert.equal(perfOf(data, 'town-hanam-gyosan', 'A2'), null);
   assert.ok(data.projects.length > 2);
+});
+
+test('the weekly accuracy check reads the same counts as the build, and notices when a field moves', async () => {
+  const build = (extra = {}) => buildMap({
+    fetch: cityFetch(), env: { DATA_GO_KR_KEY: 'k' }, today, seoulFile, newtownsFile: townsFile, newsFile: noNews, sleep: noSleep, ...extra,
+  });
+  const data = await build();
+  assert.ok(data.sources.notices.linked > 0 && data.sources.performance.estimated > 0);
+  assert.deepEqual([noticeProblem(data), windowProblem(data), priceProblem(data)], [null, null, null]);
+  // 분양 성과를 만들지 못한 빌드는 꼴이 바뀐 것이 아니다
+  assert.equal(priceProblem(await build({ performance: async () => { throw new Error('boom'); } })), null);
+  const without = (key) => ({ ...data, projects: data.projects.map(({ [key]: moved, ...rest }) => rest) });
+  assert.match(noticeProblem(without('notices')), /0곳/);
+  assert.match(windowProblem(without('windowStatus')), /읽지 못했습니다/);
+  assert.match(priceProblem(without('blocks')), /0곳/);
+  // 공고를 모으지 못한 빌드로는 채점하지 않는다
+  assert.match(noticeProblem(await build({ env: {} })), /다 모으지 못한/);
 });
 
 // --- 사이트 ---------------------------------------------------------------
