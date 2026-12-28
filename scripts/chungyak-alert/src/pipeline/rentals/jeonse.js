@@ -25,6 +25,9 @@ export const RULE_VERSION = 2;
 export const MAX_DETAIL_COMPLEXES = 12;
 // 못 받은 구를 한 번 더 받으려면 전체 예산이 이만큼 남아 있어야 한다
 export const RETRY_LEFT_MS = 15 * 1000;
+// 서비스가 멈춘 것 같으면 이만큼 남았을 때만, 조금 쉬었다가 한 번 확인한다. 확인(10초)이 끝나도 다시 받을 시간이 남게 쉰다
+export const PROBE_LEFT_MS = 30 * 1000;
+export const PROBE_WAIT_MS = 10 * 1000;
 // 이번에 조회하지 못한 구는 이전 배포의 비교를 이만큼까지 이어 쓴다(처음 계산한 날부터)
 export const MAX_CARRY_DAYS = 31;
 export const CONCURRENCY = 3;
@@ -83,7 +86,7 @@ export function parseRentXml(xml) {
  * 전월세 조회(구·달마다 한 번만). 구는 차례로, 한 구의 달은 3개까지 함께 받는다. 시간 예산(90초)을 넘기지 않는다.
  * 남은 예산은 남은 구끼리 고르게 나눠, 앞의 구가 느려도 마지막 구까지 차례가 온다(prefetch).
  * 응답 본문이 멈추거나 끊겨도 요청 실패와 똑같이 한 번 다시 받는다. 한 달을 못 받으면 그 구만 비우고,
- * 성공 없이 실패만 이어지면(서비스가 멈춤) 그 뒤로는 부르지 않는다. 모두 돌고 시간이 남으면 못 받은 구를 한 번 더 받는다. calls는 다시 받은 것까지 센 실제 요청 수다.
+ * 성공 없이 실패만 이어지면(서비스가 멈춤) 그 뒤로는 부르지 않는다(30초 이상 남으면 쉬었다가 한 번만 확인한다). 모두 돌고 시간이 남으면 못 받은 구를 한 번 더 받는다. calls는 다시 받은 것까지 센 실제 요청 수다.
  * 활용신청 전(401·403, 게이트웨이 20·30)이나 응답 형식이 다르면 바로 멈춘다. 오류는 종류만 남긴다.
  */
 export function createRentClient({
@@ -96,7 +99,9 @@ export function createRentClient({
   let failures = 0;
   let answeredAt = null;
   const failedCodes = new Set();
-  let stopped = false;
+  let down = false; // 서비스가 멈춘 것으로 봄. 확인 요청이 답을 받으면 풀린다
+  let stopped = false; // 시간이 끝났거나 다시 불러도 같을 오류
+  let retries = RETRIES;
   let startedAt = null;
 
   const timeLeft = () => {
@@ -139,8 +144,8 @@ export function createRentClient({
         failed = kind;
         failures += 1;
         failedCodes.add(lawdCode);
-        if (failing() && now() - (answeredAt ?? startedAt) >= DOWN_MS) stopped = true;
-        if (stopped || attempt >= RETRIES) throw error;
+        if (failing() && now() - (answeredAt ?? startedAt) >= DOWN_MS) down = true;
+        if (down || attempt >= retries) throw error;
       }
       await sleep(Math.max(BACKOFF_MS * 2 ** attempt, Math.min(retryAfter * 1000, TIMEOUT_MS)));
     }
@@ -183,7 +188,7 @@ export function createRentClient({
     const failed = () => months.some((dealYm) => cache.get(keyOf(dealYm)) === null);
     const queue = months.filter((dealYm) => !cache.has(keyOf(dealYm)));
     const worker = async () => {
-      while (queue.length > 0 && !stopped && !failed()) {
+      while (queue.length > 0 && !stopped && !down && !failed()) {
         const dealYm = queue.shift();
         try {
           cache.set(keyOf(dealYm), await fetchMonth(lawdCode, dealYm, deadline));
@@ -203,12 +208,41 @@ export function createRentClient({
     return rows.flat();
   }
 
-  // 못 받은 구를 남은 시간으로 한 번만 더 받는다(받아 둔 달은 다시 받지 않는다). 서비스가 멈춘 것 같거나 다시 받아도 같을 오류면 하지 않는다
+  const cacheKey = (lawdCode, dealYm) => `${lawdCode}-${dealYm}`;
+
+  // 조금 쉬었다가 못 받은 달 하나를 한 번만 불러 본다. 반환: 답을 받았는지
+  async function probe(lawdCodes, months) {
+    if (timeLeft() < PROBE_LEFT_MS) return false;
+    await sleep(Math.min(PROBE_WAIT_MS, timeLeft() - TIMEOUT_MS - RETRY_LEFT_MS));
+    const [lawdCode] = lawdCodes;
+    const dealYm = months.find((month) => !cache.get(cacheKey(lawdCode, month)));
+    const before = answeredAt;
+    retries = 0;
+    try {
+      cache.set(cacheKey(lawdCode, dealYm), await fetchMonth(lawdCode, dealYm, Infinity));
+    } catch (error) {
+      errors.set(lawdCode, (errors.get(lawdCode) ?? new Set()).add(safeError(error)));
+    }
+    retries = RETRIES;
+    if (answeredAt === before) return false;
+    down = false;
+    return true;
+  }
+
+  // 못 받은 구를 남은 시간으로 한 번만 더 받는다(받아 둔 달은 다시 받지 않는다). 다시 받아도 같을 오류면 하지 않는다
   async function retryFailed(lawdCodes, months) {
-    const again = lawdCodes.filter((code) => errors.has(code) && [...errors.get(code)].every((kind) => TRANSIENT.test(kind) || kind === 'aptrent_budget'));
+    const missing = () => lawdCodes.filter((code) => months.some((dealYm) => !cache.get(cacheKey(code, dealYm)))
+      && [...(errors.get(code) ?? [])].every((kind) => TRANSIENT.test(kind) || kind === 'aptrent_budget'));
+    let again = missing();
+    if (stopped || again.length === 0) return;
+    // 아직 한 번도 답을 못 받았거나 실패만 이어지는 중이면 먼저 확인한다
+    if (down || failing() || answeredAt === null) {
+      if (!await probe(again, months)) return;
+      again = missing();
+    }
     for (const [i, lawdCode] of again.entries()) {
-      if (stopped || failing() || timeLeft() < RETRY_LEFT_MS) return;
-      for (const dealYm of months) if (cache.get(`${lawdCode}-${dealYm}`) === null) cache.delete(`${lawdCode}-${dealYm}`);
+      if (stopped || down || failing() || timeLeft() < RETRY_LEFT_MS) return;
+      for (const dealYm of months) if (cache.get(cacheKey(lawdCode, dealYm)) === null) cache.delete(cacheKey(lawdCode, dealYm));
       await getTrades(lawdCode, months, now() + timeLeft() / (again.length - i));
     }
   }
@@ -221,6 +255,8 @@ export function createRentClient({
         await getTrades(lawdCode, months, now() + share);
       }
       await retryFailed(lawdCodes, months);
+      // 이 뒤로는 받아 둔 것만 쓴다
+      stopped = true;
     },
     stats: () => ({ calls, seconds: startedAt === null ? 0 : Math.round((now() - startedAt) / 1000), errors: [...new Set([...errors.values()].flatMap((kinds) => [...kinds]))] }),
     tagNames: () => formatTagNames(tagNames),
@@ -273,6 +309,8 @@ function complexDetail(rows) {
   })).sort((a, b) => b.trades - a.trades || a.name.localeCompare(b.name, 'ko')).slice(0, MAX_DETAIL_COMPLEXES);
 }
 
+const diffRateOf = (deposit, middle) => Math.round((1 - deposit / middle) * 1000) / 1000;
+
 /**
  * 주택형 하나의 비교. name은 공고 단지 이름. 준공연도의 기준은 가장 최근 달의 연도다. 반환 { jeonse, reason }.
  * diffRate = 1 - 공고 보증금 / 중간값(양수면 공고 보증금이 낮다). 값은 만원.
@@ -293,7 +331,7 @@ export function compareJeonse({
       median: Math.round(middle),
       p25: Math.round(quantile(deposits, 0.25)),
       p75: Math.round(quantile(deposits, 0.75)),
-      diffRate: Math.round((1 - deposit / middle) * 1000) / 1000,
+      diffRate: diffRateOf(deposit, middle),
       scope: useDong ? 'dong' : 'district',
       scopeLabel: useDong ? dong : district,
       samples: picked.length,
@@ -335,16 +373,16 @@ export function placeJeonse(unit, cap, found) {
 const listOf = (value) => (Array.isArray(value) ? value : []);
 
 // 이전 배포의 비교를 이어 쓸 수 있으면 그 값(계산한 날 asOf는 그대로), 아니면 null. 규칙이 같고 계산한 지 31일 안일 때만
-function carriedJeonse(old, today) {
+function carriedJeonse(old, today, deposit) {
   const asOf = typeof old?.asOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(old.asOf) ? normalizeDate(old.asOf) : null;
   if (!asOf || old.rule !== RULE_VERSION || asOf > today || asOf < addDays(today, -MAX_CARRY_DAYS)) return null;
-  if (!(old.median > 0) || ![old.median, old.p25, old.p75, old.diffRate].every(Number.isFinite) || !Number.isInteger(old.samples)
+  if (!(old.median > 0) || !(deposit > 0) || ![old.median, old.p25, old.p75].every(Number.isFinite) || !Number.isInteger(old.samples)
     || !['dong', 'district'].includes(old.scope) || typeof old.scopeLabel !== 'string' || !/^\d{4}-\d{2}~\d{4}-\d{2}$/.test(old.period)) return null;
   return {
     median: old.median,
     p25: old.p25,
     p75: old.p75,
-    diffRate: old.diffRate,
+    diffRate: diffRateOf(deposit, old.median), // 저장된 비율은 믿지 않는다
     scope: old.scope,
     scopeLabel: old.scopeLabel,
     samples: old.samples,
@@ -371,7 +409,7 @@ function previousJeonse(previous, today) {
   for (const notice of listOf(previous)) {
     for (const complex of listOf(notice?.complexes)) {
       for (const unit of listOf(complex?.units)) {
-        const jeonse = carriedJeonse(unit?.jeonse ?? unit?.jeonseHeld, today);
+        const jeonse = carriedJeonse(unit?.jeonse ?? unit?.jeonseHeld, today, unit?.deposit);
         if (jeonse) found.set(unitKey(notice, complex, unit), jeonse);
       }
     }
@@ -391,7 +429,7 @@ export function keepJeonse(notices, today) {
       if (!Array.isArray(complex?.units)) return complex;
       const units = complex.units.map((unit) => {
         if (!unit?.jeonse && !unit?.jeonseHeld) return unit;
-        const found = carriedJeonse(unit.jeonse ?? unit.jeonseHeld, today);
+        const found = carriedJeonse(unit.jeonse ?? unit.jeonseHeld, today, unit.deposit);
         if (found) return placeJeonse(unit, notice.depositCap, found);
         const { jeonseHeld, ...rest } = unit;
         return { ...rest, jeonse: null, jeonseReason: REASONS.failed };
