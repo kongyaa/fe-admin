@@ -19,6 +19,8 @@ import {
 } from './news.js';
 import { TOWN_STAGES, loadNewtowns } from './newtowns.js';
 import { DEFAULT_PREVIOUS_URL, buildChanges, loadPrevious } from './previous.js';
+import { collectRentals, rentalsLine, tapPrevious } from './rentals/index.js';
+import { loadRentals } from './rentals/rentals-yaml.js';
 import { DATASET_URL, SEOUL_STAGES, collectSeoul, parseSeoulWorkbook } from './seoul-redevelop.js';
 
 // 분양 예정 지도의 projects.json을 만든다. 서울 자료가 실패하면 멈추고(이전 배포 유지),
@@ -26,6 +28,7 @@ import { DATASET_URL, SEOUL_STAGES, collectSeoul, parseSeoulWorkbook } from './s
 
 export const DEFAULT_NEWTOWNS = fileURLToPath(new URL('../../data/newtowns.yaml', import.meta.url));
 export const DEFAULT_NEWS = fileURLToPath(new URL('../../data/news.yaml', import.meta.url));
+export const DEFAULT_RENTALS = fileURLToPath(new URL('../../data/rentals.yaml', import.meta.url));
 // 공고 연결은 최근 3년. 공공주택지구는 블록 공고 간격이 1년을 넘기도 해서(하남교산 A2 2025-03) 1년으로는 빠진다.
 // 서울 사업에 이어진 오래된 공고는 현재 단계 날짜 뒤의 공고일 때만 announced로 본다(markAnnounced).
 // 사업시행인가 전 서울 사업에는 공고를 잇지 않는다(canLinkNotices).
@@ -253,6 +256,9 @@ function stageSourceFor(seoul) {
 /**
  * previous: 이전 배포 자료를 어디서 읽을지. { url } 또는 { file }, null이면 읽지 않는다(changes 없음, skipped no_previous).
  * CLI(run)는 기본으로 배포된 주소(MAP_PREVIOUS_URL로 바꿈)를 쓴다.
+ * rentals: 임대 자료를 어디서 모을지. { sh: {} (SH RSS) | { file } | null, api: 마이홈·전월세 API를 부를지 }. 기본은 아무것도 부르지 않는다.
+ * CLI(run)는 SH RSS와 API를 모두 켠다(--no-sh, --sh-file로 바꿈).
+ * onRentTags: 전월세 응답의 태그 이름을 받는 함수(로그용. projects.json에는 싣지 않는다).
  */
 export async function buildMap({
   fetch = globalThis.fetch,
@@ -263,6 +269,9 @@ export async function buildMap({
   newtownsFile = DEFAULT_NEWTOWNS,
   // 손으로 고른 기사 파일(data/news.yaml). news는 네이버 관련 소식 수집 함수(테스트에서 바꿔 끼운다)
   newsFile = DEFAULT_NEWS,
+  rentalsFile = DEFAULT_RENTALS,
+  rentals = { sh: null, api: false },
+  onRentTags = () => {},
   previous = null,
   readFile = (path) => readFileSync(path),
   loadTowns = loadNewtowns,
@@ -277,6 +286,8 @@ export async function buildMap({
     : await collectSeoul({ fetch, sleep });
   checkSeoulValues(seoul);
   const towns = loadTowns(newtownsFile);
+  // 임대 상세(data/rentals.yaml)도 손으로 고치는 파일이라 형식 오류면 API 호출 전에 멈춘다. 파일이 없으면 상세 없이 계속한다
+  const rentalDetails = loadRentals(rentalsFile);
 
   const notices = await collectNotices({ fetch, env, today, sleep });
   const base = [...seoul.projects, ...(towns?.projects ?? [])].map((project) => applyWindow(project, today));
@@ -304,8 +315,9 @@ export async function buildMap({
     return Array.isArray(items) && items.length ? { ...withPerf, news: items } : withPerf;
   });
 
+  const tap = tapPrevious({ fetch, readFile });
   const prev = await loadPrevious({
-    fetch, ...(previous ?? {}), readFile, sleep,
+    fetch: tap.fetch, ...(previous ?? {}), readFile: tap.readFile, sleep,
   });
   // 이전 배포를 못 읽으면 changes는 since: null, items: [](buildChanges), 이어 오던 단계 소식도 없다
   const changes = buildChanges(prev.data, internal);
@@ -323,6 +335,11 @@ export async function buildMap({
     projects: internal, watchlist: towns?.watchlist ?? [], curated: curated.items, today, seoulAsOf: seoul.asOf, newsSearched: newsResult.searched,
   });
   const projects = internal.map(toPublic);
+  // 임대 메뉴(rentals). 이전 배포의 rentals는 SH RSS에서 밀려난 접수 전 공고를 이어 싣는 데 쓴다
+  const rental = await collectRentals({
+    fetch, env, today, sleep, readFile, ...rentals, details: rentalDetails, previous: prev.data ? tap.read() : null, projects,
+  });
+  if (rental.tagNames) onRentTags(rental.tagNames);
 
   return {
     generatedAt: generatedAtFor(now, today),
@@ -354,6 +371,7 @@ export async function buildMap({
     feed,
     changes,
     briefs,
+    rentals: rental.rentals,
     projects,
   };
 }
@@ -395,6 +413,7 @@ export function summaryLines(data) {
   const stages = tally(data.projects.map((project) => project.stage));
   lines.push(`map stages ${Object.entries(stages).map(([stage, count]) => `${stage}=${count}`).join(' ')}`);
   if (data.sources.news) lines.push(newsLine(data.sources.news));
+  if (data.rentals) lines.push(rentalsLine(data.rentals));
   if (data.sources.performance) lines.push(performanceLine(data.sources.performance));
   return lines;
 }
@@ -402,9 +421,11 @@ export function summaryLines(data) {
 export function parseArgs(argv) {
   const args = {
     out: 'site/projects.json', seoulFile: null, newtownsFile: DEFAULT_NEWTOWNS, newsFile: DEFAULT_NEWS, previousFile: null,
+    rentalsFile: DEFAULT_RENTALS, shFile: null, noSh: false,
   };
   const keys = {
     '--out': 'out', '--seoul-file': 'seoulFile', '--newtowns': 'newtownsFile', '--news': 'newsFile', '--previous': 'previousFile',
+    '--rentals': 'rentalsFile', '--sh-file': 'shFile',
   };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
@@ -413,11 +434,20 @@ export function parseArgs(argv) {
       if (!value || value.startsWith('--')) throw new AppError('map_args');
       i += 1;
       args[keys[flag]] = value;
+    } else if (flag === '--no-sh') {
+      args.noSh = true;
     } else {
       throw new AppError('map_args');
     }
   }
+  if (args.noSh && args.shFile) throw new AppError('map_args');
   return args;
+}
+
+// SH 공고: --no-sh면 읽지 않고, --sh-file이면 받아 둔 RSS 파일, 아니면 RSS를 받는다
+export function shSource(args) {
+  if (args.noSh) return null;
+  return args.shFile ? { file: args.shFile } : {};
 }
 
 // 이전 배포 자료: --previous 파일, 없으면 MAP_PREVIOUS_URL, 없으면 배포된 주소
@@ -431,6 +461,7 @@ export async function run({
 } = {}) {
   try {
     const args = parseArgs(argv);
+    let rentTags = null;
     const data = await buildMap({
       fetch,
       env,
@@ -439,11 +470,17 @@ export async function run({
       seoulFile: args.seoulFile,
       newtownsFile: args.newtownsFile,
       newsFile: args.newsFile,
+      rentalsFile: args.rentalsFile,
+      rentals: { sh: shSource(args), api: true },
+      onRentTags: (names) => {
+        rentTags = names;
+      },
       previous: previousSource(args, env),
     });
     mkdirSync(dirname(args.out), { recursive: true });
     writeFileSync(args.out, `${JSON.stringify(data)}\n`);
     for (const line of summaryLines(data)) log(line);
+    if (rentTags) log(`map rentals aptrent tags=${rentTags}`);
     return 0;
   } catch (error) {
     log(`map failed=${safeError(error)}`);
