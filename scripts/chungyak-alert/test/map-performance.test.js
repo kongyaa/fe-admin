@@ -9,12 +9,14 @@ import {
 } from '../src/pipeline/applyhome-competition.js';
 import {
   REASONS, attachPerformance, blockPerformance, buildPerformance, chooseCompetition, competitionMismatches, competitionMissingReason,
-  discountRate, loadConfig, marketPoint, monthsPeriod, performanceTargets, pickRepresentative, priceRows, restrictedReason,
+  discountRate, loadConfig, marketPoint, monthsPeriod, performanceTargets, pickRepresentative, priceRows, restrictedReason, tradeNeeds,
 } from '../src/pipeline/block-performance.js';
 import { createMolitClient } from '../src/sources/molit.js';
 import { buildMap, performanceLine, summaryLines } from '../src/pipeline/build-map.js';
 import { competitionEntry, parseNewtowns } from '../src/pipeline/newtowns.js';
 import { CONFIDENCE } from '../src/market-estimate.js';
+import { openTradeStore } from '../src/store/trade-store.js';
+import { WRITE_ENV, connectTo, freshDb } from './db-helpers.js';
 import { noticeProblem, priceProblem, windowProblem } from '../src/accuracy/site-shape.js';
 import { seoulFixture } from './map-fixtures.js';
 
@@ -713,6 +715,110 @@ test('buildMap attaches 분양 성과 to announced sale blocks, caches MOLIT mon
   assert.equal(summaryLines(data).find((line) => line.startsWith('map performance')), `map performance blocks=3 priced=3 estimated=2 competition=2 calls=${log.length - detailCalls} errors=0`);
 });
 
+test('buildMap gives the same map with and without the trade store; the second run fetches no stored month', async () => {
+  const now = new Date('2026-11-10T03:00:00Z');
+  const build = async (options = {}) => {
+    const log = [];
+    const lines = [];
+    const data = await buildMap({
+      fetch: cityFetch({ log }), env: { DATA_GO_KR_KEY: 'k' }, now, seoulFile, newtownsFile: townsFile, newsFile: noNews, sleep: noSleep,
+      onStoreLine: (line) => lines.push(line), ...options,
+    });
+    const months = log.filter((url) => ['trade', 'presale'].includes(kindOf(url))).length;
+    // calls(HTTP 요청 수)만 다르다
+    const { calls, ...stats } = data.sources.performance;
+    return {
+      months, lines, calls, data: { ...data, sources: { ...data.sources, performance: stats } },
+    };
+  };
+  const plain = await build();
+  assert.deepEqual([plain.months, plain.lines], [26, []]);
+  const pg = await freshDb();
+  const withStore = (extra = {}, options = {}) => build({
+    ...options,
+    env: { DATA_GO_KR_KEY: 'k', ...WRITE_ENV },
+    openStore: (options) => openTradeStore({ ...options, connect: connectTo(pg), now: () => now, ...extra }),
+  });
+  const first = await withStore();
+  assert.deepEqual([first.months, first.calls, first.lines], [26, plain.calls, ['db=ok hit=0 refreshed=26 stale=0 written=26']]);
+  const second = await withStore();
+  assert.deepEqual([second.months, second.calls, second.lines], [0, plain.calls - 26, ['db=ok hit=26 refreshed=0 stale=0 written=0']]);
+  const down = await withStore({ connect: async () => { throw Object.assign(new Error('x'), { code: 'ENOTFOUND' }); } });
+  assert.deepEqual([down.months, down.lines], [26, ['db=down kind=db_connect hit=0 refreshed=26 stale=0 written=0']]);
+  for (const run of [first, second, down]) assert.equal(JSON.stringify(run.data), JSON.stringify(plain.data));
+
+  // 다음 날 매매 API가 막히면 저장된 달로 같은 숫자를 내고, 그 사실이 시점과 sources.performance에 남는다
+  const later = await withStore({
+    now: () => new Date('2026-11-11T03:00:00Z'),
+  }, { fetch: async (url) => (kindOf(url) === 'trade' ? new Response(xml([]).replace('000', '30')) : cityFetch()(url)) });
+  const performance = later.data.sources.performance;
+  assert.deepEqual([performance.staleTrades, performance.errors], [{ months: 2, fetchedOn: '2026-11-10' }, ['molit_result_30']]);
+  const [stale, fresh] = [later, plain].map((run) => perfOf(run.data, 'town-hanam-gyosan', 'A2').market);
+  assert.deepEqual(stale.now, { ...fresh.now, staleTrades: { months: 2, fetchedOn: '2026-11-10' } });
+  assert.deepEqual(stale.atNotice, fresh.atNotice); // 오래된 달은 아직 다시 받을 때가 아니다
+});
+
+test('when 국토부 refuses every connection a filled store keeps the estimates of the blocks and the home; without it they go blank', async () => {
+  // A9의 접수를 앞날로 옮겨 홈의 시세 비교에도 오르게 한다
+  const coming = { ...DETAIL[1], GNRL_RNK1_CRSPAREA_RCPTDE: '2026-11-16', GNRL_RNK1_CRSPAREA_ENDDE: '2026-11-17' };
+  const respond = (molit) => async (url) => {
+    if (new URL(url).hostname === 'apis.data.go.kr') {
+      molit.calls += 1;
+      if (molit.down) throw new TypeError('fetch failed');
+    }
+    if (kindOf(url) === 'getAPTLttotPblancDetail') return Response.json({ totalCount: 3, data: [DETAIL[0], coming, DETAIL[2]] });
+    return cityFetch()(url);
+  };
+  const pg = await freshDb();
+  const build = async (iso, { down = false, stored = true } = {}) => {
+    const molit = { calls: 0, down };
+    const lines = [];
+    const data = await buildMap({
+      fetch: respond(molit), env: { DATA_GO_KR_KEY: 'k', ...(stored ? WRITE_ENV : {}) }, now: new Date(iso), seoulFile, newtownsFile: townsFile, newsFile: noNews, sleep: noSleep,
+      onStoreLine: (line) => lines.push(line),
+      ...(stored ? { openStore: (options) => openTradeStore({ ...options, connect: connectTo(pg), now: () => new Date(iso) }) } : {}),
+    });
+    return { data, lines, calls: molit.calls };
+  };
+  const home = ({ data }) => data.home.price.map((entry) => [entry.name, entry.compare]);
+  const good = await build('2026-11-10T03:00:00Z');
+  assert.equal(good.data.sources.performance.estimated, 2);
+  assert.equal(home(good).length, 1);
+  assert.equal('staleTrades' in good.data.home.price[0].basis, false);
+
+  // 지금의 실패: 저장소가 없으면 모두 빈다
+  const blank = await build('2026-11-11T03:00:00Z', { down: true, stored: false });
+  assert.equal(blank.data.sources.performance.estimated, 0);
+  assert.deepEqual([home(blank), blank.data.home.priceLeft.map((entry) => entry.reason)], [[], ['trades_failed']]);
+
+  const kept = await build('2026-11-11T03:00:00Z', { down: true });
+  const staleTrades = { months: 8, fetchedOn: '2026-11-10' }; // 매매는 최근 두 달, 분양권은 0건이라 날마다 확인하는 여섯 달
+  const { performance, home: homeStats } = kept.data.sources;
+  assert.deepEqual([performance.estimated, performance.staleTrades], [2, { ...staleTrades, months: 15 }]);
+  assert.deepEqual(performance.errors, ['presale_network', 'molit_network']);
+  assert.deepEqual(home(kept), home(good));
+  assert.deepEqual(kept.data.home.price[0].basis.staleTrades, staleTrades);
+  assert.deepEqual(homeStats.errors, ['presale_network', 'molit_network']);
+  assert.ok(kept.calls < blank.calls); // 홈은 저장된 달을 다시 묻지 않는다
+  assert.equal(kept.lines.length, 1);
+  assert.match(kept.lines[0], /^db=ok hit=\d+ refreshed=0 stale=15 written=0 api_errors=/);
+  const [a9, before] = [kept, good].map((run) => perfOf(run.data, 'town-hanam-gyosan', 'A9').market.now);
+  assert.deepEqual(a9, { ...before, asOf: '2026-11-11', staleTrades });
+});
+
+test('tradeNeeds lists the months a block will read and nothing for blocks without a comparison', () => {
+  const notice = {
+    name: '하남교산 A9블록', address: '경기도 하남시 천현동 일원', region: '경기', announceDate: '2026-10-01', houseSecd: '01',
+  };
+  const [need, ...rest] = tradeNeeds({ notice, history: null }, { config, today });
+  assert.equal(rest.length, 0);
+  assert.equal(need.code, '41450');
+  assert.deepEqual([...need.months].sort(), ['202604', '202605', '202606', '202607', '202608', '202609', '202610']);
+  assert.deepEqual(tradeNeeds({ notice: null, history: {} }, { config, today }), []);
+  assert.deepEqual(tradeNeeds({ notice: { ...notice, houseSecd: '10' }, history: null }, { config, today }), []);
+  assert.deepEqual(tradeNeeds({ notice: { ...notice, address: '모름', region: null }, history: null }, { config, today }), []);
+});
+
 test('buildMap keeps going when the competition API is not approved and a model lookup fails', async () => {
   const log = [];
   const data = await buildMap({
@@ -844,6 +950,11 @@ test('site formats 분양 성과: money, discount, competition source and market
   }).now;
   assert.equal(app.marketPointText(many, '현재 기준'),
     '현재 기준 주변 신축 환산 시세 7억 6,000만 원 대비 분양가 3% 높음 (신뢰도 중, 갈매동 비교 7개 단지: a·b·c·d·e 외 2곳, 실거래 12건, 2026-05~2026-10)');
+  // 저장해 둔 실거래로 잰 시점에만 받은 날을 적는다
+  const stored = app.cleanPerformance({ market: { now: { estimate: 76000, confidence: '중', samples: 12, staleTrades: { months: 4, fetchedOn: '2026-12-28' } } } }).now;
+  assert.match(app.marketPointText(stored, '현재 기준', '2026-12-29'), /실거래 12건, 12월 28일에 받은 실거래\)$/);
+  assert.match(app.marketPointText(stored, '현재 기준', '2027-01-02'), /, 2026년 12월 28일에 받은 실거래\)$/);
+  assert.deepEqual([null, '', '어제', '<b>'].map((value) => app.fetchedText(value)), [null, null, null, null]);
   assert.equal(app.competitionText(app.cleanPerformance({
     competition: {
       source: '청약홈', scope: '1순위', rate: 0.5, applicants: 40, households: 80, shortfall: true,

@@ -1,6 +1,6 @@
 import { AppError, addDays, safeError, safeHttpUrl, weekRange } from '../util.js';
 import {
-  REASONS, apiCompetition, blockPerformance, competitionMismatches, loadConfig, pickRepresentative, priceRows,
+  REASONS, allTradeNeeds, apiCompetition, blockPerformance, competitionMismatches, loadConfig, pickRepresentative, priceRows,
 } from './block-performance.js';
 import { createCompetitionClient } from './applyhome-competition.js';
 import { NOTICE_PRE_SUBSCRIPTION, isRentalNotice } from './expected-window.js';
@@ -18,6 +18,8 @@ import { createMolitClient, createPresaleClient } from '../sources/molit.js';
 export const CALENDAR_WEEKS = 5;
 export const PRICE_MAX_NOTICES = 6; // 국토부 조회를 새로 할 수 있는 분양 공고 수
 export const PRICE_BUDGET_MS = 60 * 1000;
+// 그중 이미 저장된 달을 다시 받는 데 쓸 수 있는 시간(docs/DB.md). 나머지는 주택형과 저장된 값이 없는 달의 몫
+export const REFRESH_BUDGET_MS = PRICE_BUDGET_MS / 2;
 export const RATES_DAYS = 92; // 최근 약 3개월에 공고한 단지
 export const RATES_MAX = 30;
 export const RATES_CHECK_MAX = 45;
@@ -104,6 +106,9 @@ export function saleHeld({ project }, performance) {
   return null;
 }
 
+// 오래된 저장 거래로 잰 값이면 그 표시를 그대로 옮긴다(docs/DB.md)
+const staleOf = (now) => (now.staleTrades ? { staleTrades: now.staleTrades } : {});
+
 // 분양 성과 하나 → 홈의 비교 한 줄. 대표 주택형의 최고 분양가와 오늘 기준 추정이 모두 있을 때만
 export function saleEntry(item, performance) {
   if (saleHeld(item, performance)) return null;
@@ -128,6 +133,7 @@ export function saleEntry(item, performance) {
       samples: market.samples,
       period: market.period,
       confidence: market.confidence,
+      ...staleOf(market),
     },
     audience: EVERYONE,
     url: safeHttpUrl(notice.url),
@@ -202,29 +208,50 @@ const byDiff = (a, b) => (b.diffRate ?? -Infinity) - (a.diffRate ?? -Infinity) |
 /**
  * 분양 공고들의 시세 비교를 계산한다. 분양 성과와 같은 함수(blockPerformance)에 경쟁률 없이 넘긴다.
  * 공고일을 비워 넘기므로 공고일 기준 추정은 하지 않고(국토부 조회를 늘리지 않는다) 오늘 기준만 낸다.
+ * store가 있으면 분양 성과가 쓴 저장소에서 실거래를 읽고, 새로 받은 달을 저장한다.
  */
 async function salePrices(found, {
-  fetch, key, today, sleep, config, fullByKey, errors, held,
+  fetch, key, today, sleep, config, fullByKey, errors, held, store,
 }) {
+  let presaleError = null;
+  const molit = createMolitClient({ fetch, key, sleep });
+  const presale = createPresaleClient({
+    fetch,
+    key,
+    sleep,
+    budgetMs: PRICE_BUDGET_MS,
+    onSoft: (kind) => {
+      presaleError = kind;
+      errors.push(kind);
+    },
+  });
   const deps = {
     getModels: createModelLookup({ fetch, key, sleep }),
-    molit: createMolitClient({ fetch, key, sleep }),
-    presale: createPresaleClient({ fetch, key, sleep, budgetMs: PRICE_BUDGET_MS, onSoft: (kind) => errors.push(kind) }),
+    molit: store ? store.wrapSale(molit) : molit,
+    presale: store ? store.wrapPresale(presale, () => presaleError) : presale,
     competition: null,
+    ...(store ? { watchStale: store.watchStale } : {}),
   };
-  const entries = [];
-  // 조회를 못 끝낸 공고(예외, 한도 초과)는 held에 없고, 부르는 쪽이 failed로 센다
-  for (const item of found.slice(0, PRICE_MAX_NOTICES)) {
+  const targetOf = (item) => {
     const full = fullByKey.get(item.notice.key);
-    if (!full) continue;
+    if (!full) return null;
     const block = noticeBlock(item.notice, item.project);
     const row = (item.project.blocks ?? []).find((entry) => entry.block === block && !entry.rental);
+    return {
+      id: item.notice.key, district: item.project.district ?? null, block, rowType: row?.type ?? null, notice: { ...full, announceDate: null }, history: null,
+    };
+  };
+  const targets = found.slice(0, PRICE_MAX_NOTICES).map((item) => ({ item, target: targetOf(item) })).filter(({ target }) => target);
+  if (store) await store.refreshOldest(allTradeNeeds(targets.map(({ target }) => target), { config, today }), { budgetMs: REFRESH_BUDGET_MS });
+  const entries = [];
+  // 조회를 못 끝낸 공고(예외, 한도 초과)는 held에 없고, 부르는 쪽이 failed로 센다
+  for (const { item, target } of targets) {
     try {
-      const performance = await blockPerformance({
-        id: item.notice.key, district: item.project.district ?? null, block, rowType: row?.type ?? null, notice: { ...full, announceDate: null }, history: null,
-      }, {
+      const performance = await blockPerformance(target, {
         config, today, ...deps, errors,
       });
+      // 저장된 값으로 버텼으면 그 까닭일 수 있는 API 실패를 남긴다
+      if (performance.market?.now?.staleTrades) errors.push(...store.apiErrors());
       const entry = saleEntry(item, performance);
       if (entry) entries.push(entry);
       else held.set(item.notice.key, saleHeld(item, performance));
@@ -257,7 +284,7 @@ function knownMarket(project, key) {
   const now = row?.performance?.market?.now;
   if (!(now?.estimate > 0)) return null;
   return {
-    estimate: now.estimate, discountRate: now.discountRate, confidence: now.confidence, scopeLabel: now.scopeLabel, period: now.period,
+    estimate: now.estimate, discountRate: now.discountRate, confidence: now.confidence, scopeLabel: now.scopeLabel, period: now.period, ...staleOf(now),
   };
 }
 
@@ -317,10 +344,11 @@ async function recentRates(found, {
  * 반환 { price, priceSkipped, priceLeft, rates, stats }. priceLeft는 비교를 못 실은 공고(분양 먼저, 접수 마감이 빠른 순)이고 priceSkipped는 그 수다. fetch는 분양 성과와 함께 쓰는 memoFetch.
  * projects: 분양 성과까지 붙은 내부 사업, notices: 수집한 원래 공고, rentals: 임대 메뉴의 공고.
  * competitionBlocked: 이번 빌드에서 경쟁률 API가 이미 막혔으면(401·403) 다시 부르지 않는다.
+ * store: 분양 성과와 함께 쓰는 실거래 저장소(src/store/trade-store.js). 없으면 DB 없이 지금처럼 돈다.
  * 키가 없으면 분양 비교와 경쟁률은 비우고 임대 비교만 낸다. 시간은 합쳐서 105초를 넘지 않는다.
  */
 export async function buildHomeMarket({
-  fetch, key = null, today, sleep, projects, notices, rentals = [], config = null, now = Date.now, competitionBlocked = false,
+  fetch, key = null, today, sleep, projects, notices, rentals = [], config = null, now = Date.now, competitionBlocked = false, store = null,
 }) {
   const errors = [];
   const salesHeld = new Map();
@@ -340,8 +368,9 @@ export async function buildHomeMarket({
   const rentalFound = await attempt(() => rentals.filter((notice) => notice.type !== SINGLE_HOUSE && openIn(notice.start, notice.end, range)), []);
   const fullByKey = new Map((notices ?? []).map((notice) => [notice.key, notice]));
   const salesPriced = key && sales.length ? await attempt(() => salePrices(sales, {
-    fetch: deadlineFetch(fetch, PRICE_BUDGET_MS, now), key, today, sleep, config: config ?? loadConfig(), fullByKey, errors, held: salesHeld,
+    fetch: deadlineFetch(fetch, PRICE_BUDGET_MS, now), key, today, sleep, config: config ?? loadConfig(), fullByKey, errors, held: salesHeld, store,
   }), []) : [];
+  await store?.finish();
   const priceCalls = (fetch?.network?.() ?? 0) - sentBefore;
   const rentalPriced = [];
   const rentalsHeld = new Map();

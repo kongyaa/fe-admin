@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { collectApplyhome } from '../sources/applyhome.js';
+import { openTradeStore } from '../store/trade-store.js';
 import {
   AppError, decodeServiceKey, kstToday, maskServiceKey, maskValue, networkCauseSummary, safeError, safeHttpUrl,
 } from '../util.js';
@@ -105,7 +106,7 @@ function toPublic(project) {
 // 분양 성과(블록별 분양 지구의 공고 난 블록): 분양가, 주변 시세 비교, 경쟁률. 공고 연결·블록별 현황 뒤에 부른다.
 // 어떤 실패도 지도 빌드를 멈추지 않는다(블록마다 따로 처리하고, 남은 예외는 performance_failed로 센다).
 async function collectPerformance(projects, {
-  fetch, env, today, sleep, fullNotices, performance, config,
+  fetch, key, today, sleep, fullNotices, performance, config, store,
 }) {
   const empty = (errors, skipped = null) => ({
     results: new Map(),
@@ -114,12 +115,11 @@ async function collectPerformance(projects, {
     },
   });
   try {
-    const key = decodeServiceKey(env.DATA_GO_KR_KEY) || null;
     const fullByKey = new Map(fullNotices.map((notice) => [notice.key, notice]));
     const targets = projects.flatMap((project) => performanceTargets(project, { fullByKey, today }));
     if (targets.length === 0) return empty([], key ? null : 'no_key');
     return await performance(targets, {
-      fetch, key, today, sleep, ...(config ? { config } : {}),
+      fetch, key, today, sleep, store, ...(config ? { config } : {}),
     });
   } catch {
     return empty(['performance_failed']);
@@ -345,9 +345,15 @@ export async function buildMap({
   homeMarket = buildHomeMarket,
   news = collectNews,
   config = null,
+  // 실거래 저장소(docs/DB.md)를 여는 함수. 접속 주소가 없으면 null을 돌려줘 DB 없이 돈다. 분양 성과와 홈이 하나를 함께 쓴다.
+  // onStoreLine은 로그 한 줄을 받는다(출력에는 싣지 않음)
+  openStore = openTradeStore,
+  onStoreLine = () => {},
 } = {}) {
   // 분양 성과와 홈이 같은 실거래·경쟁률을 두 번 받지 않게 응답을 함께 쓴다
   const shared = memoFetch(fetch);
+  const key = decodeServiceKey(env.DATA_GO_KR_KEY) || null;
+  const store = key ? openStore({ env }) : null;
   const seoul = seoulFile
     ? parseSeoulWorkbook(readFile(seoulFile), { fileName: basename(seoulFile) })
     : await collectSeoul({ fetch, sleep });
@@ -374,7 +380,7 @@ export async function buildMap({
     newsFile, loadNewsFile, towns, projects: staged,
   });
   const perf = await collectPerformance(staged, {
-    fetch: shared, env, today, sleep, fullNotices: notices.notices, performance, config,
+    fetch: shared, key, today, sleep, fullNotices: notices.notices, performance, config, store,
   });
   const tap = tapPrevious({ fetch, readFile });
   const prev = await loadPrevious({
@@ -413,9 +419,10 @@ export async function buildMap({
   if (rental.tagNames) onRentTags(rental.tagNames);
   // 새 홈의 시세 비교와 경쟁률은 맨 나중에 조회한다(블록 분양 성과와 임대 전세 비교가 시간과 호출을 먼저 쓴다)
   const market = await homeMarket({
-    fetch: shared, key: decodeServiceKey(env.DATA_GO_KR_KEY) || null, today, sleep, projects: internal, notices: notices.notices, rentals: rental.rentals.notices, config,
+    fetch: shared, key, today, sleep, projects: internal, notices: notices.notices, rentals: rental.rentals.notices, config, store,
     competitionBlocked: perf.stats.errors.some((kind) => /^competition_http_40[13]$/.test(kind)),
   });
+  if (store) onStoreLine(store.line());
   const latest = homeNews(feed, internal, today, seoul.asOf);
   const home = {
     news: latest.items, price: market.price, priceSkipped: market.priceSkipped, priceLeft: market.priceLeft, rates: market.rates,
@@ -551,10 +558,11 @@ export function previousSource(args, env) {
 const networkLine = () => `map network_causes ${networkCauseSummary()}`;
 
 export async function run({
-  argv = [], env = process.env, fetch = globalThis.fetch, log = console.log, today, now,
+  argv = [], env = process.env, fetch = globalThis.fetch, log = console.log, today, now, openStore,
 } = {}) {
   try {
     const args = parseArgs(argv);
+    let storeLine = 'db=off';
     let rentTags = null;
     const data = await buildMap({
       fetch,
@@ -571,10 +579,15 @@ export async function run({
         rentTags = names;
       },
       previous: previousSource(args, env),
+      openStore,
+      onStoreLine: (line) => {
+        storeLine = line;
+      },
     });
     mkdirSync(dirname(args.out), { recursive: true });
     writeFileSync(args.out, `${JSON.stringify(data)}\n`);
     for (const line of summaryLines(data)) log(line);
+    log(storeLine);
     log(networkLine());
     if (rentTags) log(`map rentals aptrent tags=${rentTags}`);
     return 0;

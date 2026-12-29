@@ -45,7 +45,7 @@
 단계별 공고 비율 `map chances 착공=12/16 이주=8/58 …`(낼 수 없으면 `map chances skipped`),
 새 홈 `map home news=8 price=9 sales=2/3 rentals=3/9 skipped_notices=7 rates=30/34 calls=14+40 sec=12 errors=0`(`sales`·`rentals`는 비교를 실은 공고/기간 안 공고, `rates`는 경쟁률을 실은 곳/대상 공고, `calls`는 시세 비교와 경쟁률이 새로 부른 수). 못 실은 것이 있으면 끝에 `sales_held=low_confidence:1`, `rates_held=missing:2`처럼 까닭을 붙인다.
   분양: `low_confidence`(신뢰도 하), `no_estimate`(비교 단지 부족), `wide_scope`(서울인데 구 전체로 잰 값), `restricted`(신혼희망타운 등), `no_price`(분양가 없음), `unmapped`, `trades_failed`(국토부 조회 실패), `failed`(청약홈 조회 실패나 시간 초과), `no_key`. 임대는 `rentals_held`. 경쟁률: `missing`(자료에 없음), `partial`(일부 주택형 누락), `mismatch`(공급세대수 불일치), `unreadable`, `no_models`.
-이전 배포를 못 받으면 `changes=skipped:<종류>`, `news.yaml`이 없으면 `curated=skipped:news_missing`. 서울 자료에서 빠진 사업의 손으로 고른 기사는 `curated unmatched=<n>` 줄로 센다. 끝에 연결 실패의 원인 코드와 건수를 `map network_causes <호출 종류>:<코드>:<건수>,…` 한 줄로 남긴다(없으면 `none`, 빌드가 실패해도 남긴다). 로그에는 건수와 오류 종류만 남는다.
+이전 배포를 못 받으면 `changes=skipped:<종류>`, `news.yaml`이 없으면 `curated=skipped:news_missing`. 서울 자료에서 빠진 사업의 손으로 고른 기사는 `curated unmatched=<n>` 줄로 센다. 끝에 실거래 저장소 한 줄(`db=off` 등, `docs/DB.md`)을, 이어서 연결 실패의 원인 코드와 건수를 `map network_causes <호출 종류>:<코드>:<건수>,…` 한 줄로 남긴다(없으면 `none`, 빌드가 실패해도 남긴다). 로그에는 건수와 오류 종류만 남는다.
 
 ## `projects.json`의 소식·달력·지역 현황
 
@@ -481,6 +481,7 @@ watchlist:
 ```
 
 `sources.performance = { blocks, priced, estimated, competition, calls, errors, skipped }`. `calls`는 이 단계의 실제 HTTP 요청 수(재시도 포함).
+국토부 실거래는 저장소가 켜져 있으면 저장된 달을 먼저 쓰고 최근 달만 부른다(`docs/DB.md`). 새로 받지 못해 오래된 저장 값을 쓴 시점에는 `staleTrades`가 붙는다. 아래는 저장소가 없을 때의 수다.
 호출 수 예상(2026-11, 하남교산 A2·구리갈매 A-1·A-4·B-1): 블록마다 주택형 1회와 경쟁률 1회(8회),
 국토부 매매·분양권은 하남 12달(A2 공고 당시 6 + 현재 6), 구리 13달(A-4 6, B-1 6, 현재 중 새 달 1. A-1은 신혼희망타운이라 0)로 각 25회씩 50회, 합계 약 58회(달마다 1,000건을 넘으면 페이지만큼 늘어남).
 
@@ -490,6 +491,7 @@ watchlist:
 - 경쟁률: 청약홈은 `1순위 263.3:1 (접수 52,920건 / 201가구) · 청약홈 실시간 집계, 최종 발표와 다를 수 있음`, 보도는 출처가 말한 범위 그대로 `일반공급 263.3:1 (52,920명 / 201가구) · 뉴시스 2025-05-09`(링크).
 - 주변 시세 비교: `공고 당시 주변 신축 환산 시세 9억 원 대비 분양가 29% 낮음 (신뢰도 중, 하남시 비교 3개 단지: …, 실거래 41건, 2024-09~2025-02)`, 이어서 `현재 기준 …`.
   공고 당시 숫자 줄 끝에는 `(현재 집계 기준)`을 붙인다(오늘 받은 실거래로 다시 계산한 값). 숨긴 값은 `공고 당시: 사유 (기간)`, 시세 비교를 하지 않은 블록은 사유만.
+  저장해 둔 실거래로 버틴 값(`staleTrades`)은 근거 끝에 `12월 28일에 받은 실거래`를 붙인다. 홈·일정·사업 화면의 시세도 같다.
   숫자를 보인 줄이 하나라도 있을 때만 아래에 `주변 단지 실거래로 추정한 값이며 이 단지의 시세가 아닙니다 (전매제한·미입주)`를 붙인다.
 - 모든 글자는 textContent, 주소는 `safeHttpUrl`을 거친다.
 
@@ -526,7 +528,7 @@ watchlist:
 
 - 분양: 분양 성과와 같은 계산(`blockPerformance`, `market-estimate.js`)을 접수 중·예정 공고에 쓴다. 대표 주택형(전용 84㎡ ±3 중 가장 가까운 것, 없으면 가장 넓은 것)의 최고 분양가와 오늘 기준 추정(같은 조건의 신축으로 환산한 값)이다. 신뢰도 중 이상만 싣는다. 서울은 같은 동 비교 단지가 없어 구 전체로 잰 값도 싣지 않는다(지구 블록은 받는다). 신혼희망타운처럼 분양 성과에서 비교하지 않는 유형은 여기서도 하지 않는다. 공고 6건까지만 조회한다.
 - 임대: 임대 메뉴가 화면에 싣기로 한 전세 비교(`jeonse`)만 쓴다. 확인하지 못해 접어 둔 값(`jeonseHeld`)은 쓰지 않는다. 비교가 없고 기관 발표(`depositCap`)가 있으면 `official: { text: "주변 전세의 80% 이하", by, url }`로 적고 `compare`·`diffRate`·`basis`는 null이다. 단지마다 84㎡에 가장 가까운 면적 한 줄. 월세가 붙는 곳은 전세와 견줄 수 없어 뺀다.
-- `basis`: `{ scopeLabel, complexes, names, samples, period, confidence }`. 임대는 `confidence`가 null이고, 단지 수를 모르면 `complexes`도 null, 이전 배포에서 이어 온 비교면 `asOf`가 붙는다.
+- `basis`: `{ scopeLabel, complexes, names, samples, period, confidence }`. 임대는 `confidence`가 null이고, 단지 수를 모르면 `complexes`도 null, 이전 배포에서 이어 온 비교면 `asOf`, 분양에서 오래된 저장 실거래를 썼으면 `staleTrades`(`docs/DB.md`)가 붙는다.
 - `audience`: 임대는 공고의 대상. 분양은 늘 `신혼부부·청년·일반`이다. 일반공급은 세 조건 모두에 열려 있기 때문이다. 특별공급 자격이나 소득·자산 조건을 뜻하지 않는다.
 
 ### 얼마나 몰렸나 (`home.rates`)

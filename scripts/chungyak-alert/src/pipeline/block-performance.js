@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import {
   CONFIDENCE, buildSubject, cleanTrades, estimateBestMargin, readPresaleByCodes, readTradesFor, restrictedType,
 } from '../market-estimate.js';
-import { resolveAddress } from '../sgg-codes.js';
+import { monthsForCode, resolveAddress } from '../sgg-codes.js';
 import { createModelLookup } from '../sources/applyhome.js';
 import { createMolitClient, createPresaleClient } from '../sources/molit.js';
 import { completeMonths, safeError, safeHttpUrl } from '../util.js';
@@ -299,11 +299,35 @@ function decideCompetition({
   return { competition: null, reason: rejected ?? competitionMissingReason(got, notice, today) };
 }
 
+const isDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value ?? '');
+
+// 블록 하나가 읽을 시군구·달. 주변 시세를 내지 않는 블록(공고 없음, 제한 유형, 주소 모름)은 빈 목록이다.
+// 구 코드가 모두 비었을 때만 쓰는 fallbackCode는 넣지 않는다.
+export function tradeNeeds(target, { config, today }) {
+  const { notice } = target;
+  if (!notice || restrictedOf(target, config.market)) return [];
+  const months = [notice.announceDate ?? target.history?.noticeDate, today].filter(isDate)
+    .flatMap((asOf) => completeMonths(asOf, config.lotto.tradeMonths));
+  return resolveAddress(notice.address, notice.region).codes
+    .map((code) => ({ code, months: monthsForCode(code, [...new Set(months)]) }))
+    .filter((need) => need.months.length > 0);
+}
+
+// 여러 대상이 읽을 시군구·달. 틀린 대상은 계산할 때 오류로 세므로 여기서는 건너뛴다
+export const allTradeNeeds = (targets, options) => targets.flatMap((target) => {
+  try {
+    return tradeNeeds(target, options);
+  } catch {
+    return [];
+  }
+});
+
 /**
  * 블록 하나의 분양 성과. 외부 호출은 deps(getModels, molit, presale, competition)로만 한다. 실패는 errors에 종류만 넣는다.
+ * watchStale(저장소가 있을 때만): 시점마다 오래된 저장 거래를 썼는지 알려 준다. 썼으면 그 시점에 staleTrades를 붙인다.
  */
 export async function blockPerformance(target, {
-  config, today, getModels, molit, presale, competition, hasKey = true, errors = [],
+  config, today, getModels, molit, presale, competition, hasKey = true, errors = [], watchStale = () => () => null,
 }) {
   const { lotto } = config;
   // 지도의 분양 성과는 알림 배치의 근거 약함 게이트(market.evidenceGate)를 쓰지 않는다. 신도시 블록은 같은 동 거래가 없어 늘 시군구로 재므로
@@ -385,6 +409,7 @@ export async function blockPerformance(target, {
   const place = { district: target.district, umd, village };
   const at = async (asOf) => {
     const months = completeMonths(asOf, lotto.tradeMonths);
+    const staleUsed = watchStale();
     try {
       // 구가 없는 주소의 시는 구 코드마다 조회하고, 모두 비면 구 없는 시 코드로 한 번 더 조회한다(src/sgg-codes.js, readTradesFor).
       // 지난 시점의 거래도 보므로 개편 전 코드로만 남은 거래를 놓치지 않게 하는 대체다.
@@ -395,15 +420,17 @@ export async function blockPerformance(target, {
       const best = estimateBestMargin({
         models: [model], rows, subject, presaleOk: pre.ok, crossWard: read.crossWard, lotto, market, today: asOf,
       });
-      return marketPoint(best, {
+      const point = marketPoint(best, {
         asOf, months, price: rep.topPrice, area: rep.area, place,
       });
+      const staleTrades = staleUsed();
+      return staleTrades ? { ...point, staleTrades } : point;
     } catch (error) {
       errors.push(safeError(error));
       return { asOf, period: monthsPeriod(months), estimate: null, reason: REASONS.tradesFailed };
     }
   };
-  const noticeAsOf = result.noticeDate && /^\d{4}-\d{2}-\d{2}$/.test(result.noticeDate) ? result.noticeDate : null;
+  const noticeAsOf = isDate(result.noticeDate) ? result.noticeDate : null;
   result.market = {
     atNotice: noticeAsOf ? await at(noticeAsOf) : null,
     now: await at(today),
@@ -421,36 +448,68 @@ const counted = (fetch, counter) => (...args) => {
  * stats = { blocks, priced, estimated, competition, calls, errors(종류, 중복 없음), skipped }
  * - key가 없으면 청약홈·국토부를 부르지 않고 보도된 경쟁률만 쓴다(skipped: 'no_key').
  * - 국토부 매매·분양권은 실행에 클라이언트 하나씩이라 같은 시군구·달은 한 번만 부른다. calls는 실제 HTTP 요청 수(재시도 포함).
+ * - store(src/store/trade-store.js)가 있으면 저장된 달을 먼저 쓰고, 끝나면 받은 달을 저장한다. 없으면(접속 주소 없음) DB 없이 돈다.
+ *   오래된 저장 값을 썼으면 stats에 staleTrades { months, fetchedOn }가 붙고
+ *   그 원인일 수 있는 API 실패 종류가 errors에 들어간다. 쓰지 않았으면 출력은 DB가 없을 때와 같다.
  */
 export async function buildPerformance(targets, {
   fetch = globalThis.fetch, key = null, today, config = loadConfig(), sleep, clients = null,
+  store = null,
 }) {
   const counter = { calls: 0 };
   const errors = [];
   const results = new Map();
   const hasKey = Boolean(key);
   let deps = { getModels: null, molit: null, presale: null, competition: null };
+  // 저장된 달을 다시 받는 데는 분양권 시간 예산의 절반까지만 쓴다(저장된 값이 없는 달을 받을 시간을 남긴다)
+  const presaleBudgetMs = config.market?.presale?.budgetMs ?? 120000;
   if (hasKey && targets.some((target) => target.notice)) {
     const f = counted(fetch, counter);
+    let presaleError = null;
     deps = clients ?? {
       // 첫 시간 초과·네트워크 실패 뒤에는 남은 블록의 주택형을 부르지 않는다(잡 시간 보호)
       getModels: createModelLookup({ fetch: f, key, sleep }),
       molit: createMolitClient({ fetch: f, key, sleep }),
       presale: createPresaleClient({
-        fetch: f, key, sleep, budgetMs: config.market?.presale?.budgetMs ?? 120000, onSoft: (kind) => errors.push(kind),
+        fetch: f,
+        key,
+        sleep,
+        budgetMs: presaleBudgetMs,
+        onSoft: (kind) => {
+          presaleError = kind;
+          errors.push(kind);
+        },
       }),
       competition: createCompetitionClient({ fetch: f, key, sleep }),
     };
+    if (store) {
+      deps = {
+        ...deps,
+        molit: store.wrapSale(deps.molit),
+        presale: deps.presale && store.wrapPresale(deps.presale, () => presaleError),
+        watchStale: store.watchStale,
+      };
+    }
   }
-  for (const target of targets) {
-    try {
-      // 키가 없으면 공고가 있어도 조회하지 않는다(보도된 경쟁률만)
-      const input = hasKey ? target : { ...target, notice: null };
-      results.set(target.id, await blockPerformance(input, {
-        config, today, ...deps, hasKey, errors,
-      }));
-    } catch (error) {
-      errors.push(safeError(error) === 'unexpected_error' ? 'performance_unexpected' : safeError(error));
+  try {
+    if (store) {
+      await store.refreshOldest(allTradeNeeds(targets, { config, today }), { budgetMs: presaleBudgetMs / 2 });
+    }
+    for (const target of targets) {
+      try {
+        // 키가 없으면 공고가 있어도 조회하지 않는다(보도된 경쟁률만)
+        const input = hasKey ? target : { ...target, notice: null };
+        results.set(target.id, await blockPerformance(input, {
+          config, today, ...deps, hasKey, errors,
+        }));
+      } catch (error) {
+        errors.push(safeError(error) === 'unexpected_error' ? 'performance_unexpected' : safeError(error));
+      }
+    }
+  } finally {
+    if (store) {
+      await store.finish();
+      if (store.staleSummary()) errors.push(...store.apiErrors());
     }
   }
   const values = [...results.values()];
@@ -465,6 +524,7 @@ export async function buildPerformance(targets, {
       calls: counter.calls,
       errors: [...new Set(errors)],
       skipped: hasKey ? null : 'no_key',
+      ...(store?.staleSummary() ? { staleTrades: store.staleSummary() } : {}),
     },
   };
 }

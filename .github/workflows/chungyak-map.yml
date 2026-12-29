@@ -46,6 +46,16 @@ jobs:
 
       - run: npm ci
 
+      # 실거래 저장소(docs/DB.md). 쓰기 주소는 main 실행에만, 읽기 전용 주소는 나머지(PR 등)에만 넘긴다.
+      # 시크릿이 없으면 건너뛰고(db=off) 지금처럼 API로만 돈다. 마이그레이션이 실패해도 지도는 만든다.
+      - name: Migrate trade store
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: node src/store/migrate.js
+        env:
+          CHUNGYAK_DB_URL: ${{ secrets.CHUNGYAK_DB_URL }}
+
       # 서울 자료가 실패하면 여기서 멈추고 이전 배포가 유지된다. 공고 연결·관련 소식은 실패해도 계속한다.
       # 단계 변경(changes)은 지금 배포된 projects.json과 비교한다(MAP_PREVIOUS_URL로 바꿀 수 있음). 못 받으면 건너뛴다.
       # 네이버 키가 없으면 관련 소식만 건너뛴다(skipped=no_key). 뉴스 단계는 8분 시간 한도가 있어 작업 시간을 넘기지 않는다.
@@ -59,6 +69,8 @@ jobs:
           NAVER_CLIENT_ID: ${{ github.event_name != 'pull_request' && secrets.NAVER_CLIENT_ID || '' }}
           NAVER_CLIENT_SECRET: ${{ github.event_name != 'pull_request' && secrets.NAVER_CLIENT_SECRET || '' }}
           NAVER_NEWS_ENDPOINT: ${{ vars.NAVER_NEWS_ENDPOINT }}
+          CHUNGYAK_DB_URL: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.CHUNGYAK_DB_URL || '' }}
+          CHUNGYAK_DB_URL_RO: ${{ (github.event_name == 'pull_request' || github.ref != 'refs/heads/main') && secrets.CHUNGYAK_DB_URL_RO || '' }}
           # chungyak-alert.yml과 같은 설정: 러너에서 국토부 연결이 한꺼번에 실패하는 일을 줄인다(IPv4 먼저, 주소 자동 선택 끔)
           NODE_OPTIONS: --dns-result-order=ipv4first --no-network-family-autoselection
 

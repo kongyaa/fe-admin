@@ -85,6 +85,8 @@
 | `GMAIL_APP_PASSWORD` | Gmail 앱 비밀번호 | 예 |
 | `MAIL_TO` | 받는 주소 | 예 |
 | `KAKAO_SECRET_WRITER_PAT` | Secret 쓰기용 PAT | 예 |
+| `CHUNGYAK_DB_URL` | 실거래 저장소(Postgres) 쓰기 주소. 지도의 main 실행에만 씁니다(`docs/DB.md`) | 아니요. 없으면 저장하지 않습니다 |
+| `CHUNGYAK_DB_URL_RO` | 같은 저장소의 읽기 전용 주소. 지도의 PR 실행에만 씁니다(`docs/DB.md`) | 아니요 |
 | `CHUNGYAK_PROFILE` | 추천 전형용 신청자 정보(JSON, 11장) | 아니요. 없으면 추천을 끕니다 |
 
 비밀이 아닌 설정은 같은 화면의 Variables 탭에 등록합니다.
